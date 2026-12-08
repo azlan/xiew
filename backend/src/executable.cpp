@@ -828,6 +828,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		return vaAlign ? rva - (rva % vaAlign) : rva;
 	};
 	std::vector<uint32_t> secRvas;
+	std::vector<uint32_t> secRawPtrs; // unadjusted, for overlay scan
 	// pefile caps section processing at MAX_SECTIONS=0x800 and
 	// stops at the first all-zero section header.
 	for (uint32_t i = 0; i < numSections && i < 0x800u; ++i) {
@@ -908,6 +909,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			: std::max<uint64_t>(vsize, rawSize);
 		info.sections.push_back(sec);
 		secRvas.push_back(adjVa);
+		secRawPtrs.push_back(rawPtr);
 	}
 	// Cut each mapped span where the next section starts (pefile
 	// next_section_virtual_address logic), so overlapping headers
@@ -923,6 +925,69 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		if (nextVa != UINT32_MAX && nextVa > mine &&
 			static_cast<uint64_t>(nextVa - mine) < span)
 			info.sections[i].mappedSize = nextVa - mine;
+	}
+
+	// Rich header (pefile parse_rich_header): XOR-encoded
+	// "DanS" ... "Rich" block in the DOS stub area. Only trust
+	// it when the repeated checksum validates.
+	if (hasOptional && optOff > 0x50) {
+		size_t scanEnd = std::min(optOff, d.size());
+		size_t richIdx = std::string::npos;
+		for (size_t i = 0x50; i + 4 <= scanEnd; ++i) {
+			if (d[i] == 'R' && d[i + 1] == 'i' && d[i + 2] == 'c' &&
+				d[i + 3] == 'h') {
+				richIdx = i;
+				break;
+			}
+		}
+		if (richIdx != std::string::npos && richIdx + 8 <= d.size()) {
+			uint32_t key = read32(d, richIdx + 4, true);
+			constexpr uint32_t kDans = 0x536E6144u; // "DanS"
+			constexpr uint32_t kRich = 0x68636952u; // "Rich"
+			uint8_t pat[4];
+			for (int k = 0; k < 4; ++k)
+				pat[k] = static_cast<uint8_t>(
+					((kDans >> (8 * k)) & 0xFF) ^
+					((key >> (8 * k)) & 0xFF));
+			size_t dansIdx = std::string::npos;
+			for (size_t i = 0x40; i + 4 <= scanEnd; ++i) {
+				if (d[i] == pat[0] && d[i + 1] == pat[1] &&
+					d[i + 2] == pat[2] && d[i + 3] == pat[3]) {
+					dansIdx = i;
+					break;
+				}
+			}
+			if (dansIdx == std::string::npos)
+				dansIdx = 0x80; // pefile default-stub fallback
+			if (dansIdx < richIdx) {
+				size_t len = richIdx + 8 - dansIdx;
+				len -= len % 4;
+				std::vector<uint32_t> words;
+				for (size_t o = dansIdx; o + 4 <= dansIdx + len;
+					o += 4)
+					words.push_back(read32(d, o, true));
+				size_t richPos = std::string::npos;
+				for (size_t i = 0; i < words.size(); ++i) {
+					if (words[i] == kRich) {
+						richPos = i;
+						break;
+					}
+				}
+				if (richPos != std::string::npos &&
+					richPos > 4 && richPos + 1 < words.size() &&
+					words[richPos + 1] == key &&
+					words[0] == (kDans ^ key) &&
+					words[1] == key && words[2] == key &&
+					words[3] == key) {
+					info.richChecksum = key;
+					for (size_t i = 4; i + 1 < richPos; i += 2) {
+						info.richValues.push_back({
+							words[i] ^ key,
+							words[i + 1] ^ key });
+					}
+				}
+			}
+		}
 	}
 
 	if (hasOptional && info.dataDirectories.size() > 1) {
@@ -1218,6 +1283,94 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			}
 		}
 
+		// Debug directory (directory 6): first CodeView entry's
+		// PDB path (RSDS = PDB 7.0, NB10 = PDB 2.0), pefile parity.
+		if (info.dataDirectories.size() > 6 && info.dataDirectories[6] &&
+			dirSizes[6] >= 28) {
+			if (auto dbgOff = rvaToOff(info.dataDirectories[6])) {
+				uint32_t count = std::min<uint32_t>(dirSizes[6] / 28, 256);
+				for (uint32_t i = 0; i < count && info.pdbPath.empty(); ++i) {
+					size_t e = *dbgOff + static_cast<size_t>(i) * 28;
+					if (!rangeOk(d, e, 28))
+						break;
+					uint32_t type = read32(d, e + 12, true);
+					uint32_t sizeData = read32(d, e + 16, true);
+					uint32_t ptrRaw = read32(d, e + 24, true);
+					if (type != 2 || !sizeData || ptrRaw >= d.size())
+						continue;
+					size_t hdr = 0;
+					bool rsdsp = sizeData >= 24 && rangeOk(d, ptrRaw, 4) &&
+						d[ptrRaw] == 'R' && d[ptrRaw + 1] == 'S' &&
+						d[ptrRaw + 2] == 'D' && d[ptrRaw + 3] == 'S';
+					bool nb10 = !rsdsp && sizeData >= 16 &&
+						rangeOk(d, ptrRaw, 4) &&
+						d[ptrRaw] == 'N' && d[ptrRaw + 1] == 'B' &&
+						d[ptrRaw + 2] == '1' && d[ptrRaw + 3] == '0';
+					if (rsdsp)
+						hdr = 24;
+					else if (nb10)
+						hdr = 16;
+					else
+						continue;
+					if (sizeData <= hdr)
+						continue;
+					size_t maxLen = std::min<size_t>(4096, sizeData - hdr);
+					std::string p = rawAt(ptrRaw + hdr, maxLen);
+					for (char& c : p) {
+						if (static_cast<uint8_t>(c) < 0x20 ||
+							static_cast<uint8_t>(c) >= 0x7f)
+							c = '?';
+					}
+					if (!p.empty())
+						info.pdbPath = p;
+				}
+			}
+		}
+
+		// Overlay (pefile get_overlay_data_start_offset): bytes
+		// past the largest header/section/directory extent. A
+		// section starting in-file but extending past EOF means
+		// truncated, not overlay (pefile returns none then).
+		{
+			uint64_t largestEnd = 0;
+			auto consider = [&](uint64_t off, uint64_t sz) {
+				uint64_t end = off + sz;
+				if (end > largestEnd && end <= d.size())
+					largestEnd = end;
+			};
+			if (symTab) {
+				uint64_t symBytes = static_cast<uint64_t>(numSym) * 18;
+				uint64_t strTab = static_cast<uint64_t>(symTab) + symBytes;
+				uint32_t strSize = (strTab + 4 <= d.size())
+					? read32(d, static_cast<size_t>(strTab), true) : 4;
+				consider(symTab, symBytes + strSize);
+			}
+			consider(optOff, optSize);
+			consider(0, secOff + info.sections.size() * 40);
+			bool truncated = false;
+			for (size_t i = 0; i < info.sections.size(); ++i) {
+				uint64_t rp = secRawPtrs[i];
+				uint64_t rs = info.sections[i].fileSize;
+				if (rp < d.size() && rp + rs > d.size())
+					truncated = true;
+				consider(rp, rs);
+			}
+			if (!truncated) {
+				for (size_t i = 0; i < info.dataDirectories.size() &&
+					i < 16; ++i) {
+					uint64_t rva = info.dataDirectories[i];
+					uint32_t sz = dirSizes[i];
+					if (!rva || !sz)
+						continue;
+					if (auto off = rvaToOff(rva))
+						consider(*off, sz);
+				}
+				if (largestEnd > 0 && largestEnd < d.size())
+					info.overlayOffset =
+						static_cast<size_t>(largestEnd);
+			}
+		}
+
 		// TLS callbacks (directory 9): array of VAs terminated by 0.
 		if (info.dataDirectories.size() > 9 && info.dataDirectories[9]) {
 			if (auto tlsOff = rvaToOff(info.dataDirectories[9])) {
@@ -1242,6 +1395,19 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 				}
 			}
 		}
+	}
+	if (info.overlayOffset) {
+		info.headerRight.push_back({ "Overlay offset",
+			hexU(info.overlayOffset, 8) });
+		info.description += " (overlay)";
+	}
+	if (!info.pdbPath.empty())
+		info.headerRight.push_back({ "PDB path", info.pdbPath });
+	if (info.richChecksum) {
+		info.headerRight.push_back({ "Rich checksum",
+			hexU(info.richChecksum, 8) });
+		info.headerRight.push_back({ "Rich entries",
+			std::to_string(info.richValues.size()) });
 	}
 	return info;
 }

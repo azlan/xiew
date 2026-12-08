@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace xiew {
@@ -124,6 +125,14 @@ struct ExecutableInfo {
 	std::vector<ExportInfo> exports;
 	// PE TLS callback VAs (empty when no TLS directory).
 	std::vector<uint64_t> tlsCallbacks;
+	// PE Rich header (pefile parse_rich_header): XOR checksum and
+	// decoded (tool id, build count) pairs; empty when absent or
+	// the checksum does not validate.
+	uint32_t richChecksum = 0;
+	std::vector<std::pair<uint32_t, uint32_t>> richValues;
+	// PE CodeView debug info: PDB path from the first RSDS/NB10
+	// debug entry ("" when the file has no usable debug directory).
+	std::string pdbPath;
 	// ELF symbols from SHT_SYMTAB/DYNSYM sections.
 	std::vector<SymbolInfo> symbols;
 	// ELF DT_NEEDED library names + their string file offsets.

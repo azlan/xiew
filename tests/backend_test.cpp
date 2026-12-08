@@ -1031,6 +1031,64 @@ int main(int argc, char** argv) {
 				vi.sections[0].name == ".text",
 				"PE COFF string-table section name resolved");
 		}
+		{
+			// Rich header: XOR-encoded DanS..Rich block.
+			std::vector<uint8_t> v = peBytes;
+			const uint32_t rkey = 0xAABBCCDDu;
+			put32(v, 0x50, 0x536E6144u ^ rkey);
+			put32(v, 0x54, rkey);
+			put32(v, 0x58, rkey);
+			put32(v, 0x5C, rkey);
+			put32(v, 0x60, 0x1234u ^ rkey);
+			put32(v, 0x64, 7u ^ rkey);
+			put32(v, 0x68, 0x5678u ^ rkey);
+			put32(v, 0x6C, 9u ^ rkey);
+			put32(v, 0x70, 0x68636952u);
+			put32(v, 0x74, rkey);
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			check(vi.richChecksum == rkey &&
+				vi.richValues.size() == 2 &&
+				vi.richValues[0].first == 0x1234 &&
+				vi.richValues[0].second == 7 &&
+				vi.richValues[1].first == 0x5678 &&
+				vi.richValues[1].second == 9,
+				"PE Rich header decoded");
+		}
+		{
+			// Overlay past the last section/directory extent;
+			// a truncated section suppresses it (pefile rule).
+			std::vector<uint8_t> v = peBytes;
+			v.resize(0x600, 0);
+			putText(v, 0x500, "OVERLAY!");
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			check(vi.overlayOffset == 0x440,
+				"PE overlay detected past sections");
+			std::vector<uint8_t> w = v;
+			put32(w, 0x188 + 16, 0x1000); // SizeOfRawData past EOF
+			xiew::ExecutableInfo wi = xiew::parseExecutable(w);
+			check(wi.overlayOffset == 0,
+				"PE truncated section suppresses overlay");
+		}
+		{
+			// CodeView debug entry (RSDS) -> PDB path.
+			std::vector<uint8_t> v = peBytes;
+			v.resize(0x500, 0);
+			put32(v, 0x188 + 8, 0x300); // grow .text mapping
+			put32(v, 0x188 + 16, 0x300);
+			put32(v, 0x98 + 112 + 6 * 8, 0x1050); // dir 6 RVA
+			put32(v, 0x98 + 112 + 6 * 8 + 4, 28);
+			put32(v, 0x250 + 12, 2); // Type = CodeView
+			put32(v, 0x250 + 16, 44); // SizeOfData (24 hdr + 20 path)
+			put32(v, 0x250 + 20, 0x1250); // AddressOfRawData
+			put32(v, 0x250 + 24, 0x450); // PointerToRawData
+			putText(v, 0x450, "RSDS");
+			put32(v, 0x450 + 20, 1); // Age
+			const char* pdb = "C:\\build\\sample.pdb";
+			putText(v, 0x450 + 24, pdb);
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			check(vi.pdbPath == pdb,
+				"PE CodeView PDB path extracted");
+		}
 	}
 
 	// --- PE32 (i386) ---------------------------------------------
@@ -1064,6 +1122,51 @@ int main(int argc, char** argv) {
 		check(sawOrd, "PE32 by-ordinal import parsed");
 		check(sawDelay && dc == 1,
 			"PE32 delay import parsed (VA-form descriptor normalized)");
+	}
+
+	// --- PE mutation sweep (deterministic hostile inputs) -------
+	{
+		std::vector<uint8_t> pe64 = makePe64(samplePath + ".exe");
+		std::vector<uint8_t> pe32 = makePe32(samplePath + ".pe32.exe");
+		uint64_t rng = 0x9E3779B97F4A7C15ULL;
+		auto rnd = [&]() {
+			rng ^= rng << 13;
+			rng ^= rng >> 7;
+			rng ^= rng << 17;
+			return rng;
+		};
+		// Every truncation prefix of both fixtures.
+		for (size_t len = 0; len <= pe64.size(); len += 13) {
+			std::vector<uint8_t> v(pe64.begin(), pe64.begin() + len);
+			(void)xiew::parseExecutable(v);
+		}
+		for (size_t len = 0; len <= pe32.size(); len += 13) {
+			std::vector<uint8_t> v(pe32.begin(), pe32.begin() + len);
+			(void)xiew::parseExecutable(v);
+		}
+		bool ok = true;
+		for (int iter = 0; iter < 4000 && ok; ++iter) {
+			std::vector<uint8_t> v = (iter % 2) ? pe32 : pe64;
+			int flips = 1 + static_cast<int>(rnd() % 8);
+			for (int f = 0; f < flips; ++f)
+				v[rnd() % v.size()] =
+					static_cast<uint8_t>(rnd());
+			if (iter % 7 == 0)
+				v.resize(rnd() % (v.size() + 1));
+			xiew::ExecutableInfo info = xiew::parseExecutable(v);
+			if (info.imports.size() > 100000 ||
+				info.exports.size() > 200000 ||
+				info.sections.size() > 0x800)
+				ok = false;
+			(void)info.sectionForAddress(
+				0x140000000ULL + (rnd() % 0x4000));
+			(void)xiew::addressToFileOffset(info,
+				0x400000ULL + (rnd() % 0x4000));
+			if (!v.empty())
+				(void)xiew::fileOffsetToAddress(info,
+					rnd() % (v.size() + 1));
+		}
+		check(ok, "PE mutation sweep survives hostile/truncated inputs");
 	}
 
 	// --- Exact Hiew F-key bars and modified variants -----------------
