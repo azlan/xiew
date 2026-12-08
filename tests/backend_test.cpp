@@ -2647,6 +2647,49 @@ int main(int argc, char** argv) {
 		c0.ctrl = true;
 		m.handleKey(c0);
 		check(m.cursorOffset() == 2, "Ctrl+0 plays Macro0");
+		// Timed playback: set delay=100 via the manager, play,
+		// and drive tickMacros manually.
+		{
+			xiew::KeyEvent cMinusD = ch(U'-');
+			cMinusD.ctrl = true;
+			m.handleKey(cMinusD); // manager
+			m.handleKey(key(xiew::Key::F4)); // Delay prompt
+			for (int i = 0; i < 4; ++i)
+				m.handleKey(key(xiew::Key::Backspace));
+			for (char c2 : std::string("100"))
+				m.handleKey(ch(static_cast<char32_t>(c2)));
+			m.handleKey(key(xiew::Key::Enter));
+			m.handleKey(key(xiew::Key::Escape)); // close manager
+			m.setCursorOffset(0);
+			m.handleKey(c0); // queues timed playback
+			check(m.cursorOffset() == 0,
+				"timed macro does not run synchronously");
+			m.tickMacros(1000); // arm + first event due
+			check(m.cursorOffset() == 1,
+				"timed macro first event at t0");
+			m.tickMacros(1050); // second due at 1100: not yet
+			check(m.cursorOffset() == 1,
+				"timed macro waits out the delay");
+			m.tickMacros(1100);
+			check(m.cursorOffset() == 2,
+				"timed macro second event after delay");
+			// User key interrupts a pending timed playback.
+			m.setCursorOffset(0);
+			m.handleKey(c0);
+			m.tickMacros(2000); // first event -> 1
+			m.handleKey(key(xiew::Key::Right)); // user key aborts
+			m.tickMacros(2200);
+			check(m.cursorOffset() == 2,
+				"user key interrupts timed macro");
+			// Reset delay to 0 for the synchronous tests below.
+			m.handleKey(cMinusD);
+			m.handleKey(key(xiew::Key::F4));
+			for (int i = 0; i < 4; ++i)
+				m.handleKey(key(xiew::Key::Backspace));
+			m.handleKey(ch(U'0'));
+			m.handleKey(key(xiew::Key::Enter));
+			m.handleKey(key(xiew::Key::Escape));
+		}
 		// Record a failing search into Macro0, enable FailSr.
 		ctrlDot();
 		m.handleKey(key(xiew::Key::F7));
@@ -2798,6 +2841,14 @@ int main(int argc, char** argv) {
 				&& l.text.find("\xC3\xBC") != std::string::npos)
 				sawGlyph = true;
 		check(sawGlyph, "Text view renders CP437 glyphs");
+		// Search text converts through the active table (CP437):
+		// typing é (U+00E9) finds byte 0x82 at offset 1.
+		t.setCursorOffset(0);
+		t.handleKey(key(xiew::Key::F7));
+		t.handleKey(ch(U'\u00E9'));
+		t.handleKey(key(xiew::Key::Enter));
+		check(t.cursorOffset() == 1,
+			"F7 text search converts via CP437");
 		// Xlat chart (F9): preview grid, colour cycling, table switch.
 		{
 			xiew::KeyEvent af8b = key(xiew::Key::F8);
@@ -2867,6 +2918,28 @@ int main(int argc, char** argv) {
 		og.handleKey(cf5);
 		check(og.cursorOffset() == 0,
 			"Ctrl+F5 goes to origin");
+	}
+
+	// Command-line /o switches + edit-mode F12 Names window.
+	{
+		xiew::Editor sw;
+		sw.setViewport(16, 24);
+		sw.applyCommandLine({ "/oc=oep", samplePath + ".exe",
+			"/opt/data.bin" });
+		check(sw.argFiles().size() == 2 &&
+			sw.argFiles()[0] == samplePath + ".exe" &&
+			sw.argFiles()[1] == "/opt/data.bin",
+			"applyCommandLine filters switches, keeps paths");
+		check(sw.openFile(samplePath + ".exe"),
+			"open PE via /oc=oep");
+		check(sw.mode() == xiew::Mode::Disasm &&
+			sw.cursorOffset() == 0x200,
+			"/oc=oep opens code view at entry point");
+		sw.handleKey(key(xiew::Key::F3)); // edit mode
+		sw.handleKey(key(xiew::Key::F12));
+		check(sw.dialog() == xiew::Dialog::Names,
+			"edit-mode F12 opens Names window");
+		sw.handleKey(key(xiew::Key::Escape));
 	}
 
 	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,

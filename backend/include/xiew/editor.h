@@ -222,6 +222,15 @@ public:
 		argFiles_ = std::move(files);
 		argIndex_ = 0;
 	}
+	const std::vector<std::string>& argFiles() const { return argFiles_; }
+	// Parse the argv tail: Hiew-style /o switches (/oc, /oh, /ot,
+	// /oep, /oc=oep, ...) are consumed (initial mode / open at
+	// entry point, applied on the first successful openFile);
+	// everything else becomes the Ctrl+F11/F12 file list.
+	void applyCommandLine(const std::vector<std::string>& args);
+	// Drive timed macro playback (delayMs > 0); call each loop
+	// iteration with a monotonic ms clock. True if events ran.
+	bool tickMacros(uint64_t nowMs);
 	// Names/comments at an offset (empty when none).
 	std::string nameAt(size_t offset) const;
 	std::string commentAt(size_t offset) const;
@@ -238,6 +247,9 @@ public:
 	// Codepoint for a byte under a single-byte table (1 CP437,
 	// 2 Latin1, 3 CP1251); '.' for unmapped/control bytes.
 	uint32_t xlatCodepointFor(int table, uint8_t byte) const;
+	// Encode UTF-8 search text to bytes under the active Xlat
+	// table (unmappable codepoints become '?').
+	std::vector<uint8_t> xlatEncodeText(const std::string& utf8) const;
 	int xlatCustomCodepage() const { return xlatCustomCodepage_; }
 	int xlatChartTable() const { return xlatChartTable_; }
 	int blockColorAt(size_t offset) const; // -1 when uncoloured
@@ -520,6 +532,20 @@ private:
 	std::string lastSearchText_; // raw last search input (wildcard repeat)
 	std::string replacePatternText_; // Ctrl+F3 pattern, kept for ReplaceValue
 	std::vector<std::string> argFiles_; // command-line files (Ctrl+F11/F12)
+	std::optional<Mode> initialMode_; // pending /oc|/oh|/ot switch
+	bool openAtEntry_ = false; // pending /oep switch
+	// Timed macro playback queue (delayMs > 0 macros).
+	struct MacroPending {
+		uint64_t dueMs = 0;
+		KeyEvent event;
+	};
+	std::vector<MacroPending> macroQueue_;
+	Macro macroLoop_; // active looping macro for timed playback
+	int macroLoopIter_ = 0;
+	bool macroTicking_ = false; // true while tickMacros dispatches
+	bool macroArmed_ = false; // queue due times rebased to the clock
+	bool macroWasRecording_ = false;
+	uint64_t macroLastDue_ = 0;
 	size_t argIndex_ = 0;
 	bool displayVa_ = true; // Alt+F1: show VA (true) or file offset
 	bool insertMode_ = false; // Ins: insert (true) vs overwrite typing/block ops

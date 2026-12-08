@@ -1320,6 +1320,15 @@ bool Editor::openFile(const std::string& path) {
 		return false;
 	refreshExecutableMetadata();
 	resetAfterOpen();
+	// Pending /o switches: initial mode, then entry point.
+	if (initialMode_) {
+		setMode(*initialMode_);
+		initialMode_.reset();
+	}
+	if (openAtEntry_) {
+		openAtEntry_ = false;
+		gotoEntryPoint();
+	}
 	// Names/comments: fresh set for this file, autoloading the
 	// "<path>.names" text sidecar when one exists.
 	names_.clear();
@@ -1556,6 +1565,44 @@ bool Editor::gotoOrigin() {
 	ensureVisible();
 	message_ = "Origin " + hexOffset(cursor_);
 	return true;
+}
+
+void Editor::applyCommandLine(const std::vector<std::string>& args) {
+	argFiles_.clear();
+	argIndex_ = 0;
+	for (const std::string& a : args) {
+		bool consumed = false;
+		if (a.size() >= 2 && (a[0] == '/' || a[0] == '-') &&
+			(a[1] == 'o' || a[1] == 'O')) {
+			std::string rest = lowerAscii(a.substr(2));
+			std::string modePart = rest, actionPart;
+			auto eq = rest.find('=');
+			if (eq != std::string::npos) {
+				modePart = rest.substr(0, eq);
+				actionPart = rest.substr(eq + 1);
+			}
+			bool known = modePart.empty() || modePart == "c" ||
+				modePart == "h" || modePart == "t" ||
+				modePart == "ep";
+			if (known && !actionPart.empty() && actionPart != "oep")
+				known = false;
+			if (known) {
+				consumed = true;
+				if (modePart == "c")
+					initialMode_ = Mode::Disasm;
+				else if (modePart == "h")
+					initialMode_ = Mode::Hex;
+				else if (modePart == "t")
+					initialMode_ = Mode::Text;
+				else if (modePart == "ep")
+					openAtEntry_ = true;
+				if (actionPart == "oep")
+					openAtEntry_ = true;
+			}
+		}
+		if (!consumed)
+			argFiles_.push_back(a);
+	}
 }
 
 bool Editor::gotoSection(size_t sectionIndex) {
@@ -3434,6 +3481,79 @@ std::string Editor::xlatGlyph(uint8_t byte) const {
 	return out;
 }
 
+std::vector<uint8_t> Editor::xlatEncodeText(const std::string& utf8) const {
+	std::vector<uint8_t> out;
+	if (xlatIndex_ == 0 || xlatIndex_ == 6) {
+		out.assign(utf8.begin(), utf8.end());
+		return out;
+	}
+	// Decode UTF-8 into codepoints (invalid bytes pass through
+	// as their Latin-1 codepoint).
+	std::vector<uint32_t> cps;
+	for (size_t i = 0; i < utf8.size();) {
+		uint8_t b = static_cast<uint8_t>(utf8[i]);
+		if (b < 0x80) {
+			cps.push_back(b);
+			++i;
+			continue;
+		}
+		int need = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : b >= 0xC0 ? 1 : -1;
+		bool ok = need > 0 && i + static_cast<size_t>(need) < utf8.size();
+		uint32_t cp = 0;
+		if (ok) {
+			cp = b & (need == 3 ? 0x07 : need == 2 ? 0x0F : 0x1F);
+			for (int k = 1; k <= need; ++k) {
+				uint8_t cb = static_cast<uint8_t>(utf8[i + k]);
+				if ((cb & 0xC0) != 0x80) {
+					ok = false;
+					break;
+				}
+				cp = (cp << 6) | (cb & 0x3F);
+			}
+		}
+		if (ok) {
+			cps.push_back(cp);
+			i += static_cast<size_t>(need) + 1;
+		} else {
+			cps.push_back(b);
+			++i;
+		}
+	}
+	if (xlatIndex_ >= 1 && xlatIndex_ <= 3) {
+		std::map<uint32_t, uint8_t> rev;
+		for (int b = 0x20; b < 0x7F; ++b)
+			rev[static_cast<uint32_t>(b)] = static_cast<uint8_t>(b);
+		for (int b = 0x80; b < 256; ++b) {
+			uint32_t cp = xlatCodepointFor(xlatIndex_,
+				static_cast<uint8_t>(b));
+			if (!rev.count(cp))
+				rev[cp] = static_cast<uint8_t>(b);
+		}
+		for (uint32_t cp : cps) {
+			auto it = rev.find(cp);
+			out.push_back(it == rev.end()
+				? static_cast<uint8_t>('?') : it->second);
+		}
+		return out;
+	}
+	// Unicode tables: UTF-16LE units (surrogate pairs above BMP).
+	for (uint32_t cp : cps) {
+		if (cp <= 0xFFFF) {
+			out.push_back(static_cast<uint8_t>(cp & 0xFF));
+			out.push_back(static_cast<uint8_t>(cp >> 8));
+		} else {
+			uint32_t v = cp - 0x10000;
+			uint32_t hi = 0xD800 + (v >> 10);
+			uint32_t lo = 0xDC00 + (v & 0x3FF);
+			out.push_back(static_cast<uint8_t>(hi & 0xFF));
+			out.push_back(static_cast<uint8_t>(hi >> 8));
+			out.push_back(static_cast<uint8_t>(lo & 0xFF));
+			out.push_back(static_cast<uint8_t>(lo >> 8));
+		}
+	}
+	return out;
+}
+
 size_t Editor::textLineStart(size_t pos) const {
 	if (doc_.empty())
 		return 0;
@@ -4186,6 +4306,25 @@ void Editor::playMacro(int idx) {
 		message_ = "Macro is empty";
 		return;
 	}
+	if (macro.delayMs > 0) {
+		// Timed playback: queue events spaced delayMs apart;
+		// tickMacros(nowMs) rebases and dispatches them.
+		macroQueue_.clear();
+		for (size_t i = 0; i < macro.events.size(); ++i) {
+			MacroPending p;
+			p.dueMs = static_cast<uint64_t>(i) *
+				static_cast<uint64_t>(macro.delayMs);
+			p.event = macro.events[i];
+			macroQueue_.push_back(p);
+		}
+		macroLoop_ = macro;
+		macroLoopIter_ = 0;
+		macroArmed_ = false;
+		macroWasRecording_ = recording_;
+		recording_ = false;
+		playing_ = true;
+		return;
+	}
 	playing_ = true;
 	bool wasRecording = recording_;
 	recording_ = false;
@@ -4211,6 +4350,63 @@ void Editor::playMacro(int idx) {
 		message_ = "Macro loop limit reached";
 	playing_ = false;
 	recording_ = wasRecording;
+}
+
+bool Editor::tickMacros(uint64_t nowMs) {
+	if (macroQueue_.empty())
+		return false;
+	if (!macroArmed_) {
+		macroArmed_ = true;
+		for (MacroPending& p : macroQueue_)
+			p.dueMs += nowMs;
+	}
+	bool ran = false;
+	auto finishPlayback = [&]() {
+		macroQueue_.clear();
+		macroArmed_ = false;
+		playing_ = false;
+		recording_ = macroWasRecording_;
+	};
+	while (!macroQueue_.empty() &&
+		macroQueue_.front().dueMs <= nowMs) {
+		MacroPending p = macroQueue_.front();
+		macroQueue_.erase(macroQueue_.begin());
+		macroLastDue_ = p.dueMs;
+		searchFailed_ = false;
+		macroTicking_ = true;
+		handleKey(p.event);
+		macroTicking_ = false;
+		ran = true;
+		if (macroLoop_.failSr && searchFailed_) {
+			message_ = "Macro aborted: search failed";
+			finishPlayback();
+			return ran;
+		}
+		if (quitRequested_) {
+			finishPlayback();
+			return ran;
+		}
+	}
+	if (macroQueue_.empty()) {
+		++macroLoopIter_;
+		if (macroLoop_.loop && macroLoopIter_ < 100) {
+			uint64_t base = macroLastDue_;
+			for (size_t i = 0; i < macroLoop_.events.size(); ++i) {
+				MacroPending p;
+				p.dueMs = base +
+					static_cast<uint64_t>(i + 1) *
+						static_cast<uint64_t>(
+							macroLoop_.delayMs);
+				p.event = macroLoop_.events[i];
+				macroQueue_.push_back(p);
+			}
+		} else {
+			if (macroLoop_.loop)
+				message_ = "Macro loop limit reached";
+			finishPlayback();
+		}
+	}
+	return ran;
 }
 
 bool Editor::storeMacroToText(int idx, const std::string& path) {
@@ -5477,7 +5673,14 @@ void Editor::runSearch(const std::string& input) {
 			pattern.push_back(lastSearch_.back());
 		}
 	} else if (hasWildMeta(input)) {
-		wild = compileWild(input);
+		if (xlatIndex_ >= 1 && xlatIndex_ <= 3) {
+			auto enc = xlatEncodeText(input);
+			wild = compileWild(std::string(
+				reinterpret_cast<const char*>(enc.data()),
+				enc.size()));
+		} else {
+			wild = compileWild(input);
+		}
 		useWild = true;
 		for (const WildTok& t : wild)
 			if (t.kind != 2)
@@ -5490,7 +5693,7 @@ void Editor::runSearch(const std::string& input) {
 	} else {
 		bool parsedHex = parseHexPattern(input, &pattern);
 		if (!parsedHex)
-			pattern.assign(input.begin(), input.end());
+			pattern = xlatEncodeText(input);
 		if (pattern.empty()) {
 			showMessage("Invalid search pattern");
 			return;
@@ -5955,7 +6158,14 @@ void Editor::applyReplaceAll(const std::string& replacementText) {
 	if (hexMode) {
 		fixedLen = nibbles.size() / 2;
 	} else if (hasWildMeta(input)) {
-		wild = compileWild(input);
+		if (xlatIndex_ >= 1 && xlatIndex_ <= 3) {
+			auto enc = xlatEncodeText(input);
+			wild = compileWild(std::string(
+				reinterpret_cast<const char*>(enc.data()),
+				enc.size()));
+		} else {
+			wild = compileWild(input);
+		}
 		for (const WildTok& t : wild) {
 			if (t.kind == 2) {
 				showMessage("'*' wildcards are not supported in replace");
@@ -5970,7 +6180,7 @@ void Editor::applyReplaceAll(const std::string& replacementText) {
 		}
 	} else {
 		if (!parseHexPattern(input, &pattern))
-			pattern.assign(input.begin(), input.end());
+			pattern = xlatEncodeText(input);
 		if (pattern.empty()) {
 			showMessage("Invalid search pattern");
 			return;
@@ -5979,7 +6189,7 @@ void Editor::applyReplaceAll(const std::string& replacementText) {
 	}
 	std::vector<uint8_t> replacement;
 	if (!parseHexPattern(replacementText, &replacement))
-		replacement.assign(replacementText.begin(), replacementText.end());
+		replacement = xlatEncodeText(replacementText);
 
 	size_t lo = 0, hi = doc_.size();
 	if (searchBlockScope_ && anchor_) {
@@ -7931,13 +8141,45 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		// consumes the key instead of cycling focus.
 		return;
 	case Key::Backspace:
-		if (!dialogInput_.empty())
-			dialogInput_.pop_back();
+		if (!dialogInput_.empty()) {
+			// Pop one UTF-8 codepoint (lead + continuations).
+			size_t i = dialogInput_.size() - 1;
+			while (i > 0 &&
+				(static_cast<uint8_t>(dialogInput_[i]) & 0xC0) == 0x80)
+				--i;
+			dialogInput_.resize(i);
+		}
 		return;
-	case Key::Char:
-		if (event.ch >= 0x20 && event.ch < 0x7f)
-			dialogInput_.push_back(static_cast<char>(event.ch));
+	case Key::Char: {
+		uint32_t cp = static_cast<uint32_t>(event.ch);
+		if (cp < 0x20 || cp == 0x7F)
+			return;
+		if (cp < 0x80) {
+			dialogInput_.push_back(static_cast<char>(cp));
+		} else if (cp < 0x800) {
+			dialogInput_.push_back(
+				static_cast<char>(0xC0 | (cp >> 6)));
+			dialogInput_.push_back(
+				static_cast<char>(0x80 | (cp & 0x3F)));
+		} else if (cp < 0x10000) {
+			dialogInput_.push_back(
+				static_cast<char>(0xE0 | (cp >> 12)));
+			dialogInput_.push_back(
+				static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+			dialogInput_.push_back(
+				static_cast<char>(0x80 | (cp & 0x3F)));
+		} else {
+			dialogInput_.push_back(
+				static_cast<char>(0xF0 | (cp >> 18)));
+			dialogInput_.push_back(
+				static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+			dialogInput_.push_back(
+				static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+			dialogInput_.push_back(
+				static_cast<char>(0x80 | (cp & 0x3F)));
+		}
 		return;
+	}
 	default:
 		return;
 	}
@@ -8013,6 +8255,15 @@ bool Editor::tickRepeat(uint64_t nowMs) {
 }
 
 void Editor::handleKey(const KeyEvent& event) {
+	// A user keypress interrupts timed macro playback (events
+	// dispatched by tickMacros itself are exempt).
+	if (!macroTicking_ && !macroQueue_.empty()) {
+		macroQueue_.clear();
+		macroArmed_ = false;
+		playing_ = false;
+		recording_ = macroWasRecording_;
+		message_ = "Macro interrupted";
+	}
 	// Any action dismisses the previous transient status message
 	// (the yellow bottom-line notification); the action itself may
 	// set a new one below. Mouse entry points clear it likewise in
@@ -8243,10 +8494,14 @@ void Editor::handleKey(const KeyEvent& event) {
 				showMessage("HEM plugins are not supported yet");
 			return;
 		case Key::F12:
-			if (event.ctrl)
+			if (event.ctrl) {
 				cycleArgFile(1);
-			else
-				showMessage("Names window is not supported yet");
+			} else if (event.shift) {
+				openDialog(Dialog::NameEdit, nameAt(cursor_));
+			} else {
+				namesIndex_ = 0;
+				openDialog(Dialog::Names);
+			}
 			return;
 		default:
 			break;
