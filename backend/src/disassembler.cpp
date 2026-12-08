@@ -29,6 +29,7 @@ struct CsInsn {
 };
 
 constexpr int kArchX86 = 3;
+constexpr int kMode16 = 1 << 1;
 constexpr int kMode32 = 1 << 2;
 constexpr int kMode64 = 1 << 3;
 
@@ -46,15 +47,17 @@ struct CapstoneApi {
 	CsFreeFn freeInsn = nullptr;
 	bool ok = false;
 
-	mutable void* handle32 = nullptr;
-	mutable void* handle64 = nullptr;
+	mutable void* handles[3] = { nullptr, nullptr, nullptr }; // 16/32/64
 
-	void* handleFor(bool addr64) const {
-		void** slot = addr64 ? &handle64 : &handle32;
+	void* handleFor(int modeBits) const {
+		int idx = modeBits == 16 ? 0 : modeBits == 32 ? 1 : 2;
+		void** slot = &handles[idx];
 		if (*slot)
 			return *slot;
 		void* handle = nullptr;
-		if (open && open(kArchX86, addr64 ? kMode64 : kMode32, &handle) == 0)
+		int mode = modeBits == 16 ? kMode16
+			: modeBits == 32 ? kMode32 : kMode64;
+		if (open && open(kArchX86, mode, &handle) == 0)
 			*slot = handle;
 		// A failed open leaves the slot null and the caller falls back.
 		return *slot;
@@ -112,6 +115,11 @@ bool Disassembler::available() const {
 
 Instruction Disassembler::decodeAt(const uint8_t* code, size_t length,
 	uint64_t addr, bool addr64) const {
+	return decodeAtMode(code, length, addr, addr64 ? 64 : 32);
+}
+
+Instruction Disassembler::decodeAtMode(const uint8_t* code, size_t length,
+	uint64_t addr, int modeBits) const {
 	if (!code || length == 0)
 		return byteFallback(0);
 
@@ -119,7 +127,7 @@ Instruction Disassembler::decodeAt(const uint8_t* code, size_t length,
 	if (!api.ok)
 		return byteFallback(code[0]);
 
-	void* handle = api.handleFor(addr64);
+	void* handle = api.handleFor(modeBits);
 	if (!handle)
 		return byteFallback(code[0]);
 

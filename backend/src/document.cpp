@@ -87,6 +87,55 @@ uint8_t Document::byteAt(size_t offset) const {
 	return offset < data_.size() ? data_[offset] : 0;
 }
 
+bool Document::truncateTo(size_t size) {
+	if (size == data_.size())
+		return false;
+	data_.resize(size);
+	modified_ = true;
+	return true;
+}
+
+bool Document::insertBytesAt(size_t offset,
+	const std::vector<uint8_t>& bytes) {
+	if (bytes.empty())
+		return false;
+	offset = std::min(offset, data_.size());
+	data_.insert(data_.begin() + static_cast<long>(offset),
+		bytes.begin(), bytes.end());
+	modified_ = true;
+	return true;
+}
+
+bool Document::eraseRange(size_t offset, size_t count) {
+	if (offset >= data_.size() || count == 0)
+		return false;
+	count = std::min(count, data_.size() - offset);
+	data_.erase(data_.begin() + static_cast<long>(offset),
+		data_.begin() + static_cast<long>(offset + count));
+	modified_ = true;
+	return true;
+}
+
+bool Document::replaceAt(size_t offset,
+	const std::vector<uint8_t>& bytes) {
+	if (bytes.empty())
+		return false;
+	bool changed = offset + bytes.size() > data_.size();
+	for (size_t i = 0; i < bytes.size(); ++i) {
+		size_t at = offset + i;
+		if (at >= data_.size()) {
+			data_.push_back(bytes[i]);
+			changed = true;
+		} else if (data_[at] != bytes[i]) {
+			data_[at] = bytes[i];
+			changed = true;
+		}
+	}
+	if (changed)
+		modified_ = true;
+	return changed;
+}
+
 bool Document::setByte(size_t offset, uint8_t value) {
 	if (offset >= data_.size() || data_[offset] == value)
 		return false;

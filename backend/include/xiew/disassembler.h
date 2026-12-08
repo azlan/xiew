@@ -33,6 +33,9 @@ public:
 	// x86-64 (true) or 32-bit x86 (false).
 	Instruction decodeAt(const uint8_t* code, size_t length, uint64_t addr,
 		bool addr64) const;
+	// Same, with an explicit opcode size: 16, 32 or 64 (Ctrl+F1).
+	Instruction decodeAtMode(const uint8_t* code, size_t length,
+		uint64_t addr, int modeBits) const;
 
 private:
 	struct Impl;

@@ -440,8 +440,8 @@ void drawStatus(App& app, cairo_t* cr) {
 		for (const auto& item : bar) {
 			std::string num = std::to_string(item.number);
 			std::string label = item.label;
-			if (label.empty())
-				continue;
+			// Blank labels (unused F-keys, e.g. edit-mode F2/F11)
+			// still draw their number, like Hiew's black segments.
 			double nw = app.cellW * static_cast<double>(num.size());
 			double lw = app.cellW * static_cast<double>(label.size());
 			if (item.active) {
@@ -471,14 +471,15 @@ void drawDialog(App& app, cairo_t* cr) {
 
 	std::string title = app.editor.dialogTitle();
 	std::string body = app.editor.dialogText();
+	bool isFiles = dialog == Dialog::Files;
 	bool isTextDialog = dialog == Dialog::Message ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
-		dialog == Dialog::ModeMenu;
+		dialog == Dialog::ModeMenu || isFiles;
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
 	int boxW, boxH;
-	if (isImport) {
+	if (isImport || isFiles) {
 		boxW = std::min(app.width - 40, 980);
 		boxH = std::min(app.height - 90, 620);
 	} else if (isHeader) {
@@ -494,12 +495,12 @@ void drawDialog(App& app, cairo_t* cr) {
 	int boxX = std::max(0, (app.width - boxW) / 2);
 	int boxY = std::max(0, (app.height - boxH) / 2);
 
-	if (!isHeader && !isImport) {
+	if (!isHeader && !isImport && !isFiles) {
 		// Dim the editor behind ordinary dialogs.
 		fillRect(cr, 0, 0, app.width, app.height, 0, 0, 0);
 	}
 
-	if (isImport) {
+	if (isImport || isFiles) {
 		// Import table (Hiewix F8 -> F7): teal panel, double border,
 		// dark-blue text; selected row black-on-white (handled in the
 		// text loop below via the '>' marker).
@@ -510,6 +511,20 @@ void drawDialog(App& app, cairo_t* cr) {
 		cairo_stroke(cr);
 		cairo_rectangle(cr, boxX + 6.5, boxY + 9.5, boxW - 13, boxH - 18);
 		cairo_stroke(cr);
+		if (isFiles) {
+			// Hiew Files: the directory path sits on the top
+			// border, tail-truncated to fit the panel width.
+			std::string shown = title;
+			cairo_text_extents_t ext;
+			cairo_text_extents(cr, shown.c_str(), &ext);
+			while (shown.size() > 4 && ext.x_advance > boxW - 48) {
+				shown = shown.substr(1);
+				cairo_text_extents(cr, shown.c_str(), &ext);
+			}
+			fillRect(cr, boxX + 12, boxY - 3, ext.x_advance + 8, 20,
+				0.0, 0.55, 0.55);
+			drawText(cr, boxX + 16, boxY + 12, shown, 0.0, 0.0, 0.35);
+		}
 	} else if (isHeader) {
 		// Hiewix header dialog: light grey panel, double border,
 		// no title strip. The hex/code view stays visible around it.
@@ -532,7 +547,7 @@ void drawDialog(App& app, cairo_t* cr) {
 		drawText(cr, boxX + 8, boxY + 19, title, 1, 1, 1);
 	}
 
-	int textY = (isHeader || isImport) ? boxY + 34 : boxY + 48;
+	int textY = (isHeader || isImport || isFiles) ? boxY + 34 : boxY + 48;
 	if (dialog == Dialog::Quit) {
 		std::string text = "Save changes before quitting? (Y/N)";
 		drawText(cr, boxX + 10, textY, text, kFgR, kFgG, kFgB);
@@ -557,7 +572,7 @@ void drawDialog(App& app, cairo_t* cr) {
 			}
 		}
 		int maxRows = std::max(1,
-			(boxY + boxH - (isHeader || isImport ? 16 : 24) - textY) /
+			(boxY + boxH - (isHeader || isImport || isFiles ? 16 : 24) - textY) /
 				kRowH);
 		size_t selLine = 0;
 		for (size_t i = 0; i < allLines.size(); ++i) {
@@ -581,16 +596,23 @@ void drawDialog(App& app, cairo_t* cr) {
 			if (selected && isImport) {
 				fillRect(cr, boxX + 8, lineY - 14,
 					boxW - 16, kRowH - 2, 1.0, 1.0, 1.0);
+			} else if (selected && isFiles) {
+				// Hiew Files: selected row is black with
+				// white text (see screenshot).
+				fillRect(cr, boxX + 8, lineY - 14,
+					boxW - 16, kRowH - 2, 0.0, 0.0, 0.0);
 			}
-			double r = (isHeader || isImport) ? 0.0 : kFgR;
-			double g = (isHeader || isImport) ? 0.0 : kFgG;
-			double b = (isHeader || isImport) ? 0.0 : kFgB;
-			if (selected && !isImport)
+			double r = (isHeader || isImport || isFiles) ? 0.0 : kFgR;
+			double g = (isHeader || isImport || isFiles) ? 0.0 : kFgG;
+			double b = (isHeader || isImport || isFiles) ? 0.0 : kFgB;
+			if (selected && isFiles)
+				r = 1.0, g = 1.0, b = 1.0;
+			else if (selected && !isImport)
 				r = 1.0, g = 1.0, b = 0.0;
 			drawText(cr, boxX + 14, lineY, shown, r, g, b);
 			lineY += kRowH;
 		}
-		if (!isHeader && !isImport) {
+		if (!isHeader && !isImport && !isFiles) {
 			drawText(cr, boxX + 10, boxY + boxH - 10,
 				"Press any key to close",
 				kOffR, kOffG, kOffB);

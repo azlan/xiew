@@ -33,9 +33,28 @@ enum class Dialog {
 	WriteBlock,
 	ModeMenu,
 	OpenFile,
+	Files,
+	FileFilter,
+	XorValue,
+	FillBlock,
+	ReadBlock,
+	InsertBytes,
 	Message,
 	Help,
 	Quit
+};
+
+// One row of the F9 Files dialog (Hiew-style directory listing).
+struct FileEntry {
+	std::string name; // file/dir name (".." for the up entry, full path in history mode)
+	bool isDirectory = false;
+	bool isUp = false; // synthetic ".." parent entry, pinned first in dir mode
+	bool hidden = false; // dotfile (Unix spelling of Hiew's hidden attribute)
+	uint64_t size = 0; // bytes; 0 for directories
+	std::string attributes; // 4 chars, DOS-style (e.g. ".a..")
+	std::string date; // DD-MM-YYYY, empty when unknown / for ".."
+	std::string time; // HH:MM:SS
+	int64_t modified = 0; // seconds since epoch (sort key; display via date/time)
 };
 
 // One rendered row of the editing area.
@@ -88,6 +107,18 @@ public:
 	bool importDllsOnly() const { return importDllsOnly_; }
 	int importSort() const { return importSort_; } // 0 ord, 1 name, 2 dll
 
+	// F9 Files dialog state (Hiew-style file explorer).
+	const std::string& filesDirectory() const { return filesDir_; }
+	size_t filesSelectedIndex() const { return filesIndex_; }
+	bool filesHistoryMode() const { return filesHistoryMode_; }
+	bool filesShowHidden() const { return filesShowHidden_; }
+	int filesSort() const { return filesSort_; } // 0 name, 1 ext, 2 time, 3 size, 4 unsorted
+	bool filesReverse() const { return filesReverse_; }
+	const std::string& filesFilter() const { return filesFilter_; }
+	// Entries as currently displayed (hidden/filter/sort applied,
+	// ".." pinned first in directory mode).
+	std::vector<FileEntry> fileList() const;
+
 	// --- viewport (frontend reports its cell geometry) --------------
 	void setViewport(int bytesPerRow, int visibleRows);
 	int bytesPerRow() const { return bytesPerRow_; }
@@ -103,8 +134,20 @@ public:
 	bool editorModeReadOnly() const { return !editMode_; }
 	size_t cursorOffset() const { return cursor_; }
 	bool isSelected(size_t offset) const;
-	bool disasm64() const { return disasm64_; }
-	const char* archName() const { return disasm64_ ? "x86-64" : "x86-32"; }
+	bool disasm64() const { return disasmMode_ == 64; }
+	// Opcode size for disassembly: 16, 32 or 64 (Ctrl+F1 cycles).
+	int disasmMode() const { return disasmMode_; }
+	const char* archName() const {
+		return disasmMode_ == 64 ? "x86-64"
+			: disasmMode_ == 32 ? "x86-32" : "x86-16";
+	}
+	// Edit unit in bytes (edit-mode F4/F5/F6: Byte/Word/Dword).
+	int editUnit() const { return editUnit_; }
+	bool searchReverse() const { return searchReverse_; }
+	bool searchBlockScope() const { return searchBlockScope_; }
+	int searchParity() const { return searchParity_; } // -1 any, 0 even, 1 odd
+	bool displayVa() const { return displayVa_; }
+	bool insertMode() const { return insertMode_; } // Ins toggles insert/overwrite
 
 	Dialog dialog() const { return dialog_; }
 	std::string dialogTitle() const;
@@ -122,9 +165,8 @@ public:
 	bool inHeaderDialog() const { return dialog_ == Dialog::Sections; }
 	// Main-screen (no dialog) F-key bar, Hiew read/edit variants.
 	std::vector<KeyBarItem> mainKeyBar() const;
-	// Top-bar flag letters for the frontend: F=edit, R=read-only,
-	// O=overwrite... kept short; offset display mode follows VA.
-	char addressingMode() const { return 'F'; }
+	// Alt+F1 addressing display: 'V' = virtual address, 'F' = file offset.
+	char addressingMode() const { return displayVa_ ? 'V' : 'F'; }
 
 	std::string titleText() const;
 	// Hiew-style top bar pieces (frontend renders them grey-on-grey):
@@ -166,13 +208,13 @@ private:
 	void clampCursor();
 	void moveBy(long long delta, const KeyEvent& event);
 	void ensureVisible();
-	void clearSelection() { anchor_.reset(); pendingNibble_ = -1; }
+	void clearSelection() { anchor_.reset(); pendingHex_.clear(); }
 	// Shift-clear helper: plain moves keep a '*' block (Hiew: '*',
 	// move, '*' again). Only an explicit '*' press or mode/search
 	// jumps clear it; ordinary arrows leave the block in place.
 	void clearSelectionUnlessBlock() {
 		if (!anchor_)
-			pendingNibble_ = -1;
+			pendingHex_.clear();
 	}
 	void requestQuit();
 
@@ -182,6 +224,7 @@ private:
 	void handleDialogKey(const KeyEvent& event);
 	void submitDialog();
 	void runSearch(const std::string& input);
+	void runSearchAssembler(const std::string& input);
 	void runGoto(const std::string& input);
 	void runGotoInput(const std::string& input);
 	void showMessage(const std::string& text) {
@@ -197,7 +240,42 @@ private:
 	void enterEditMode();
 	void exitEditMode(bool save);
 	void openHeaderDialog();
+	// F9 Files dialog: (re)load a directory into fileEntries_, and
+	// later re-apply the current view options, restoring the
+	// selection onto the named entry when it survives.
+	void loadFilesDir(const std::string& dir);
+	void restoreFilesSelection(const std::string& name, bool isUp);
 	void pushHistory(size_t offset);
+	// Edit-session undo (edit-mode F3): one entry per typed value /
+	// xor / fill / truncate, restored in LIFO order.
+	struct ByteChange { size_t offset; uint8_t before; uint8_t after; };
+	struct UndoEdit {
+		std::vector<ByteChange> changes;
+		std::optional<std::vector<uint8_t>> priorData; // truncate restore
+		size_t cursor = 0;
+	};
+	void recordUndo(UndoEdit edit) { undoStack_.push_back(std::move(edit)); }
+	void undoEdit();
+	// Hiew DatRef (Hex/Text F6) / Refer (Code F6) reference search.
+	bool findDataRef(bool fromCursor);
+	bool findCodeRef(bool fromCursor);
+	bool followOffsetAtCursor(); // Shift+F9
+	void applyXor(const std::string& input);
+	void applyFill(const std::string& input);
+	void applyReadBlock(const std::string& path);
+	void applyInsertBytes(const std::string& input);
+	void deleteBlock(); // Shift+F2
+	void copyBlock(); // Shift+F5 (overwrite at cursor)
+	void moveBlock(); // Shift+F6 (copy + delete)
+	// Per-view bookmark stacks (max 8 each), Hiew '+'/'-'/Alt+digit.
+	std::vector<size_t>& bookmarks() {
+		return bookmarks_[mode_ == Mode::Hex ? 0
+			: mode_ == Mode::Disasm ? 1 : 2];
+	}
+	int& bookmarkCurrent() {
+		return bookmarkCurrent_[mode_ == Mode::Hex ? 0
+			: mode_ == Mode::Disasm ? 1 : 2];
+	}
 	void repeatSearch();
 	void resyncDisasm();
 	void refreshExecutableMetadata();
@@ -227,7 +305,14 @@ private:
 	Mode mode_ = Mode::Hex;
 	bool asciiFocus_ = false; // false: hex pane, true: ascii pane
 	bool editMode_ = false; // F3 edit mode (was editEnabled_)
-	bool disasm64_ = true;
+	int disasmMode_ = 64; // opcode size 16/32/64 (Ctrl+F1 cycles)
+	int editUnit_ = 1; // edit-mode Byte(1)/Word(2)/Dword(4), F4/F5/F6
+	bool displayVa_ = true; // Alt+F1: show VA (true) or file offset
+	bool insertMode_ = false; // Ins: insert (true) vs overwrite typing/block ops
+	bool searchReverse_ = false; // Alt+F7 / search-dialog F2
+	bool searchBlockScope_ = false; // search-dialog F4: limit to block
+	int searchParity_ = -1; // search-dialog F6: UTF-16 even/odd, -1 any
+	std::vector<UndoEdit> undoStack_; // edit-session undo (edit F3)
 
 	size_t cursor_ = 0;
 	size_t topOffset_ = 0; // first visible byte (hex/text modes)
@@ -236,7 +321,12 @@ private:
 	int visibleRows_ = 24;
 
 	std::optional<size_t> anchor_; // selection anchor byte offset
-	int pendingNibble_ = -1; // first hex digit typed, awaiting the second
+	std::string pendingHex_; // hex digits typed for the current edit unit
+	std::vector<std::string> gotoHistory_; // F5 entries (PgDn in dialog)
+	size_t gotoHistoryIndex_ = 0; // cycling position in the goto dialog
+	// Per-view bookmark stacks (Hex/Disasm/Text), max 8 each.
+	std::vector<size_t> bookmarks_[3];
+	int bookmarkCurrent_[3] = { -1, -1, -1 };
 
 	Dialog dialog_ = Dialog::None;
 	std::string dialogInput_;
@@ -246,6 +336,19 @@ private:
 	bool importDllsOnly_ = false;
 	int importSort_ = 0;
 	std::string messageText_; // body of Message/Help dialogs
+
+	// F9 Files dialog state. fileEntries_ holds the raw directory
+	// listing; fileList() applies hidden/filter/sort for display.
+	std::string filesDir_;
+	std::vector<FileEntry> fileEntries_;
+	bool filesDirError_ = false; // directory could not be read
+	size_t filesIndex_ = 0; // selection into fileList()
+	int filesSort_ = 0; // 0 name, 1 ext, 2 time, 3 size, 4 unsorted
+	bool filesReverse_ = false;
+	bool filesShowHidden_ = false;
+	bool filesHistoryMode_ = false; // F9 inside Files: recent-files list
+	std::string filesFilter_; // "*.txt"-style mask (see fileList())
+	std::vector<std::string> fileHistory_; // recently opened paths, newest first
 
 	std::string message_; // transient status-bar message
 	bool quitRequested_ = false;

@@ -4,9 +4,11 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
+#include "xiew/disassembler.h"
 #include "xiew/editor.h"
 #include "xiew/executable.h"
 
@@ -140,6 +142,12 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	const uint8_t code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3 };
 	for (size_t i = 0; i < sizeof(code); ++i)
 		d[0x200 + i] = code[i];
+	// Reference targets for DatRef/Refer tests: a CALL rel32 to the
+	// entry point at file 0x210 (VA 0x140001010, next insn 0x140001015,
+	// rel32 = -21) and a qword holding the entry VA at file 0x215.
+	d[0x210] = 0xE8;
+	put32(d, 0x211, 0xFFFFFFEBu);
+	put64(d, 0x215, 0x140001000ULL);
 	// Import directory (RVA 0x1100 -> file 0x300): one descriptor for
 	// KERNEL32.dll importing GetLastError (hint 648) + one by-ordinal.
 	// Optional header data directory 1 at opt+112+8 (index 1).
@@ -249,6 +257,16 @@ int main(int argc, char** argv) {
 	editor.setCursorOffset(0);
 	editor.handleKey(ch(U'4'));
 	editor.handleKey(ch(U'1'));
+	// Edit-mode F3 is Undo (Hiew edit bar), not a mode toggle.
+	editor.handleKey(key(xiew::Key::F3));
+	check(editor.byteAt(0) == 'H' && editor.cursorOffset() == 0,
+		"edit-mode F3 undoes the last edit");
+	editor.handleKey(ch(U'4'));
+	editor.handleKey(ch(U'1'));
+	// Edit-mode F9 is Update (save + leave edit mode); only then is
+	// F7 Search again (in edit mode F7 is Crypt in Hiew).
+	editor.handleKey(key(xiew::Key::F9));
+	check(!editor.editMode() && !editor.modified(), "edit-mode F9 updates");
 
 	// Search for "xiew" (78 69 65 77) via F7 dialog.
 	editor.handleKey(key(xiew::Key::F7));
@@ -269,7 +287,6 @@ int main(int argc, char** argv) {
 	check(editor.cursorOffset() == 44, "goto 0x2C lands at offset 44");
 
 	// Enter cycles Hex -> Disasm -> Text -> Hex (Hiew read mode).
-	editor.handleKey(key(xiew::Key::F9)); // save + leave edit mode (Esc would discard)
 	editor.handleKey(key(xiew::Key::Enter));
 	check(editor.mode() == xiew::Mode::Disasm, "Enter to disasm mode");
 	auto disasmLines = editor.visibleLines();
@@ -569,6 +586,380 @@ int main(int argc, char** argv) {
 			"DLLs toggle lists dll");
 		pe.handleKey(key(xiew::Key::F7));
 		pe.handleKey(key(xiew::Key::Escape));
+	}
+
+	// --- Exact Hiew F-key bars and modified variants -----------------
+	{
+		xiew::Editor bars;
+		bars.setViewport(16, 24);
+		check(bars.openFile(samplePath), "open file for bars");
+		auto bar = bars.mainKeyBar(); // Hex read (user screenshot)
+		check(bar.size() == 12 && bar[1].label == "PutBlk" &&
+			bar[5].label == "DatRef" && bar[8].label == "Files" &&
+			bar[9].label == "Quit" && bar[10].label == "Hem" &&
+			bar[11].label == "Names", "Hex read bar matches Hiew");
+		bars.handleKey(key(xiew::Key::Enter)); // -> Code read
+		check(bars.mainKeyBar()[5].label == "Refer",
+			"Code read bar F6 is Refer");
+		// Ctrl+F1 cycles opcode size 64 -> 16 -> 32 -> 64.
+		xiew::KeyEvent cf1 = key(xiew::Key::F1);
+		cf1.ctrl = true;
+		bars.handleKey(cf1);
+		check(bars.disasmMode() == 16, "Ctrl+F1 cycles to 16-bit");
+		bars.handleKey(cf1);
+		check(bars.disasmMode() == 32, "Ctrl+F1 cycles to 32-bit");
+		bars.handleKey(cf1);
+		check(bars.disasmMode() == 64, "Ctrl+F1 cycles to 64-bit");
+		// Alt+F1 toggles VA / file-offset display.
+		xiew::KeyEvent af1 = key(xiew::Key::F1);
+		af1.alt = true;
+		bars.handleKey(af1);
+		check(!bars.displayVa(), "Alt+F1 switches to file offset");
+		bars.handleKey(af1);
+		check(bars.displayVa(), "Alt+F1 switches back to VA");
+		// Edit-mode bar (Hex): Undo/Byte/Word/Dword/Crypt/Xor/Update/Trunc.
+		bars.handleKey(key(xiew::Key::Enter)); // Text
+		bars.handleKey(key(xiew::Key::Enter)); // Hex
+		bars.handleKey(key(xiew::Key::F3));
+		bar = bars.mainKeyBar();
+		check(bar[2].label == "Undo" && bar[3].label == "Byte" &&
+			bar[4].label == "Word" && bar[5].label == "Dword" &&
+			bar[6].label == "Crypt" && bar[7].label == "Xor" &&
+			bar[8].label == "Update" && bar[9].label == "Trunc",
+			"Hex edit bar matches Hiew");
+		bars.handleKey(key(xiew::Key::Escape));
+	}
+
+	// Search variants: Shift+F7 / Ctrl+Enter repeat, Alt+F7 and the
+	// search-dialog F2/F4/F6 toggles, F7 assembler search.
+	{
+		xiew::Editor s;
+		s.setViewport(16, 24);
+		check(s.openFile(samplePath), "open file for search variants");
+		auto typeIntoDialog = [&](xiew::Editor& ed, const std::string& text) {
+			for (int i = 0; i < 32; ++i)
+				ed.handleKey(key(xiew::Key::Backspace));
+			for (char c : text)
+				ed.handleKey(ch(static_cast<char32_t>(c)));
+		};
+		s.handleKey(key(xiew::Key::F7));
+		typeIntoDialog(s, "78 69 65 77");
+		s.handleKey(key(xiew::Key::Enter));
+		check(s.cursorOffset() == 7, "forward search finds xiew");
+		s.setCursorOffset(0);
+		xiew::KeyEvent sf7 = key(xiew::Key::F7);
+		sf7.shift = true;
+		s.handleKey(sf7);
+		check(s.cursorOffset() == 7, "Shift+F7 repeats search");
+		xiew::KeyEvent af7 = key(xiew::Key::F7);
+		af7.alt = true;
+		s.handleKey(af7);
+		check(s.searchReverse(), "Alt+F7 toggles direction backwards");
+		s.setCursorOffset(49);
+		xiew::KeyEvent ce = key(xiew::Key::Enter);
+		ce.ctrl = true;
+		s.handleKey(ce);
+		check(s.cursorOffset() == 7, "reverse repeat finds xiew");
+		s.handleKey(af7); // forward again
+		// Block scope: "Aello" at 0 is outside a block starting at 7
+		// (the sample's first byte was saved as 'A' by the main flow).
+		s.setCursorOffset(7);
+		s.handleKey(ch(U'*'));
+		for (int i = 0; i < 13; ++i) // arrows preserve the '*' block
+			s.handleKey(key(xiew::Key::Right));
+		check(s.cursorOffset() == 20 && s.blockActive(),
+			"block marked for scoped search");
+		s.handleKey(key(xiew::Key::F7));
+		typeIntoDialog(s, "41 65 6C 6C 6F");
+		s.handleKey(key(xiew::Key::F4)); // scope: block
+		check(s.searchBlockScope(), "search dialog F4 sets block scope");
+		s.handleKey(key(xiew::Key::Enter));
+		check(s.cursorOffset() == 20, "block-scoped search stays in block");
+		s.handleKey(key(xiew::Key::F7));
+		s.handleKey(key(xiew::Key::F4)); // scope: whole file
+		s.handleKey(key(xiew::Key::Enter));
+		check(s.cursorOffset() == 0, "whole-file search finds Aello");
+		// Parity: "xiew" at odd offset 7.
+		s.setCursorOffset(0);
+		s.handleKey(key(xiew::Key::F7));
+		typeIntoDialog(s, "78 69 65 77");
+		s.handleKey(key(xiew::Key::F6)); // even
+		s.handleKey(key(xiew::Key::F6)); // odd
+		check(s.searchParity() == 1, "search dialog F6 cycles parity");
+		s.handleKey(key(xiew::Key::Enter));
+		check(s.cursorOffset() == 7, "odd-parity search finds xiew");
+		s.handleKey(key(xiew::Key::F7));
+		typeIntoDialog(s, "78 69 65 77");
+		s.handleKey(key(xiew::Key::F6)); // any
+		s.handleKey(key(xiew::Key::F6)); // even
+		s.setCursorOffset(0);
+		s.handleKey(key(xiew::Key::Enter));
+		check(s.cursorOffset() == 0, "even-parity search misses xiew");
+		s.handleKey(key(xiew::Key::F7));
+		s.handleKey(key(xiew::Key::F6)); // odd
+		s.handleKey(key(xiew::Key::F6)); // any
+		s.handleKey(key(xiew::Key::Escape));
+		// Assembler search (dialog F7) for the sample's push rbp.
+		xiew::Disassembler probe;
+		if (probe.available()) {
+			s.setCursorOffset(0);
+			s.handleKey(key(xiew::Key::F7));
+			typeIntoDialog(s, "push rbp");
+			s.handleKey(key(xiew::Key::F7));
+			check(s.dialog() == xiew::Dialog::None &&
+				s.mode() == xiew::Mode::Disasm &&
+				s.cursorOffset() == 44,
+				"assembler search finds push rbp");
+		}
+	}
+
+	// Goto number syntax (Hiew): suffixes, 0x, leading-zero octal,
+	// relative decimal, and PgDn entry history.
+	{
+		xiew::Editor g;
+		g.setViewport(16, 24);
+		check(g.openFile(samplePath), "open file for goto syntax");
+		auto gotoText = [&](const std::string& text) {
+			g.handleKey(key(xiew::Key::F5));
+			for (int i = 0; i < 16; ++i)
+				g.handleKey(key(xiew::Key::Backspace));
+			for (char c : text)
+				g.handleKey(ch(static_cast<char32_t>(c)));
+			g.handleKey(key(xiew::Key::Enter));
+		};
+		gotoText("1010i");
+		check(g.cursorOffset() == 10, "goto binary suffix");
+		gotoText("17o");
+		check(g.cursorOffset() == 15, "goto octal suffix");
+		gotoText("0x10");
+		check(g.cursorOffset() == 16, "goto 0x prefix");
+		gotoText("+5t");
+		check(g.cursorOffset() == 21, "goto relative decimal");
+		gotoText("010");
+		check(g.cursorOffset() == 8, "goto leading-zero octal");
+		g.handleKey(key(xiew::Key::F5));
+		g.handleKey(key(xiew::Key::PageDown));
+		check(g.dialogInput() == "010", "goto PgDn shows entry history");
+		g.handleKey(key(xiew::Key::Escape));
+	}
+
+	// Per-view bookmarks: + saves, - restores current, Alt+1..8 jump,
+	// Alt+0 clears, Alt+- deletes current.
+	{
+		xiew::Editor b;
+		b.setViewport(16, 24);
+		check(b.openFile(samplePath), "open file for bookmarks");
+		b.setCursorOffset(10);
+		b.handleKey(ch(U'+'));
+		b.setCursorOffset(20);
+		b.handleKey(ch(U'+'));
+		b.setCursorOffset(0);
+		b.handleKey(ch(U'-'));
+		check(b.cursorOffset() == 20, "'-' restores last bookmark");
+		xiew::KeyEvent alt1 = ch(U'1');
+		alt1.alt = true;
+		b.handleKey(alt1);
+		check(b.cursorOffset() == 10, "Alt+1 restores first bookmark");
+		xiew::KeyEvent alt0 = ch(U'0');
+		alt0.alt = true;
+		b.handleKey(alt0);
+		b.setCursorOffset(3);
+		b.handleKey(ch(U'-'));
+		check(b.cursorOffset() == 3, "Alt+0 clears bookmarks");
+		b.setCursorOffset(12);
+		b.handleKey(ch(U'+'));
+		b.setCursorOffset(0);
+		xiew::KeyEvent altMinus = ch(U'-');
+		altMinus.alt = true;
+		b.handleKey(altMinus);
+		b.handleKey(ch(U'-'));
+		check(b.cursorOffset() == 0, "Alt+- deletes current bookmark");
+		// Stacks are per-view: a Hex bookmark is invisible in Code.
+		b.setCursorOffset(30);
+		b.handleKey(ch(U'+'));
+		b.handleKey(key(xiew::Key::Enter)); // -> Code
+		b.setCursorOffset(5);
+		b.handleKey(ch(U'-'));
+		check(b.cursorOffset() == 5, "Code example has its own stack");
+		b.handleKey(key(xiew::Key::Enter)); // -> Text
+		b.handleKey(key(xiew::Key::Enter)); // -> Hex
+		b.setCursorOffset(0);
+		b.handleKey(ch(U'-'));
+		check(b.cursorOffset() == 30, "Hex bookmark stack survives views");
+	}
+
+	// Edit unit Word typing, Xor, Trunc, and their undos.
+	{
+		xiew::Editor e;
+		e.setViewport(16, 24);
+		check(e.openFile(samplePath), "open file for edit keys");
+		e.handleKey(key(xiew::Key::F3));
+		e.handleKey(key(xiew::Key::F5)); // Word
+		check(e.editUnit() == 2, "edit-mode F5 sets Word unit");
+		for (char c : std::string("4142"))
+			e.handleKey(ch(static_cast<char32_t>(c)));
+		check(e.byteAt(0) == 0x41 && e.byteAt(1) == 0x42 &&
+			e.cursorOffset() == 2, "Word typing writes two bytes");
+		e.handleKey(key(xiew::Key::F3)); // Undo composite
+		check(e.byteAt(0) == 0x41 && e.byteAt(1) == 'e',
+			"Undo restores word edit");
+		e.handleKey(key(xiew::Key::F4)); // Byte
+		e.setCursorOffset(0);
+		e.handleKey(key(xiew::Key::F8)); // Xor dialog
+		check(e.dialog() == xiew::Dialog::XorValue, "edit F8 opens Xor");
+		e.handleKey(ch(U'F'));
+		e.handleKey(ch(U'F'));
+		e.handleKey(key(xiew::Key::Enter));
+		check(e.byteAt(0) == static_cast<uint8_t>(0x41 ^ 0xFF),
+			"Xor applies the pattern");
+		e.handleKey(key(xiew::Key::F3));
+		check(e.byteAt(0) == 0x41, "Undo restores Xor");
+		e.setCursorOffset(10);
+		e.handleKey(key(xiew::Key::F10)); // Trunc at cursor
+		check(e.size() == 10, "edit F10 truncates at cursor");
+		e.handleKey(key(xiew::Key::F3)); // Undo trunc
+		check(e.size() == 50, "Undo restores truncated size");
+		e.handleKey(key(xiew::Key::Escape)); // discard session
+		check(e.size() == 50 && e.byteAt(0) == 0x41,
+			"Esc discards trunc session cleanly");
+	}
+
+	// DatRef (Hex F6), Refer (Code F6, Ctrl+F6 next), Shift+F9
+	// follow-offset, and Alt+F2 NOP on the synthetic PE.
+	{
+		std::vector<uint8_t> peBytes2 = makePe64(samplePath + ".exe");
+		(void)peBytes2;
+		xiew::Editor refs;
+		refs.setViewport(16, 24);
+		check(refs.openFile(samplePath + ".exe"), "open PE for refs");
+		check(refs.gotoEntryPoint() && refs.cursorOffset() == 0x200,
+			"refs start at entry");
+		refs.handleKey(key(xiew::Key::F6)); // DatRef in Hex
+		check(refs.cursorOffset() == 0x215,
+			"Hex F6 DatRef finds the entry VA as data");
+		xiew::KeyEvent sf9 = key(xiew::Key::F9);
+		sf9.shift = true;
+		refs.handleKey(sf9); // follow the VA under the cursor
+		check(refs.cursorOffset() == 0x200,
+			"Shift+F9 follows the offset under the cursor");
+		refs.handleKey(key(xiew::Key::Enter)); // -> Code
+		refs.gotoEntryPoint();
+		refs.handleKey(key(xiew::Key::F6)); // Refer in Code
+		check(refs.cursorOffset() == 0x210 &&
+			refs.mode() == xiew::Mode::Disasm,
+			"Code F6 Refer finds the CALL to entry");
+		xiew::KeyEvent cf6 = key(xiew::Key::F6);
+		cf6.ctrl = true;
+		refs.handleKey(cf6);
+		check(refs.cursorOffset() == 0x210, "Ctrl+F6 wraps to the caller");
+		xiew::KeyEvent af2 = key(xiew::Key::F2);
+		af2.alt = true;
+		refs.handleKey(af2); // NOP the CALL (no block marked)
+		check(refs.byteAt(0x210) == 0x90 && refs.byteAt(0x214) == 0x90,
+			"Alt+F2 NOPs the current instruction");
+	}
+
+	// --- F9 Files dialog (Hiew-style explorer) -----------------------
+	{
+		namespace fs = std::filesystem;
+		const std::string dirPath = samplePath + "_files";
+		std::error_code ec;
+		fs::remove_all(dirPath, ec);
+		fs::create_directories(dirPath + "/sub", ec);
+		check(!ec, "Files test dir created");
+		writeBytes(dirPath + "/b.txt", { 'B', 'B' });
+		writeBytes(dirPath + "/a.ex", { 'A', 'A', 'A', 'A', 'A' });
+		writeBytes(dirPath + "/c.txt", { 'C' });
+		writeBytes(dirPath + "/.hidden", { 'H' });
+		writeBytes(dirPath + "/sub/inner.bin", { 'I', 'I', 'I' });
+
+		xiew::Editor files;
+		files.setViewport(16, 24);
+		check(files.openFile(dirPath + "/b.txt"), "open file for Files");
+		files.handleKey(key(xiew::Key::F9));
+		check(files.dialog() == xiew::Dialog::Files,
+			"F9 opens Files dialog");
+		check(files.filesDirectory().find("_files") != std::string::npos,
+			"Files lists the current file's directory");
+		auto list = files.fileList();
+		// "..", "sub" (dirs first), then by name: a.ex, b.txt, c.txt.
+		check(list.size() == 5, "Files list excludes hidden by default");
+		check(!list.empty() && list[0].isUp, "Files pins .. first");
+		check(list.size() > 1 && list[1].isDirectory &&
+			list[1].name == "sub", "Files lists dirs before files");
+		check(files.filesSelectedIndex() == 3 &&
+			list[files.filesSelectedIndex()].name == "b.txt",
+			"Files preselects the current file");
+		// Down to the bottom wraps to "..", Up wraps back.
+		files.handleKey(key(xiew::Key::Down));
+		check(files.filesSelectedIndex() == 4, "Files Down moves");
+		files.handleKey(key(xiew::Key::Down));
+		check(files.filesSelectedIndex() == 0, "Files Down wraps");
+		files.handleKey(key(xiew::Key::Up));
+		check(files.filesSelectedIndex() == 4, "Files Up wraps");
+		// F2 Hidden toggles dotfiles and keeps the selection.
+		files.handleKey(key(xiew::Key::F2));
+		check(files.fileList().size() == 6, "Files F2 shows hidden");
+		files.handleKey(key(xiew::Key::F2));
+		check(files.fileList().size() == 5, "Files F2 hides again");
+		check(files.fileList()[files.filesSelectedIndex()].name == "c.txt",
+			"Files view change preserves selection");
+		// F6 by size (5,2,1), then F8 reverse flips the grouped list.
+		files.handleKey(key(xiew::Key::F6));
+		list = files.fileList();
+		check(list.size() > 2 && list[2].name == "a.ex" &&
+			list[2].size == 5, "Files F6 sorts by size");
+		files.handleKey(key(xiew::Key::F8));
+		list = files.fileList();
+		check(list.size() > 1 && list[1].name == "c.txt",
+			"Files F8 reverses order");
+		files.handleKey(key(xiew::Key::F8)); // restore
+		// F10 filter mask "*.txt": dirs and ".." stay, a.ex drops.
+		files.handleKey(key(xiew::Key::F10));
+		check(files.dialog() == xiew::Dialog::FileFilter,
+			"Files F10 opens filter prompt");
+		for (char c : std::string("*.txt"))
+			files.handleKey(ch(static_cast<char32_t>(c)));
+		files.handleKey(key(xiew::Key::Enter));
+		check(files.dialog() == xiew::Dialog::Files &&
+			files.fileList().size() == 4, "Files filter applies");
+		files.handleKey(key(xiew::Key::F10));
+		for (int i = 0; i < 8; ++i)
+			files.handleKey(key(xiew::Key::Backspace));
+		files.handleKey(key(xiew::Key::Enter));
+		check(files.fileList().size() == 5, "Files filter clears");
+		// Enter a subdirectory, then ".." back out.
+		files.handleKey(key(xiew::Key::Home));
+		files.handleKey(key(xiew::Key::Down)); // -> sub
+		files.handleKey(key(xiew::Key::Enter));
+		check(files.filesDirectory().find("/sub") != std::string::npos &&
+			files.fileList().size() == 2,
+			"Files Enter enters subdirectory");
+		files.handleKey(key(xiew::Key::Home)); // -> ..
+		files.handleKey(key(xiew::Key::Enter));
+		check(files.filesDirectory().find("/sub") == std::string::npos,
+			"Files .. goes to parent");
+		// Type-ahead to a.ex, Enter opens it.
+		files.handleKey(ch(U'a'));
+		list = files.fileList();
+		check(list[files.filesSelectedIndex()].name == "a.ex",
+			"Files type-ahead jumps");
+		files.handleKey(key(xiew::Key::Enter));
+		check(files.dialog() == xiew::Dialog::None &&
+			files.size() == 5, "Files Enter opens file");
+		// F9 inside Files: file history (newest first), Esc exits it.
+		files.handleKey(key(xiew::Key::F9));
+		files.handleKey(key(xiew::Key::F9));
+		check(files.filesHistoryMode() &&
+			!files.fileList().empty() &&
+			files.fileList()[0].name.find("a.ex") != std::string::npos,
+			"Files FilHis lists recent files");
+		files.handleKey(key(xiew::Key::Escape));
+		check(files.dialog() == xiew::Dialog::Files &&
+			!files.filesHistoryMode(), "Files Esc leaves history");
+		files.handleKey(key(xiew::Key::Escape));
+		check(files.dialog() == xiew::Dialog::None, "Files Esc closes");
+		fs::remove_all(dirPath, ec);
 	}
 
 	if (failures) {

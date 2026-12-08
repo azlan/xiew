@@ -80,38 +80,73 @@ are swapped). Research Hiew's keymap before inventing bindings — see
 Sources. The core trait: **read mode is the default**; nothing edits
 until F3. Stray keystrokes must never corrupt bytes.
 
-- `F3` enters edit mode (snapshot taken; disabled in Disasm view).
-  `Esc` in edit mode discards back to the snapshot; `F9` saves and
-  leaves edit mode. `Tab` in edit mode switches hex↔ASCII focus
-  (Hex/Text views only; no-op in Disasm — there is no inline
-  assembler). `Backspace` in edit mode steps back a byte / cancels a
-  half-typed nibble; in read mode it pops the back-jump history.
+- F-key bars are **exact Hiew 8.x** (verified against hiewdocs demo
+  frames): read Hex/Text `1Help 2PutBlk 3Edit 4Mode 5Goto 6DatRef
+  7Search 8Header 9Files 10Quit 11Hem 12Names`; read Code is the same
+  with `6Refer`; edit mode is a different bar — `1Help 2Asm` (code
+  only, blank in Hex/Text) `3Undo 4Byte 5Word 6Dword 7Crypt 8Xor
+  9Update 10Trunc`. `mainKeyBar()` encodes them and `handleKey`
+  dispatches edit-mode F-keys separately — keep labels, dispatch,
+  and tests in sync; never invent bar labels.
+- `F3` enters edit mode (snapshot taken, also in Disasm view for
+  opcode-hex editing). In edit mode `F3` = Undo last edit, `Esc`
+  discards to the snapshot, `F9` Update saves and leaves. `Tab` in
+  edit mode switches hex↔ASCII focus (code: hex↔assembler — focus
+  state only, no assembler). `Backspace` in edit mode steps back a
+  byte / cancels half-typed hex; in read mode it pops the separate
+  back-jump history stack.
 - `Enter` in read mode cycles Hex → Disasm → Text. `F4` opens a mode
   menu to jump directly. `Esc` cancels the current dialog first, then
   edit mode, and only quits when nothing is left to cancel (prompting
   if modified; in the Quit dialog `Enter` means *No*).
-- F9/F10 are **context-dependent** (this is where README is stale):
-  read mode `F9` = Files/Open, `F10` = Quit; edit mode `F9` = Save,
-  `F10` = Save As. `mainKeyBar()` already encodes the labels — keep
-  code, bar, and tests in sync.
-- Implemented main-screen keys: `F1` Help, `F2` PutBlk (write `*`
-  block), `F3` Edit, `F4` Mode menu, `F5` Goto, `F6` Refer (stand-in,
-  below), `F7` Search, `F8` Headers (only for ELF/PE), `Ctrl+Enter`
-  repeat search, `Ctrl+C` copy block as hex to clipboard.
-- `F5` goto syntax (implemented subset): hex by default, `…t` =
-  decimal, `+n`/`-n` relative, `.VA` = virtual address; a plain
-  number that maps as a VA in an executable also jumps by VA. `0x`,
-  `h`/`o`/`i` suffixes and leading-zero octal are **not** parsed.
+- F9 Files dialog (`Dialog::Files`, backend-owned via
+  `std::filesystem`): lists the current file's directory (cwd when
+  none) Hiew-style — teal double-border panel, path on the top
+  border, name/size/Attr/date/time columns, `..` pinned first, dirs
+  sorted before files. Keys: Enter opens/enters/goes up, Esc closes,
+  F2 toggles dotfiles, F3–F7 sort byName/byExt/byTime/Size/Unsort,
+  F8 Revers, F9 FilHis (session recent-files, newest first, capped
+  32; opening replaces the document — still no multi-file buffers),
+  F10 Filter prompt (`*.txt` suffix, trailing `*` prefix, else
+  substring; dirs always pass). Selection is preserved across
+  sort/hidden/reverse changes by entry name.
+- Implemented main-screen keys (read): `F1` Help (+ `Ctrl+F1` opcode
+  size 16/32/64, `Alt+F1` VA/offset display, `Shift+F1` arch — x86
+  only message), `F2` PutBlk (`Ctrl+F2` ReadBlock, `Alt+F2` Fill/NOP,
+  `Shift+F2` Delete block), `F3` Edit (`Shift+F3` Insert zero bytes),
+  `F4` Mode menu, `F5` Goto (`Shift+F5` Copy block), `F6` DatRef/Refer
+  (`Ctrl+F6` next, `Shift+F6` Move block), `F7` Search (`Shift+F7` /
+  `Ctrl+Enter` repeat, `Alt+F7` direction), `F8` Headers (only for
+  ELF/PE), `F9` Files (`Shift+F9` follow offset at cursor), `F10`
+  Quit, `Ctrl+C` copy block as hex. Modified variants must dispatch
+  to their own actions — never fall through to the plain-F-key action.
+- `F6` refs are best-effort byte scans: DatRef searches for the
+  cursor VA/offset stored little-endian as data; Refer scans for
+  rel8/rel32 call/jmp/cond-branch opcodes targeting the cursor VA.
+  False positives in data are possible (Hiew is best-effort too);
+  use IDA-grade tools for reliable xrefs.
+- `F5` goto syntax: hex by default, suffixes `h`/`t`/`o`/`i`
+  (hex/dec/oct/bin), `0x` prefix, leading-zero octal (only when all
+  digits are octal, so hex prefills like `0000002C` still parse),
+  `+n`/`-n` relative, `.VA` virtual address; a plain number mapping
+  as a VA in an executable jumps by VA. `PgDn` in the dialog cycles
+  the entry history (stored inputs, newest first).
 - `F7` search accepts a hex pattern (`DE AD`) *or* plain text
-  (`xiew`) in the single field — hex is tried first, other input is
-  searched as raw bytes; `Tab` inside the dialog is a consumed no-op.
+  (`xiew`) in the single field — hex tried first, other input is raw
+  bytes; `Tab` inside is a consumed no-op. Dialog keys: `F2`
+  direction, `F4` scope (file/block), `F6` UTF-16 even/odd parity,
+  `F7` assembler instruction search (decode-and-compare per offset).
+  Direction/scope/parity state persists and shows in the prompt.
 - Blocks: `*` sets the shared selection anchor (same anchor as
-  Shift-selection, so rendering/`Ctrl+C` are shared); plain
-  navigation preserves a `*` block (only `*`, mode/search jumps, etc.
-  clear it); `[`/`]` jump to block start/end.
-- `+`/`-`/`Alt+1..8` bookmarks and the F5/search back-jump stack all
-  share **one** `history_` vector in the backend (capped at 256, not
-  Hiew's 8-per-view bookmark stacks). Don't assume per-view stacks.
+  Shift-selection, so rendering/`Ctrl+C` are shared); `Ctrl+*`
+  extends to the whole file, `Alt+*` resizes the start to the
+  cursor; plain navigation preserves a `*` block; `[`/`]` jump to
+  block start/end. `Ins` toggles insert/overwrite (typing and
+  copy/read-block honour it; move-block always inserts).
+- Bookmarks are **per-view stacks (max 8)**, separate from the
+  Backspace back-jump `history_`: `+` saves, `-` restores the current
+  bookmark, `Alt+1..8` jumps by number, `Alt+-` deletes current,
+  `Alt+0` clears. The top-bar dashes show the current view's stack.
 - F8 header dialog pages: fields (0), sections (F6 → page 1), PE
   imports (F7 → page 2, sort F3/F4/F5, DLLs-only toggle F7). Inside
   F8: `F5` = entry point jump (the `F8`+`F5` idiom), `F3` = edit
@@ -134,19 +169,21 @@ until F3. Stray keystrokes must never corrupt bytes.
   ±1 instruction, PgUp/PgDn = a page, Home/End first/last) — byte
   movement lands mid-instruction.
 - Arch (x86 vs x86-64) comes from the parsed executable; raw files
-  keep the previous mode. Editing is disabled in disasm view.
+  keep the previous mode, overridable with Ctrl+F1 (16/32/64). F3
+  edit works in disasm view for opcode-hex bytes (assembler text
+  entry does not exist yet).
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-Inline assembler, real xrefs (`F6` in code view merely jumps to the
-entry point as a stand-in), branch-key following, names/comments
-persistence (`F12` shows "not supported yet"), calculator, macros,
-Crypt, strings dialog (`Alt+F6`), HEM plugins (`F11` message only),
-multi-file buffers / `Tab` cycling in read mode, insert mode
-(`Shift+F3`, `Ins` block operations), block fill/delete/copy/move,
-block colours, `Alt+F1` addressing toggle, `/oc=oep`-style switches,
-and Shift+F7 repeat-search. The disasm-view F-key bar labels are
-informational — most are not wired to the same actions as Hex view.
+Inline assembler (code-view Asm focus is state only), branch-key
+following (`1`–`9`/`A` in code view), names/comments persistence
+(`F12` shows "not supported yet"; `;`/`Shift+F12` unwired),
+calculator, macros, Crypt (edit-mode `F7` shows "not supported yet"),
+strings dialog (`Alt+F6`), HEM plugins (`F11` message only),
+multi-file buffers / `Tab` cycling in read mode (Files FilHis is a
+recent-files list that *replaces* the document), block colours,
+`/oc=oep`-style switches, Ctrl+F3 search-and-replace, Ctrl+F5 goto
+origin, and Shift+F1 architecture selection (x86 family only).
 
 ## Conventions
 

@@ -6,7 +6,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
 
 namespace xiew {
@@ -83,6 +86,92 @@ bool parseHexPattern(const std::string& text,
 	return !bytes->empty() && high < 0;
 }
 
+namespace fs = std::filesystem;
+
+std::string lowerAscii(const std::string& s) {
+	std::string out = s;
+	for (char& c : out)
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	return out;
+}
+
+std::string extensionLower(const std::string& name) {
+	size_t dot = name.rfind('.');
+	if (dot == std::string::npos || dot == 0)
+		return std::string();
+	return lowerAscii(name.substr(dot));
+}
+
+void formatStamp(std::time_t t, std::string* date, std::string* time) {
+	std::tm tmv{};
+#if defined(_WIN32)
+	if (localtime_s(&tmv, &t) != 0)
+		return;
+#else
+	if (!localtime_r(&t, &tmv))
+		return;
+#endif
+	char buf[32];
+	std::snprintf(buf, sizeof(buf), "%02d-%02d-%04d",
+		tmv.tm_mday, tmv.tm_mon + 1, tmv.tm_year + 1900);
+	*date = buf;
+	std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d",
+		tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+	*time = buf;
+}
+
+// Stat one path into a Files-dialog row. Never throws: missing or
+// unreadable entries degrade to size 0 / empty stamps.
+FileEntry describePath(const fs::path& p, const std::string& name) {
+	FileEntry e;
+	e.name = name;
+	std::error_code ec;
+	e.isDirectory = fs::is_directory(p, ec);
+	e.hidden = name.size() > 1 && name[0] == '.';
+	std::error_code ec2;
+	fs::file_status st = fs::status(p, ec2);
+	bool writable = !ec2 && (st.permissions() & fs::perms::owner_write) != fs::perms::none;
+	e.attributes = std::string(1, e.isDirectory ? 'd' : '.')
+		+ (e.isDirectory ? "." : (writable ? "a" : "."))
+		+ (e.hidden ? "h" : ".") + ".";
+	if (!e.isDirectory) {
+		std::error_code ec3;
+		uintmax_t sz = fs::file_size(p, ec3);
+		e.size = ec3 ? 0 : static_cast<uint64_t>(sz);
+	}
+	std::error_code ec4;
+	fs::file_time_type ft = fs::last_write_time(p, ec4);
+	if (!ec4) {
+		auto delta = std::chrono::duration_cast<
+			std::chrono::system_clock::duration>(
+			ft - fs::file_time_type::clock::now());
+		auto sys = std::chrono::system_clock::now() + delta;
+		std::time_t tt = std::chrono::system_clock::to_time_t(sys);
+		e.modified = static_cast<int64_t>(tt);
+		formatStamp(tt, &e.date, &e.time);
+	}
+	return e;
+}
+
+// Hiew-style filter mask: "*.txt" (or "*txt") matches by suffix, a
+// trailing '*' matches by prefix, anything else is a case-insensitive
+// substring match. Directories always pass (they stay navigable).
+bool filterMatches(const std::string& name, const std::string& mask) {
+	if (mask.empty())
+		return true;
+	std::string n = lowerAscii(name);
+	std::string m = lowerAscii(mask);
+	if (!m.empty() && m[0] == '*')
+		return n.size() >= m.size() - 1 &&
+			n.compare(n.size() - (m.size() - 1), m.size() - 1,
+				m.substr(1)) == 0;
+	if (m.back() == '*') {
+		std::string pre = m.substr(0, m.size() - 1);
+		return n.compare(0, pre.size(), pre) == 0;
+	}
+	return n.find(m) != std::string::npos;
+}
+
 } // namespace
 
 Editor::Editor() = default;
@@ -92,13 +181,24 @@ bool Editor::openFile(const std::string& path) {
 		return false;
 	refreshExecutableMetadata();
 	resetAfterOpen();
+	// Remember for the Files dialog's FilHis (F9 inside Files) list.
+	std::string abs;
+	std::error_code ec;
+	fs::path ap = fs::absolute(fs::path(path), ec);
+	abs = ec ? path : ap.lexically_normal().string();
+	auto it = std::find(fileHistory_.begin(), fileHistory_.end(), abs);
+	if (it != fileHistory_.end())
+		fileHistory_.erase(it);
+	fileHistory_.insert(fileHistory_.begin(), abs);
+	if (fileHistory_.size() > 32)
+		fileHistory_.resize(32);
 	return true;
 }
 
 void Editor::refreshExecutableMetadata() {
 	executable_ = parseExecutable(doc_.data());
-	disasm64_ = executable_.is64Bit ||
-		(!executable_.valid() && disasm64_);
+	if (executable_.valid())
+		disasmMode_ = executable_.is64Bit ? 64 : 32;
 	disasmCache_.clear();
 	// No entry-point anchoring here: code view anchors at the
 	// viewport top when entered (see setMode). Keep 0 until then.
@@ -113,6 +213,8 @@ std::optional<uint64_t> Editor::addressForOffset(size_t offset) const {
 }
 
 uint64_t Editor::displayAddressForOffset(size_t offset) const {
+	if (!displayVa_)
+		return static_cast<uint64_t>(offset);
 	if (auto va = addressForOffset(offset))
 		return *va;
 	// Outside any section (PE/ELF headers): Hiew still shows VAs
@@ -193,9 +295,10 @@ void Editor::resetAfterOpen() {
 	topInstr_ = 0;
 	asciiFocus_ = false;
 	anchor_.reset();
-	pendingNibble_ = -1;
+	pendingHex_.clear();
 	editMode_ = false;
 	editSnapshot_.reset();
+	undoStack_.clear();
 	history_.clear();
 	disasmCache_.clear();
 	disasmStartOffset_ = 0;
@@ -268,12 +371,15 @@ std::string Editor::topBarLeft() const {
 		out += " *";
 	if (doc_.modified())
 		out += " [+]";
-	// Bookmark stack dashes, one per saved location (max 8 shown).
-	if (!history_.empty()) {
-		out += "  ";
-		size_t n = std::min<size_t>(history_.size(), 8);
-		for (size_t i = 0; i < n; ++i)
-			out += "-";
+	// Bookmark stack dashes for this view, one per saved location.
+	{
+		const auto& bm = bookmarks_[mode_ == Mode::Hex ? 0
+			: mode_ == Mode::Disasm ? 1 : 2];
+		if (!bm.empty()) {
+			out += "  ";
+			for (size_t i = 0; i < bm.size(); ++i)
+				out += "-";
+		}
 	}
 	return out;
 }
@@ -354,6 +460,13 @@ std::string Editor::dialogTitle() const {
 	case Dialog::WriteBlock: return "Write block";
 	case Dialog::ModeMenu: return "Mode";
 	case Dialog::OpenFile: return "Open file";
+	case Dialog::Files: return filesHistoryMode_
+		? "File history" : filesDir_;
+	case Dialog::FileFilter: return "Filter";
+	case Dialog::XorValue: return "XOR";
+	case Dialog::FillBlock: return "Fill block";
+	case Dialog::ReadBlock: return "Read block";
+	case Dialog::InsertBytes: return "Insert bytes";
 	case Dialog::Message: return "xiew";
 	case Dialog::Help: return "Help";
 	case Dialog::Quit: return "Quit";
@@ -367,13 +480,27 @@ std::string Editor::dialogPrompt() const {
 	case Dialog::Goto:
 		return "Enter hexadecimal offset or VA (Enter=go, Esc=cancel): ";
 	case Dialog::Search:
-		return "Hex pattern (e.g. DE AD BE EF), Enter=search next: ";
+		return std::string("Hex pattern (e.g. DE AD BE EF), Enter=search next [")
+			+ (searchReverse_ ? "backwards" : "forwards") + "/"
+			+ (searchBlockScope_ ? "block" : "file") + "/"
+			+ (searchParity_ == 0 ? "even"
+				: searchParity_ == 1 ? "odd" : "any") + "]: ";
 	case Dialog::SaveAs:
 		return "File name (Enter=save, Esc=cancel): ";
 	case Dialog::WriteBlock:
 		return "Write block to file (Enter=write, Esc=cancel): ";
 	case Dialog::OpenFile:
 		return "Open file (Enter=open, Esc=cancel): ";
+	case Dialog::FileFilter:
+		return "File mask (e.g. *.txt), Enter=apply, Esc=cancel: ";
+	case Dialog::XorValue:
+		return "XOR value (hex bytes, e.g. FF), Enter=apply: ";
+	case Dialog::FillBlock:
+		return "Fill pattern (hex bytes), Enter=fill: ";
+	case Dialog::ReadBlock:
+		return "Read block from file (Enter=read at cursor): ";
+	case Dialog::InsertBytes:
+		return "Zero bytes to insert at cursor (hex, t=decimal): ";
 	default:
 		return "";
 	}
@@ -388,6 +515,24 @@ const ImportInfo* Editor::selectedImport() const {
 }
 
 std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
+	if (dialog_ == Dialog::Files) {
+		// Hiew Files dialog bar; the active flag marks the current
+		// sort / hidden / reverse / filter state.
+		return {
+			{ 1, "Help", true },
+			{ 2, "Hidden", filesShowHidden_ },
+			{ 3, "byName", filesSort_ == 0 },
+			{ 4, "byExt", filesSort_ == 1 },
+			{ 5, "byTime", filesSort_ == 2 },
+			{ 6, "Size", filesSort_ == 3 },
+			{ 7, "Unsort", filesSort_ == 4 },
+			{ 8, "Revers", filesReverse_ },
+			{ 9, "FilHis", filesHistoryMode_ },
+			{ 10, "Filter", !filesFilter_.empty() },
+			{ 11, "", false },
+			{ 12, "", false },
+		};
+	}
 	if (dialog_ != Dialog::Sections)
 		return {};
 	bool pe = executable_.format == ExecutableFormat::Pecoff;
@@ -452,7 +597,158 @@ void Editor::openHeaderDialog() {
 	openDialog(Dialog::Sections);
 }
 
+void Editor::loadFilesDir(const std::string& dir) {
+	std::error_code ec;
+	fs::path base = fs::absolute(fs::path(dir), ec);
+	filesDir_ = (ec ? fs::path(dir) : base.lexically_normal()).string();
+	fileEntries_.clear();
+	filesDirError_ = false;
+	fs::directory_iterator it(fs::path(filesDir_), ec);
+	if (ec) {
+		filesDirError_ = true;
+		filesIndex_ = 0;
+		return;
+	}
+	const fs::directory_iterator end;
+	for (; it != end; it.increment(ec)) {
+		if (ec)
+			break;
+		std::string name = it->path().filename().string();
+		if (name.empty() || name == "." || name == "..")
+			continue;
+		fileEntries_.push_back(describePath(it->path(), name));
+	}
+	// Land the selection on the currently edited file when it lives
+	// in this directory; otherwise on the first row (".." or first).
+	filesIndex_ = 0;
+	if (!doc_.path().empty()) {
+		fs::path cur = fs::absolute(fs::path(doc_.path()), ec)
+			.lexically_normal();
+		if (!ec && cur.parent_path().string() == filesDir_)
+			restoreFilesSelection(cur.filename().string(), false);
+	}
+}
+
+void Editor::restoreFilesSelection(const std::string& name, bool isUp) {
+	std::vector<FileEntry> list = fileList();
+	for (size_t i = 0; i < list.size(); ++i) {
+		if (list[i].name == name && list[i].isUp == isUp) {
+			filesIndex_ = i;
+			return;
+		}
+	}
+	filesIndex_ = list.empty() ? 0
+		: std::min(filesIndex_, list.size() - 1);
+}
+
+std::vector<FileEntry> Editor::fileList() const {
+	std::vector<FileEntry> out;
+	if (filesHistoryMode_) {
+		// FilHis: recently opened files, newest first; the row name
+		// is the full path (dialogText truncates it for display).
+		for (const std::string& p : fileHistory_) {
+			FileEntry e = describePath(fs::path(p), p);
+			e.isDirectory = false;
+			out.push_back(e);
+		}
+		return out;
+	}
+	for (const FileEntry& e : fileEntries_) {
+		if (e.hidden && !filesShowHidden_)
+			continue;
+		if (!e.isDirectory && !filterMatches(e.name, filesFilter_))
+			continue;
+		out.push_back(e);
+	}
+	auto byName = [](const FileEntry& a, const FileEntry& b) {
+		std::string an = lowerAscii(a.name), bn = lowerAscii(b.name);
+		if (an != bn)
+			return an < bn;
+		return a.name < b.name;
+	};
+	// Directories first (except for Unsort, which keeps raw
+	// directory order within each group), then the chosen key.
+	std::stable_sort(out.begin(), out.end(),
+		[&](const FileEntry& a, const FileEntry& b) {
+			if (a.isDirectory != b.isDirectory)
+				return a.isDirectory && !b.isDirectory;
+			switch (filesSort_) {
+			case 1: { // by extension, then name
+				std::string ae = extensionLower(a.name);
+				std::string be = extensionLower(b.name);
+				if (ae != be)
+					return ae < be;
+				return byName(a, b);
+			}
+			case 2: // by time, newest first
+				if (a.modified != b.modified)
+					return a.modified > b.modified;
+				return byName(a, b);
+			case 3: // by size, largest first
+				if (a.size != b.size)
+					return a.size > b.size;
+				return byName(a, b);
+			case 4: // unsorted: keep directory order
+				return false;
+			default: // by name
+				return byName(a, b);
+			}
+		});
+	if (filesReverse_)
+		std::reverse(out.begin(), out.end());
+	// ".." is pinned first (when a parent exists), whatever the sort.
+	fs::path dir(filesDir_);
+	if (dir.has_parent_path() && dir.parent_path() != dir) {
+		FileEntry up;
+		up.name = "..";
+		up.isUp = true;
+		up.isDirectory = true;
+		out.insert(out.begin(), up);
+	}
+	return out;
+}
+
 std::string Editor::dialogText() const {
+	if (dialog_ == Dialog::Files) {
+		// F9 Files dialog (Hiew): name | size | Attr | Date | Time.
+		// Selected row carries a leading '>' marker (the frontend
+		// strips it and paints the row black-on-white...Hiew-style).
+		if (filesDirError_)
+			return "Cannot read directory: " + filesDir_ + "\n";
+		std::vector<FileEntry> list = fileList();
+		if (list.empty())
+			return filesHistoryMode_ ? "No file history\n"
+				: "(empty directory)\n";
+		auto row = [](const FileEntry& e, bool selected) {
+			std::string name = e.name;
+			if (name.size() > 30)
+				name = name.substr(name.size() - 30);
+			std::string sizeText;
+			if (e.isUp)
+				sizeText = ">UP---DIR<";
+			else if (e.isDirectory)
+				sizeText = ">---DIR---<";
+			else
+				sizeText = std::to_string(e.size);
+			char buf[256];
+			std::snprintf(buf, sizeof(buf), "%c %-30s %12s %-4s %-10s %s\n",
+				selected ? '>' : ' ', name.c_str(), sizeText.c_str(),
+				e.attributes.c_str(), e.date.c_str(), e.time.c_str());
+			return std::string(buf);
+		};
+		std::string out;
+		{
+			char buf[256];
+			std::snprintf(buf, sizeof(buf),
+				"  %-30s %12s %-4s %-10s %s\n",
+				"Name", "Size", "Attr", "---Date---", "--Time--");
+			out += buf;
+		}
+		for (size_t i = 0; i < list.size(); ++i)
+			out += row(list[i], i == filesIndex_);
+		out += "\nEnter open/dir, F10 filter, Esc close";
+		return out;
+	}
 	if (dialog_ == Dialog::Sections && headerPage_ == 2) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
@@ -607,24 +903,30 @@ std::string Editor::dialogText() const {
 		return
 			"Hiew keys (read mode by default; F3 = edit mode)\n"
 			"\n"
-			"Enter  Cycle Hex / Code / Text mode\n"
-			"F3     Enter edit mode (Esc discard, F9 save+exit)\n"
-			"F5     Goto offset/VA (+/- relative, .VA), hex default\n"
-			"F7     Search hex/text pattern (Tab toggles in dialog)\n"
-			"Ctrl+Enter  Repeat last search\n"
+			"Enter  Cycle Hex / Code / Text mode (read mode)\n"
+			"Read F-keys: F1 Help F2 PutBlk F3 Edit F4 Mode F5 Goto\n"
+			"  F6 DatRef (Hex/Text) / Refer (Code), Ctrl+F6 next\n"
+			"  F7 Search F8 Header F9 Files F10 Quit F11 Hem F12 Names\n"
+			"Edit F-keys: F1 Help F2 Asm (code) F3 Undo F4 Byte F5 Word\n"
+			"  F6 Dword F7 Crypt F8 Xor F9 Update F10 Trunc\n"
+			"F3     Enter edit mode (Esc discard, F9 Update saves)\n"
+			"F5     Goto offset/VA (+/- relative, .VA; h/t/o/i, 0x)\n"
+			"F7     Search hex/text (dialog: F2 direction, F4 scope,\n"
+			"       F6 UTF-16 parity, F7 assembler search)\n"
+			"Ctrl+Enter / Shift+F7  Repeat search; Alt+F7 direction\n"
 			"F8     Headers/sections (ELF/PE); F8 then F5 = entry\n"
-			"F9     Save changes (updates timestamp)\n"
-			"F6     Xrefs to entry point (code view)\n"
-			"F10    Save As\n"
+			"Ctrl+F1  Cycle opcode size 16/32/64; Alt+F1 VA/offset\n"
+			"Shift+F9  Follow the offset under the cursor\n"
 			"Esc    Cancel / discard edit / quit (no timestamp update)\n"
-			"*      Mark block (press again to close); [ ] block ends\n"
+			"*      Mark block; Ctrl+* whole file; Alt+* resize; [ ] ends\n"
 			"Tab    Edit mode: hex/ascii (code: hex/asm) focus\n"
 			"Backspace  Return to previous location\n"
 			"/      Resynchronize disassembly at cursor\n"
 			"Arrows, PgUp/PgDn, Home, End  Move\n"
 			"Ctrl+Home / Ctrl+End  Start / end of file\n"
-			"Shift+arrows  Select bytes\n"
-			"Alt+1..8  Bookmarks ('+' saves, '-' restores)";
+			"Shift+arrows  Select bytes; Ins toggles insert/overwrite\n"
+			"Bookmarks (per view): + save, - restore, Alt+1..8 jump,\n"
+			"  Alt+- delete current, Alt+0 clear all";
 	}
 	return "";
 }
@@ -644,18 +946,39 @@ void Editor::pushHistory(size_t offset) {
 }
 
 void Editor::enterEditMode() {
-	if (editMode_ || mode_ == Mode::Disasm)
+	if (editMode_)
 		return;
 	editMode_ = true;
 	editSnapshot_ = doc_.snapshot();
+	undoStack_.clear();
 	message_ = "EDITMODE";
+}
+
+void Editor::undoEdit() {
+	if (undoStack_.empty()) {
+		message_ = "Nothing to undo";
+		return;
+	}
+	UndoEdit edit = std::move(undoStack_.back());
+	undoStack_.pop_back();
+	if (edit.priorData) {
+		doc_.restoreSnapshot(edit.priorData);
+	} else {
+		for (auto it = edit.changes.rbegin(); it != edit.changes.rend(); ++it)
+			doc_.setByte(it->offset, it->before);
+	}
+	cursor_ = edit.cursor;
+	clampCursor();
+	ensureVisible();
+	message_ = "Undo";
 }
 
 void Editor::exitEditMode(bool save) {
 	if (!editMode_)
 		return;
 	editMode_ = false;
-	pendingNibble_ = -1;
+	pendingHex_.clear();
+	undoStack_.clear();
 	if (save) {
 		if (doSave())
 			message_ = "Saved (F9)";
@@ -677,6 +1000,364 @@ void Editor::repeatSearch() {
 	}
 	std::string pattern = hexPattern(lastSearch_);
 	runSearch(pattern);
+}
+
+bool Editor::findDataRef(bool fromCursor) {
+	// Hiew DatRef (Hex/Text F6): find the cursor's address stored as
+	// little-endian data (VA for executables, file offset otherwise).
+	if (doc_.empty())
+		return false;
+	uint64_t needleValue;
+	size_t width;
+	if (auto va = addressForOffset(cursor_)) {
+		needleValue = *va;
+		width = disasmMode_ == 64 ? 8 : disasmMode_ == 32 ? 4 : 2;
+	} else {
+		needleValue = cursor_;
+		width = cursor_ > 0xFFFFFFFFULL ? 8 : 4;
+	}
+	std::vector<uint8_t> needle;
+	for (size_t i = 0; i < width; ++i)
+		needle.push_back(static_cast<uint8_t>(needleValue >> (8 * i)));
+	if (doc_.size() < width) {
+		message_ = "No data references found";
+		return false;
+	}
+	size_t start = fromCursor ? cursor_ + 1 : 0;
+	for (size_t pass = 0; pass < 2; ++pass) {
+		size_t begin = pass == 0 ? start : 0;
+		size_t end = pass == 0 ? doc_.size() - width + 1 : start;
+		for (size_t pos = begin; pos < end && pos + width <= doc_.size(); ++pos) {
+			if (pos == cursor_)
+				continue;
+			if (std::equal(needle.begin(), needle.end(),
+				doc_.data().begin() + static_cast<long>(pos))) {
+				pushHistory(cursor_);
+				cursor_ = pos;
+				clearSelection();
+				ensureVisible();
+				message_ = "Data ref at " + hexOffset(pos);
+				return true;
+			}
+		}
+	}
+	message_ = "No data references found";
+	return false;
+}
+
+bool Editor::findCodeRef(bool fromCursor) {
+	// Hiew Refer (Code F6): next call/jmp (rel8/rel32 forms) to the
+	// cursor address. Best-effort byte scan, like Hiew's own.
+	if (doc_.empty())
+		return false;
+	uint64_t target = displayAddressForOffset(cursor_);
+	auto vaAt = [&](size_t off) { return displayAddressForOffset(off); };
+	auto scan = [&](size_t begin, size_t end) -> std::optional<size_t> {
+		for (size_t pos = begin; pos < end && pos < doc_.size(); ++pos) {
+			const uint8_t* d = doc_.data().data();
+			uint8_t op = d[pos];
+			auto rel32 = [&](size_t at) {
+				uint32_t u = static_cast<uint32_t>(d[at])
+					| static_cast<uint32_t>(d[at + 1]) << 8
+					| static_cast<uint32_t>(d[at + 2]) << 16
+					| static_cast<uint32_t>(d[at + 3]) << 24;
+				return static_cast<int32_t>(u);
+			};
+			std::optional<uint64_t> dest;
+			if ((op == 0xE8 || op == 0xE9) && pos + 5 <= doc_.size())
+				dest = vaAt(pos) + 5 + rel32(pos + 1);
+			else if (op == 0x0F && pos + 6 <= doc_.size()
+				&& d[pos + 1] >= 0x80 && d[pos + 1] <= 0x8F)
+				dest = vaAt(pos) + 6 + rel32(pos + 2);
+			else if ((op == 0xEB || (op >= 0x70 && op <= 0x7F)
+				|| (op >= 0xE0 && op <= 0xE3))
+				&& pos + 2 <= doc_.size())
+				dest = vaAt(pos) + 2
+					+ static_cast<int8_t>(d[pos + 1]);
+			if (dest && *dest == target)
+				return pos;
+		}
+		return std::nullopt;
+	};
+	size_t start = fromCursor ? cursor_ + 1 : 0;
+	auto found = scan(start, doc_.size());
+	if (!found && start > 0)
+		found = scan(0, start);
+	if (!found) {
+		message_ = "No code references found";
+		return false;
+	}
+	pushHistory(cursor_);
+	cursor_ = *found;
+	mode_ = Mode::Disasm;
+	if (const SectionInfo* sec = executable_.sectionForOffset(cursor_))
+		disasmStartOffset_ = static_cast<size_t>(sec->fileOffset);
+	else
+		disasmStartOffset_ = preferredDisasmStart();
+	disasmCache_.clear();
+	topInstr_ = 0;
+	clearSelection();
+	ensureVisible();
+	message_ = "Code ref at " + hexOffset(cursor_);
+	return true;
+}
+
+bool Editor::followOffsetAtCursor() {
+	// Shift+F9: interpret the value at the cursor as an offset/VA
+	// and jump to it.
+	if (doc_.empty())
+		return false;
+	size_t widths[3] = { disasmMode_ == 64 ? size_t(8) : size_t(4), 4, 2 };
+	for (size_t width : widths) {
+		if (cursor_ + width > doc_.size())
+			continue;
+		uint64_t value = 0;
+		for (size_t i = 0; i < width; ++i)
+			value |= static_cast<uint64_t>(
+				doc_.byteAt(cursor_ + i)) << (8 * i);
+		std::optional<size_t> target;
+		if (executable_.valid()) {
+			if (auto off = addressToFileOffset(executable_, value))
+				target = *off;
+		}
+		if (!target && value < doc_.size())
+			target = static_cast<size_t>(value);
+		if (target && *target != cursor_) {
+			pushHistory(cursor_);
+			cursor_ = std::min(*target, doc_.size() - 1);
+			clearSelection();
+			ensureVisible();
+			message_ = "Followed to " + hexOffset(cursor_);
+			return true;
+		}
+	}
+	message_ = "No offset to follow at cursor";
+	return false;
+}
+
+namespace {
+bool selectionRange(const Editor& /*unused*/, bool hasAnchor,
+	size_t anchor, size_t cursor, size_t* lo, size_t* hi) {
+	if (!hasAnchor)
+		return false;
+	*lo = std::min(anchor, cursor);
+	*hi = std::max(anchor, cursor);
+	return true;
+}
+} // namespace
+
+void Editor::deleteBlock() {
+	size_t lo = 0, hi = 0;
+	if (!selectionRange(*this, anchor_.has_value(),
+		anchor_ ? *anchor_ : 0, cursor_, &lo, &hi)) {
+		message_ = "No block marked";
+		return;
+	}
+	doc_.eraseRange(lo, hi - lo + 1);
+	refreshExecutableMetadata();
+	clearSelection();
+	cursor_ = doc_.empty() ? 0
+		: std::min(lo, doc_.size() - 1);
+	ensureVisible();
+	message_ = "Block deleted";
+}
+
+void Editor::copyBlock() {
+	size_t lo = 0, hi = 0;
+	if (!selectionRange(*this, anchor_.has_value(),
+		anchor_ ? *anchor_ : 0, cursor_, &lo, &hi)) {
+		message_ = "No block marked";
+		return;
+	}
+	std::vector<uint8_t> bytes(
+		doc_.data().begin() + static_cast<long>(lo),
+		doc_.data().begin() + static_cast<long>(hi + 1));
+	if (insertMode_)
+		doc_.insertBytesAt(cursor_, bytes);
+	else
+		doc_.replaceAt(cursor_, bytes);
+	refreshExecutableMetadata();
+	invalidateDisasmFrom(cursor_);
+	ensureVisible();
+	message_ = "Block copied at " + hexOffset(cursor_);
+}
+
+void Editor::moveBlock() {
+	size_t lo = 0, hi = 0;
+	if (!selectionRange(*this, anchor_.has_value(),
+		anchor_ ? *anchor_ : 0, cursor_, &lo, &hi)) {
+		message_ = "No block marked";
+		return;
+	}
+	if (cursor_ >= lo && cursor_ <= hi) {
+		message_ = "Cannot move block into itself";
+		return;
+	}
+	std::vector<uint8_t> bytes(
+		doc_.data().begin() + static_cast<long>(lo),
+		doc_.data().begin() + static_cast<long>(hi + 1));
+	size_t len = bytes.size();
+	size_t dest = cursor_;
+	doc_.eraseRange(lo, len);
+	if (dest > lo)
+		dest -= len;
+	doc_.insertBytesAt(dest, bytes);
+	refreshExecutableMetadata();
+	clearSelection();
+	cursor_ = dest;
+	ensureVisible();
+	message_ = "Block moved";
+}
+
+void Editor::applyXor(const std::string& input) {
+	std::vector<uint8_t> pattern;
+	if (!parseHexPattern(input, &pattern) || pattern.empty()) {
+		showMessage("Invalid XOR pattern (hex bytes expected)");
+		return;
+	}
+	size_t lo = cursor_, hi = cursor_;
+	if (anchor_) {
+		lo = std::min(*anchor_, cursor_);
+		hi = std::max(*anchor_, cursor_);
+	} else {
+		hi = std::min(cursor_ + static_cast<size_t>(editUnit_) - 1,
+			doc_.size() ? doc_.size() - 1 : 0);
+	}
+	if (doc_.empty())
+		return;
+	UndoEdit undo;
+	undo.cursor = cursor_;
+	for (size_t off = lo; off <= hi; ++off) {
+		uint8_t before = doc_.byteAt(off);
+		uint8_t after = static_cast<uint8_t>(
+			before ^ pattern[(off - lo) % pattern.size()]);
+		if (after != before) {
+			undo.changes.push_back({ off, before, after });
+			doc_.setByte(off, after);
+		}
+	}
+	if (editMode_ && !undo.changes.empty())
+		recordUndo(std::move(undo));
+	invalidateDisasmFrom(lo);
+	message_ = "XOR applied";
+}
+
+void Editor::applyFill(const std::string& input) {
+	// Alt+F2: fill the marked block with a repeating pattern; in
+	// code view without a block, NOP the current instruction.
+	if (!anchor_ && mode_ == Mode::Disasm && !doc_.empty()) {
+		Instruction ins = disassembler_.decodeAtMode(
+			doc_.data().data() + cursor_, doc_.size() - cursor_,
+			displayAddressForOffset(cursor_), disasmMode_);
+		size_t len = std::max<size_t>(ins.size, 1);
+		UndoEdit undo;
+		undo.cursor = cursor_;
+		for (size_t i = 0; i < len && cursor_ + i < doc_.size(); ++i) {
+			uint8_t before = doc_.byteAt(cursor_ + i);
+			if (before != 0x90) {
+				undo.changes.push_back({ cursor_ + i, before, 0x90 });
+				doc_.setByte(cursor_ + i, 0x90);
+			}
+		}
+		if (editMode_ && !undo.changes.empty())
+			recordUndo(std::move(undo));
+		invalidateDisasmFrom(cursor_);
+		message_ = "Instruction NOPed";
+		return;
+	}
+	std::vector<uint8_t> pattern;
+	if (!parseHexPattern(input, &pattern) || pattern.empty())
+		pattern.assign(input.begin(), input.end());
+	if (pattern.empty()) {
+		showMessage("Empty fill pattern");
+		return;
+	}
+	size_t lo = 0, hi = 0;
+	if (!selectionRange(*this, anchor_.has_value(),
+		anchor_ ? *anchor_ : 0, cursor_, &lo, &hi)) {
+		message_ = "Mark a block first (Alt+F2 fills it)";
+		return;
+	}
+	UndoEdit undo;
+	undo.cursor = hi;
+	for (size_t off = lo; off <= hi; ++off) {
+		uint8_t before = doc_.byteAt(off);
+		uint8_t after = pattern[(off - lo) % pattern.size()];
+		if (after != before) {
+			undo.changes.push_back({ off, before, after });
+			doc_.setByte(off, after);
+		}
+	}
+	if (editMode_ && !undo.changes.empty())
+		recordUndo(std::move(undo));
+	invalidateDisasmFrom(lo);
+	message_ = "Block filled";
+}
+
+void Editor::applyReadBlock(const std::string& path) {
+	// Ctrl+F2: read a file into the document at the cursor
+	// (overwrite, extending past EOF; insert mode inserts).
+	std::ifstream in(path, std::ios::binary);
+	if (!in) {
+		showMessage("Cannot read block from: " + path);
+		return;
+	}
+	std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+		std::istreambuf_iterator<char>());
+	if (bytes.empty()) {
+		message_ = "Read block file is empty";
+		return;
+	}
+	if (insertMode_)
+		doc_.insertBytesAt(cursor_, bytes);
+	else
+		doc_.replaceAt(cursor_, bytes);
+	refreshExecutableMetadata();
+	invalidateDisasmFrom(cursor_);
+	clampCursor();
+	ensureVisible();
+	message_ = "Block read (" + std::to_string(bytes.size()) + " bytes)";
+}
+
+void Editor::applyInsertBytes(const std::string& input) {
+	// Shift+F3: insert N zero bytes at the cursor (hex, 't' = decimal).
+	std::string text = input;
+	long long base = 16;
+	if (!text.empty() && (text.back() == 't' || text.back() == 'T')) {
+		base = 10;
+		text.pop_back();
+	}
+	size_t count = 0;
+	bool ok = !text.empty();
+	for (char c : text) {
+		int digit;
+		if (c >= '0' && c <= '9')
+			digit = c - '0';
+		else if (base == 16 && c >= 'a' && c <= 'f')
+			digit = c - 'a' + 10;
+		else if (base == 16 && c >= 'A' && c <= 'F')
+			digit = c - 'A' + 10;
+		else
+			ok = false;
+		if (!ok || digit >= base)
+			ok = false;
+		count = count * static_cast<size_t>(base) + static_cast<size_t>(digit);
+	}
+	if (!ok || count == 0 || count > (16u << 20)) {
+		showMessage("Invalid byte count: " + input);
+		return;
+	}
+	if (editMode_) {
+		UndoEdit undo;
+		undo.priorData = doc_.data();
+		undo.cursor = cursor_;
+		recordUndo(std::move(undo));
+	}
+	doc_.insertBytesAt(cursor_, std::vector<uint8_t>(count, 0));
+	refreshExecutableMetadata();
+	invalidateDisasmFrom(cursor_);
+	ensureVisible();
+	message_ = "Inserted " + std::to_string(count) + " zero byte(s)";
 }
 
 void Editor::resyncDisasm() {
@@ -852,7 +1533,7 @@ void Editor::decodeNext(size_t offset) {
 		return;
 	Instruction instruction = disassembler_.decodeAt(
 		doc_.data().data() + offset, doc_.size() - offset,
-		displayAddressForOffset(offset), disasm64_);
+		displayAddressForOffset(offset), disasmMode_);
 	instruction.offset = offset;
 	disasmCache_.push_back(std::move(instruction));
 }
@@ -1074,33 +1755,26 @@ bool Editor::writeBlockTo(const std::string& path) {
 }
 
 std::vector<Editor::KeyBarItem> Editor::mainKeyBar() const {
-	if (mode_ == Mode::Disasm) {
-		// Hiew code-view bar (read mode shown; most are informational
-		// until FilBlk/CryBlk/Strings/OrdLdr land).
-		return {
-			{ 1, "Global", true }, { 2, "FilBlk", true },
-			{ 3, "CryBlk", true }, { 4, "ReLoad", true },
-			{ 5, "OrdLdr", true }, { 6, "String", true },
-			{ 7, "Direct", true }, { 8, "Table", true },
-			{ 9, "1byte", true }, { 10, "Leave", true },
-			{ 11, "Hem", false }, { 12, "Names", false },
-		};
-	}
+	// Bars copied from Hiew 8.x screenshots (hiewdocs demos):
+	// read Hex/Text F6 = DatRef, read Code F6 = Refer, and the
+	// completely different edit-mode bar (Undo/Byte/Word/Dword/
+	// Crypt/Xor/Update/Trunc, with Asm on F2 only in code view).
 	if (editMode_) {
-		// Hiew edit-mode bar (Save on F9). Labels are short forms.
+		bool code = mode_ == Mode::Disasm;
 		return {
-			{ 1, "Help", true }, { 2, "PutBlk", true },
-			{ 3, "Edit", true }, { 4, "Mode", true },
-			{ 5, "Goto", true }, { 6, "Refer", true },
-			{ 7, "Search", true }, { 8, "Header", true },
-			{ 9, "Save", true }, { 10, "Quit", true },
-			{ 11, "Hem", false }, { 12, "Names", false },
+			{ 1, "Help", true }, { 2, code ? "Asm" : "", code },
+			{ 3, "Undo", true }, { 4, "Byte", editUnit_ == 1 },
+			{ 5, "Word", editUnit_ == 2 }, { 6, "Dword", editUnit_ == 4 },
+			{ 7, "Crypt", true }, { 8, "Xor", true },
+			{ 9, "Update", true }, { 10, "Trunc", true },
+			{ 11, "", false }, { 12, "", false },
 		};
 	}
+	bool refer = mode_ == Mode::Disasm;
 	return {
 		{ 1, "Help", true }, { 2, "PutBlk", true },
 		{ 3, "Edit", true }, { 4, "Mode", true },
-		{ 5, "Goto", true }, { 6, "Refer", true },
+		{ 5, "Goto", true }, { 6, refer ? "Refer" : "DatRef", true },
 		{ 7, "Search", true }, { 8, "Header", true },
 		{ 9, "Files", true }, { 10, "Quit", true },
 		{ 11, "Hem", false }, { 12, "Names", false },
@@ -1173,14 +1847,46 @@ void Editor::runGotoInput(const std::string& input) {
 	if (input.empty())
 		return;
 	pushHistory(cursor_);
+	if (gotoHistory_.empty() || gotoHistory_.back() != input)
+		gotoHistory_.push_back(input);
+	if (gotoHistory_.size() > 64)
+		gotoHistory_.erase(gotoHistory_.begin());
+	gotoHistoryIndex_ = gotoHistory_.size();
 	char kind = input[0];
 	std::string digits = input;
+	// Hiew number syntax: hex by default; suffixes h=hex, t=decimal,
+	// o=octal, i=binary; prefix 0x=hex, leading 0 (all octal digits)
+	// = octal.
 	long long base = 16;
-	if (!digits.empty() && (digits.back() == 't' || digits.back() == 'T')) {
-		base = 10;
-		digits.pop_back();
+	bool baseSet = false;
+	if (!digits.empty()) {
+		char last = digits.back();
+		if (last == 'h' || last == 'H') { base = 16; baseSet = true; }
+		else if (last == 't' || last == 'T') { base = 10; baseSet = true; }
+		else if (last == 'o' || last == 'O') { base = 8; baseSet = true; }
+		else if (last == 'i' || last == 'I') { base = 2; baseSet = true; }
+		if (baseSet)
+			digits.pop_back();
 	}
-	auto parseNum = [&](const std::string& text, size_t* out) -> bool {
+	auto parseNum = [&](const std::string& raw, size_t* out) -> bool {
+		std::string text = raw;
+		long long b = base;
+		bool set = baseSet;
+		if (!set && text.size() > 2 && text[0] == '0'
+			&& (text[1] == 'x' || text[1] == 'X')) {
+			b = 16;
+			set = true;
+			text = text.substr(2);
+		} else if (!set && text.size() > 1 && text[0] == '0') {
+			bool allOctal = true;
+			for (char c : text)
+				if (c < '0' || c > '7')
+					allOctal = false;
+			if (allOctal) {
+				b = 8;
+				set = true;
+			}
+		}
 		if (text.empty())
 			return false;
 		size_t result = 0;
@@ -1188,15 +1894,15 @@ void Editor::runGotoInput(const std::string& input) {
 			int digit;
 			if (c >= '0' && c <= '9')
 				digit = c - '0';
-			else if (base == 16 && c >= 'a' && c <= 'f')
+			else if (b == 16 && c >= 'a' && c <= 'f')
 				digit = c - 'a' + 10;
-			else if (base == 16 && c >= 'A' && c <= 'F')
+			else if (b == 16 && c >= 'A' && c <= 'F')
 				digit = c - 'A' + 10;
 			else
 				return false;
-			if (digit >= base)
+			if (digit >= b)
 				return false;
-			result = result * static_cast<size_t>(base) +
+			result = result * static_cast<size_t>(b) +
 				static_cast<size_t>(digit);
 		}
 		*out = result;
@@ -1241,10 +1947,21 @@ void Editor::runGotoInput(const std::string& input) {
 			showMessage("Address not mapped: " + input);
 			return;
 		}
-		runGoto(digits.substr(1));
+		char buf[32];
+		std::snprintf(buf, sizeof(buf), "%08zX", va);
+		runGoto(buf);
 		return;
 	}
-	runGoto(digits);
+	{
+		size_t value = 0;
+		if (!parseNum(digits, &value)) {
+			showMessage("Invalid offset: " + input);
+			return;
+		}
+		char buf[32];
+		std::snprintf(buf, sizeof(buf), "%08zX", value);
+		runGoto(buf);
+	}
 }
 
 void Editor::runSearch(const std::string& input) {
@@ -1259,34 +1976,139 @@ void Editor::runSearch(const std::string& input) {
 		showMessage("Invalid search pattern");
 		return;
 	}
-	pushHistory(cursor_);
 	lastSearch_ = pattern;
 
 	if (doc_.size() < pattern.size()) {
 		message_ = "Not found";
 		return;
 	}
-
-	size_t start = doc_.empty() ? 0 : std::min(cursor_ + 1, doc_.size());
-	auto findFrom = [&](size_t from) -> std::optional<size_t> {
-		if (from > doc_.size() - pattern.size())
-			return std::nullopt;
-		const uint8_t* data = doc_.data().data();
-		for (size_t i = from; i + pattern.size() <= doc_.size(); ++i) {
-			if (std::equal(pattern.begin(), pattern.end(), data + i))
-				return i;
-		}
-		return std::nullopt;
+	// Search scope (dialog F4): whole file, or the marked block.
+	size_t lo = 0, hi = doc_.size();
+	if (searchBlockScope_ && anchor_) {
+		lo = std::min(*anchor_, cursor_);
+		hi = std::max(*anchor_, cursor_) + 1;
+	}
+	auto matchesAt = [&](size_t pos) {
+		if (searchParity_ >= 0 && pos % 2 != static_cast<size_t>(searchParity_))
+			return false;
+		return std::equal(pattern.begin(), pattern.end(),
+			doc_.data().begin() + static_cast<long>(pos));
 	};
-
-	auto found = findFrom(start);
-	if (!found)
-		found = findFrom(0);
+	std::optional<size_t> found;
+	if (!searchReverse_) {
+		size_t start = std::min(std::max(cursor_ + 1, lo), hi);
+		for (size_t pass = 0; pass < 2 && !found; ++pass) {
+			size_t begin = pass == 0 ? start : lo;
+			size_t end = pass == 0 ? hi : start;
+			size_t last = hi < pattern.size() ? lo : hi - pattern.size() + 1;
+			for (size_t pos = begin; pos < end && pos < last; ++pos)
+				if (matchesAt(pos)) { found = pos; break; }
+		}
+	} else {
+		// Backwards from just before the cursor, wrapping to the end.
+		long long startPos = static_cast<long long>(cursor_) - 1;
+		for (int pass = 0; pass < 2 && !found; ++pass) {
+			long long begin = pass == 0 ? startPos
+				: static_cast<long long>(hi) - 1;
+			long long end = pass == 0
+				? static_cast<long long>(lo) - 1 : startPos;
+			for (long long pos = begin; pos > end; --pos) {
+				if (pos < 0 || static_cast<size_t>(pos) + pattern.size() > hi)
+					continue;
+				if (matchesAt(static_cast<size_t>(pos))) {
+					found = static_cast<size_t>(pos);
+					break;
+				}
+			}
+		}
+	}
 	if (!found) {
 		message_ = "Not found: " + hexPattern(pattern);
 		return;
 	}
+	pushHistory(cursor_);
 	cursor_ = *found;
+	clearSelection();
+	ensureVisible();
+	message_ = "Found at " + hexOffset(cursor_);
+}
+
+void Editor::runSearchAssembler(const std::string& input) {
+	// Search-dialog F7: call the assembler to search for an
+	// instruction. Best-effort: decode at each offset and compare
+	// "mnemonic operands" (case-insensitive) with the typed text.
+	std::string want = lowerAscii(input);
+	// Collapse whitespace runs.
+	std::string norm;
+	bool lastSpace = true;
+	for (char c : want) {
+		if (std::isspace(static_cast<unsigned char>(c))) {
+			if (!lastSpace)
+				norm.push_back(' ');
+			lastSpace = true;
+		} else {
+			norm.push_back(c);
+			lastSpace = false;
+		}
+	}
+	while (!norm.empty() && norm.back() == ' ')
+		norm.pop_back();
+	if (norm.empty() || doc_.empty()) {
+		showMessage("Invalid instruction pattern");
+		return;
+	}
+	std::string mnemonic = norm.substr(0, norm.find(' '));
+	auto candidateAt = [&](size_t pos) -> std::string {
+		Instruction ins = disassembler_.decodeAtMode(
+			doc_.data().data() + pos, doc_.size() - pos,
+			displayAddressForOffset(pos), disasmMode_);
+		if (!ins.valid)
+			return std::string();
+		std::string cand = lowerAscii(ins.mnemonic);
+		std::string ops = lowerAscii(ins.operands);
+		std::string opsNorm;
+		bool lastSp = true;
+		for (char c : ops) {
+			if (std::isspace(static_cast<unsigned char>(c))) {
+				if (!lastSp)
+					opsNorm.push_back(' ');
+				lastSp = true;
+			} else {
+				opsNorm.push_back(c);
+				lastSp = false;
+			}
+		}
+		while (!opsNorm.empty() && opsNorm.back() == ' ')
+			opsNorm.pop_back();
+		if (!opsNorm.empty())
+			cand += " " + opsNorm;
+		return cand;
+	};
+	std::optional<size_t> found;
+	size_t n = doc_.size();
+	for (size_t step = 1; step <= n && !found; ++step) {
+		size_t pos = searchReverse_
+			? (cursor_ + n - step % n) % n
+			: (cursor_ + step) % n;
+		std::string cand = candidateAt(pos);
+		bool mnemonicOnly = norm.find(' ') == std::string::npos;
+		if (!cand.empty() && (cand == norm
+			|| (mnemonicOnly
+				&& cand.compare(0, mnemonic.size(), mnemonic) == 0
+				&& (cand.size() == mnemonic.size()
+					|| cand[mnemonic.size()] == ' '))))
+			found = pos;
+	}
+	if (!found) {
+		message_ = "Instruction not found: " + input;
+		return;
+	}
+	pushHistory(cursor_);
+	cursor_ = *found;
+	mode_ = Mode::Disasm;
+	disasmStartOffset_ = preferredDisasmStart();
+	disasmCache_.clear();
+	topInstr_ = 0;
 	clearSelection();
 	ensureVisible();
 	message_ = "Found at " + hexOffset(cursor_);
@@ -1303,6 +2125,24 @@ void Editor::submitDialog() {
 		break;
 	case Dialog::Search:
 		runSearch(input);
+		break;
+	case Dialog::FileFilter:
+		// Apply the mask and return to the Files listing.
+		filesFilter_ = input;
+		filesIndex_ = 0;
+		openDialog(Dialog::Files);
+		break;
+	case Dialog::XorValue:
+		applyXor(input);
+		break;
+	case Dialog::FillBlock:
+		applyFill(input);
+		break;
+	case Dialog::ReadBlock:
+		applyReadBlock(input);
+		break;
+	case Dialog::InsertBytes:
+		applyInsertBytes(input);
 		break;
 	case Dialog::SaveAs: {
 		std::string error;
@@ -1547,6 +2387,142 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
+	if (dialog_ == Dialog::Files) {
+		// F9 Files dialog keys (Hiew bottom bar): F1 Help,
+		// F2 Hidden, F3 byName, F4 byExt, F5 byTime, F6 Size,
+		// F7 Unsort, F8 Revers, F9 FilHis, F10 Filter. Up/Down
+		// wrap like the other list dialogs; Enter opens a file,
+		// enters a directory, or follows ".." up.
+		std::vector<FileEntry> list = fileList();
+		size_t n = list.size();
+		// Capture the selected row so view changes (sort/hidden/
+		// reverse) can restore the selection onto the same entry.
+		std::string selName = n
+			? list[std::min(filesIndex_, n - 1)].name : std::string();
+		bool selUp = n && list[std::min(filesIndex_, n - 1)].isUp;
+		switch (event.key) {
+		case Key::Escape:
+			if (filesHistoryMode_) {
+				filesHistoryMode_ = false;
+				filesIndex_ = 0;
+				return;
+			}
+			closeDialog();
+			return;
+		case Key::Enter: {
+			if (n == 0 || filesIndex_ >= n)
+				return;
+			const FileEntry& e = list[filesIndex_];
+			if (filesHistoryMode_) {
+				if (openFile(e.name))
+					message_ = "Opened " + e.name;
+				else
+					showMessage("Cannot open: " + e.name);
+				return;
+			}
+			if (e.isUp) {
+				fs::path parent = fs::path(filesDir_).parent_path();
+				loadFilesDir(parent.string());
+				return;
+			}
+			fs::path target = fs::path(filesDir_) / e.name;
+			if (e.isDirectory) {
+				loadFilesDir(target.string());
+				return;
+			}
+			if (openFile(target.string()))
+				message_ = "Opened " + e.name;
+			else
+				showMessage("Cannot open: " + e.name);
+			return;
+		}
+		case Key::Up:
+			if (n)
+				filesIndex_ = (filesIndex_ + n - 1) % n;
+			return;
+		case Key::Down:
+			if (n)
+				filesIndex_ = (filesIndex_ + 1) % n;
+			return;
+		case Key::PageUp: {
+			size_t page = std::max<size_t>(1,
+				static_cast<size_t>(visibleRows_));
+			filesIndex_ = filesIndex_ > page ? filesIndex_ - page : 0;
+			return;
+		}
+		case Key::PageDown: {
+			size_t page = std::max<size_t>(1,
+				static_cast<size_t>(visibleRows_));
+			if (n)
+				filesIndex_ = std::min(filesIndex_ + page, n - 1);
+			return;
+		}
+		case Key::Home:
+			filesIndex_ = 0;
+			return;
+		case Key::End:
+			if (n)
+				filesIndex_ = n - 1;
+			return;
+		case Key::F1:
+			openDialog(Dialog::Help);
+			return;
+		case Key::F2:
+			filesShowHidden_ = !filesShowHidden_;
+			restoreFilesSelection(selName, selUp);
+			return;
+		case Key::F3:
+		case Key::F4:
+		case Key::F5:
+		case Key::F6:
+		case Key::F7:
+			filesSort_ = event.key == Key::F3 ? 0
+				: event.key == Key::F4 ? 1
+				: event.key == Key::F5 ? 2
+				: event.key == Key::F6 ? 3 : 4;
+			restoreFilesSelection(selName, selUp);
+			return;
+		case Key::F8:
+			filesReverse_ = !filesReverse_;
+			restoreFilesSelection(selName, selUp);
+			return;
+		case Key::F9:
+			filesHistoryMode_ = !filesHistoryMode_;
+			filesIndex_ = 0;
+			return;
+		case Key::F10:
+			openDialog(Dialog::FileFilter, filesFilter_);
+			return;
+		case Key::F11:
+			showMessage("Not wired yet");
+			return;
+		case Key::F12:
+			showMessage("Not wired yet");
+			return;
+		case Key::Char: {
+			// Type-ahead: jump to the next entry starting with
+			// the typed character (wrapping, so repeats cycle).
+			if (event.ctrl || event.alt || n == 0)
+				return;
+			char32_t c = event.ch;
+			if (c >= U'A' && c <= U'Z')
+				c = c - U'A' + U'a';
+			for (size_t step = 1; step <= n; ++step) {
+				size_t idx = (filesIndex_ + step) % n;
+				std::string name = lowerAscii(list[idx].name);
+				if (!name.empty() &&
+					static_cast<char32_t>(
+						static_cast<unsigned char>(name[0])) == c) {
+					filesIndex_ = idx;
+					break;
+				}
+			}
+			return;
+		}
+		default:
+			return;
+		}
+	}
 	if (dialog_ == Dialog::ModeMenu) {
 		switch (event.key) {
 		case Key::Escape:
@@ -1599,6 +2575,51 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			// Enter means "no" here to avoid accidental data loss.
 			closeDialog();
 		}
+		return;
+	}
+	if (dialog_ == Dialog::Search) {
+		// Hiew search-dialog keys: F2 direction, F4 scope
+		// (file/block), F6 UTF-16 even/odd offset, F7 assembler
+		// search for an instruction mnemonic.
+		switch (event.key) {
+		case Key::F2:
+			searchReverse_ = !searchReverse_;
+			message_ = searchReverse_ ? "Search backwards"
+				: "Search forwards";
+			return;
+		case Key::F4:
+			searchBlockScope_ = !searchBlockScope_;
+			message_ = searchBlockScope_ ? "Search in block"
+				: "Search whole file";
+			return;
+		case Key::F6:
+			searchParity_ = searchParity_ == -1 ? 0
+				: searchParity_ == 0 ? 1 : -1;
+			message_ = searchParity_ == 0 ? "UTF-16 even offset"
+				: searchParity_ == 1 ? "UTF-16 odd offset"
+				: "UTF-16 any offset";
+			return;
+		case Key::F7: {
+			std::string input = dialogInput_;
+			closeDialog();
+			runSearchAssembler(input);
+			return;
+		}
+		default:
+			break;
+		}
+	}
+	if (dialog_ == Dialog::Goto && event.key == Key::PageDown
+		&& !gotoHistory_.empty()) {
+		// PgDn in the goto dialog shows entry history (newest first,
+		// cycling older entries on repeated presses).
+		if (gotoHistoryIndex_ >= gotoHistory_.size())
+			gotoHistoryIndex_ = gotoHistory_.size() - 1;
+		else if (gotoHistoryIndex_ > 0)
+			--gotoHistoryIndex_;
+		else
+			gotoHistoryIndex_ = gotoHistory_.size() - 1;
+		dialogInput_ = gotoHistory_[gotoHistoryIndex_];
 		return;
 	}
 
@@ -1685,9 +2706,9 @@ bool Editor::tickRepeat(uint64_t nowMs) {
 		repeatNextMs_ += kRepeatIntervalMs;
 		fired = true;
 		// A dialog opening mid-hold (e.g. F5 goto) ends the repeat;
-		// list dialogs (Sections/ModeMenu) keep repeating.
+		// list dialogs (Sections/ModeMenu/Files) keep repeating.
 		if (dialog_ != before && dialog_ != Dialog::Sections &&
-			dialog_ != Dialog::ModeMenu)
+			dialog_ != Dialog::ModeMenu && dialog_ != Dialog::Files)
 			repeatKey_ = Key::None;
 	}
 	return fired;
@@ -1734,61 +2755,183 @@ void Editor::handleKey(const KeyEvent& event) {
 		repeatSearch();
 		return;
 	}
+	if (editMode_) {
+		// Hiew edit-mode F-bar differs completely from read mode:
+		// 1Help 2Asm(code only) 3Undo 4Byte 5Word 6Dword 7Crypt
+		// 8Xor 9Update 10Trunc.
+		switch (event.key) {
+		case Key::F2:
+			if (mode_ == Mode::Disasm) {
+				asciiFocus_ = true;
+				message_ = "Assembler input (not supported)";
+			}
+			return;
+		case Key::F3:
+			undoEdit();
+			return;
+		case Key::F4:
+			editUnit_ = 1;
+			message_ = "Edit unit: Byte";
+			return;
+		case Key::F5:
+			editUnit_ = 2;
+			message_ = "Edit unit: Word";
+			return;
+		case Key::F6:
+			editUnit_ = 4;
+			message_ = "Edit unit: Dword";
+			return;
+		case Key::F7:
+			showMessage("Crypt is not supported yet");
+			return;
+		case Key::F8:
+			openDialog(Dialog::XorValue);
+			return;
+		case Key::F9:
+			exitEditMode(true);
+			return;
+		case Key::F10: {
+			// Trunc: shorten the file at the cursor.
+			if (!doc_.empty() && cursor_ < doc_.size()) {
+				UndoEdit undo;
+				undo.priorData = doc_.data();
+				undo.cursor = cursor_;
+				recordUndo(std::move(undo));
+				doc_.truncateTo(cursor_);
+				refreshExecutableMetadata();
+				clampCursor();
+				ensureVisible();
+				message_ = "Truncated at " + hexOffset(cursor_);
+			}
+			return;
+		}
+		case Key::F11:
+			showMessage("HEM plugins are not supported yet");
+			return;
+		case Key::F12:
+			showMessage("Names window is not supported yet");
+			return;
+		default:
+			break;
+		}
+	}
 	switch (event.key) {
 	case Key::F1:
-		openDialog(Dialog::Help);
-		return;
-	case Key::F2:
-		openDialog(Dialog::WriteBlock,
-			doc_.path().empty() ? std::string() : doc_.path() + ".blk");
-		return;
-	case Key::F3:
-		enterEditMode();
-		return;
-	case Key::F4:
-		sectionsDialogIndex_ = mode_ == Mode::Hex ? 0
-			: mode_ == Mode::Disasm ? 1 : 2;
-		openDialog(Dialog::ModeMenu);
-		return;
-	case Key::F5:
-		// Hiew's F8 then F5 idiom: in the headers dialog F5 jumps to
-		// the entry point; here F5 is Goto. The headers dialog handles
-		// its own F5 in handleDialogKey, so this stays Goto.
-		openDialog(Dialog::Goto, hexOffset(cursor_));
-		return;
-	case Key::F6:
-		if (mode_ == Mode::Disasm &&
-			executable_.valid() && executable_.entryPoint != 0) {
-			if (!gotoEntryPoint())
-				showMessage("No code references found (entry only)");
-		} else if (mode_ == Mode::Disasm) {
-			showMessage("Xrefs: jump to entry point");
-			gotoEntryPoint();
+		if (event.alt) {
+			displayVa_ = !displayVa_;
+			message_ = displayVa_ ? "Addressing: VA" : "Addressing: file offset";
+		} else if (event.ctrl) {
+			// Cycle opcode size 16 -> 32 -> 64 -> 16.
+			disasmMode_ = disasmMode_ == 16 ? 32
+				: disasmMode_ == 32 ? 64 : 16;
+			disasmCache_.clear();
+			topInstr_ = 0;
+			ensureVisible();
+			message_ = std::string("Opcode size: ") + archName();
+		} else if (event.shift) {
+			showMessage("Architecture selection is not supported (x86 only)");
+		} else {
+			openDialog(Dialog::Help);
 		}
 		return;
-	case Key::F7: {
-		std::string initial = lastSearch_.empty()
-			? std::string()
-			: hexPattern(lastSearch_);
-		openDialog(Dialog::Search, initial);
+	case Key::F2:
+		if (event.ctrl) {
+			openDialog(Dialog::ReadBlock);
+		} else if (event.alt) {
+			// Alt+F2: fill block; in code view without a block
+			// it NOPs the current instruction.
+			if (anchor_)
+				openDialog(Dialog::FillBlock);
+			else if (mode_ == Mode::Disasm)
+				applyFill(std::string());
+			else
+				message_ = "Mark a block first (Alt+F2 fills it)";
+		} else if (event.shift) {
+			deleteBlock();
+		} else {
+			openDialog(Dialog::WriteBlock,
+				doc_.path().empty() ? std::string() : doc_.path() + ".blk");
+		}
 		return;
-	}
+	case Key::F3:
+		if (event.shift) {
+			openDialog(Dialog::InsertBytes);
+		} else if (event.ctrl) {
+			showMessage("Search and replace is not supported yet");
+		} else {
+			enterEditMode();
+		}
+		return;
+	case Key::F4:
+		if (!event.ctrl && !event.alt && !event.shift) {
+			sectionsDialogIndex_ = mode_ == Mode::Hex ? 0
+				: mode_ == Mode::Disasm ? 1 : 2;
+			openDialog(Dialog::ModeMenu);
+		}
+		return;
+	case Key::F5:
+		if (event.shift) {
+			copyBlock();
+		} else if (event.ctrl) {
+			showMessage("Goto origin (Ctrl+F5) is not supported yet");
+		} else if (!event.alt) {
+			// Hiew's F8 then F5 idiom: in the headers dialog F5 jumps to
+			// the entry point; here F5 is Goto. The headers dialog handles
+			// its own F5 in handleDialogKey, so this stays Goto.
+			gotoHistoryIndex_ = gotoHistory_.size();
+			openDialog(Dialog::Goto, hexOffset(cursor_));
+		}
+		return;
+	case Key::F6:
+		if (event.shift) {
+			moveBlock();
+		} else if (mode_ == Mode::Disasm) {
+			findCodeRef(event.ctrl);
+		} else {
+			findDataRef(event.ctrl);
+		}
+		return;
+	case Key::F7:
+		if (event.alt) {
+			searchReverse_ = !searchReverse_;
+			message_ = searchReverse_ ? "Search backwards"
+				: "Search forwards";
+		} else if (event.shift) {
+			repeatSearch();
+		} else if (event.ctrl) {
+			showMessage("Crypt is not supported yet");
+		} else {
+			std::string initial = lastSearch_.empty()
+				? std::string()
+				: hexPattern(lastSearch_);
+			openDialog(Dialog::Search, initial);
+		}
+		return;
 	case Key::F8:
-		if (executable_.valid())
-			openHeaderDialog();
-		else
-			showMessage("Not an ELF or PE file");
+		if (!event.ctrl && !event.alt && !event.shift) {
+			if (executable_.valid())
+				openHeaderDialog();
+			else
+				showMessage("Not an ELF or PE file");
+		}
 		return;
 	case Key::F9:
-		if (editMode_)
-			exitEditMode(true);
-		else
-			openDialog(Dialog::OpenFile, doc_.path());
+		if (event.shift) {
+			followOffsetAtCursor();
+		} else {
+			// Hiew Files dialog (read mode): browse the current
+			// file's directory (or the working directory).
+			std::error_code ec;
+			fs::path dir = doc_.path().empty()
+				? fs::current_path(ec)
+				: fs::absolute(fs::path(doc_.path()), ec).parent_path();
+			filesHistoryMode_ = false;
+			loadFilesDir(dir.string());
+			openDialog(Dialog::Files);
+		}
 		return;
 	case Key::F10:
-		if (editMode_)
-			openDialog(Dialog::SaveAs, doc_.path());
-		else
+		if (!event.ctrl && !event.alt && !event.shift)
 			requestQuit();
 		return;
 	case Key::F11:
@@ -1796,6 +2939,10 @@ void Editor::handleKey(const KeyEvent& event) {
 		return;
 	case Key::F12:
 		showMessage("Names window is not supported yet");
+		return;
+	case Key::Insert:
+		insertMode_ = !insertMode_;
+		message_ = insertMode_ ? "Insert mode" : "Overwrite mode";
 		return;
 	case Key::Escape:
 		if (editMode_)
@@ -1873,7 +3020,7 @@ void Editor::handleKey(const KeyEvent& event) {
 			ensureVisible();
 			return;
 		case Key::Tab:
-			return; // no inline assembler: hex/asm focus is a no-op
+			break; // fall through: edit-mode Tab toggles hex/asm focus
 		case Key::Backspace:
 			if (!history_.empty()) {
 				cursor_ = std::min(history_.back(),
@@ -1941,18 +3088,17 @@ void Editor::handleKey(const KeyEvent& event) {
 	}
 	case Key::Tab:
 		// Hiew: Tab switches the edit focus (hex pane <-> ascii pane;
-		// in code view between opcode hex and assembler text). xiew has
-		// no inline assembler, so in code view Tab is a no-op.
-		if (editMode_ && mode_ != Mode::Disasm)
+		// in code view between opcode hex and assembler text).
+		if (editMode_)
 			asciiFocus_ = !asciiFocus_;
 		return;
 	case Key::Backspace:
 		if (editMode_) {
 			// In edit mode Backspace steps back one byte (and cancels
 			// a half-typed hex pair), matching the old behaviour.
-			if (mode_ == Mode::Hex && !asciiFocus_) {
-				if (pendingNibble_ >= 0) {
-					pendingNibble_ = -1;
+			if (mode_ != Mode::Text && !asciiFocus_) {
+				if (!pendingHex_.empty()) {
+					pendingHex_.pop_back();
 				} else if (cursor_ > 0) {
 					--cursor_;
 					clearSelection();
@@ -1973,6 +3119,24 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::Char:
+		if (event.ch == U'*' && event.ctrl && !event.alt) {
+			// Ctrl+*: extend the block to the whole file.
+			if (!doc_.empty()) {
+				anchor_ = 0;
+				blockStart_ = 0;
+				cursor_ = doc_.size() - 1;
+				ensureVisible();
+				message_ = "Block: whole file";
+			}
+			return;
+		}
+		if (event.ch == U'*' && event.alt && !event.ctrl) {
+			// Alt+*: resize the block start to the cursor.
+			anchor_ = cursor_;
+			blockStart_ = cursor_;
+			message_ = "Block resized at " + hexOffset(cursor_);
+			return;
+		}
 		if (event.ch == U'*' && !event.ctrl && !event.alt) {
 			// Hiew block mark: press * to start, move, press * again
 			// to close. Uses the same anchor as shift-selection so
@@ -2008,23 +3172,57 @@ void Editor::handleKey(const KeyEvent& event) {
 			return;
 		}
 		if (event.ch == U'+' && !event.ctrl && !event.alt && !editMode_) {
-			pushHistory(cursor_);
+			// Hiew: '+' saves to this view's bookmark stack (max 8).
+			auto& bm = bookmarks();
+			bm.push_back(cursor_);
+			if (bm.size() > 8)
+				bm.erase(bm.begin());
+			bookmarkCurrent() = static_cast<int>(bm.size()) - 1;
 			message_ = "Bookmark saved";
 			return;
 		}
+		if (event.alt && event.ch == U'-') {
+			// Alt+-: delete the current bookmark in this view.
+			auto& bm = bookmarks();
+			int& cur = bookmarkCurrent();
+			if (!bm.empty()) {
+				size_t idx = cur >= 0
+					&& static_cast<size_t>(cur) < bm.size()
+					? static_cast<size_t>(cur) : bm.size() - 1;
+				bm.erase(bm.begin() + static_cast<long>(idx));
+				cur = bm.empty() ? -1
+					: static_cast<int>(std::min(idx, bm.size() - 1));
+				message_ = "Bookmark deleted";
+			}
+			return;
+		}
 		if (event.ch == U'-' && !event.ctrl && !event.alt && !editMode_) {
-			if (!history_.empty()) {
-				cursor_ = std::min(history_.back(), doc_.size() - 1);
-				history_.pop_back();
+			// Hiew: '-' restores the last bookmark state (the
+			// "current" bookmark, marked by the diamond).
+			auto& bm = bookmarks();
+			if (!bm.empty()) {
+				int& cur = bookmarkCurrent();
+				if (cur < 0 || static_cast<size_t>(cur) >= bm.size())
+					cur = static_cast<int>(bm.size()) - 1;
+				cursor_ = std::min(bm[static_cast<size_t>(cur)],
+					doc_.size() - 1);
 				clearSelection();
 				ensureVisible();
 			}
 			return;
 		}
-		if (event.alt && event.ch >= U'1' && event.ch <= U'8') {
+		if (event.alt && event.ch >= U'0' && event.ch <= U'8') {
+			auto& bm = bookmarks();
+			if (event.ch == U'0') {
+				bm.clear();
+				bookmarkCurrent() = -1;
+				message_ = "Bookmarks cleared";
+				return;
+			}
 			size_t idx = static_cast<size_t>(event.ch - U'1');
-			if (idx < history_.size()) {
-				cursor_ = std::min(history_[idx], doc_.size() - 1);
+			if (idx < bm.size()) {
+				bookmarkCurrent() = static_cast<int>(idx);
+				cursor_ = std::min(bm[idx], doc_.size() - 1);
 				clearSelection();
 				ensureVisible();
 			}
@@ -2043,32 +3241,81 @@ void Editor::handleCharInput(const KeyEvent& event) {
 	if (editorModeReadOnly() || doc_.empty())
 		return;
 
-	if (mode_ == Mode::Hex && !asciiFocus_) {
+	// Hex pane (Hex view, or Code view opcode hex when the assembler
+	// pane is not focused): digits accumulate into one edit unit
+	// (Byte/Word/Dword, edit-mode F4/F5/F6), stored left-to-right.
+	if ((mode_ == Mode::Hex || mode_ == Mode::Disasm) && !asciiFocus_) {
 		int digit = hexDigitValue(event.ch);
 		if (digit < 0)
 			return;
-		if (pendingNibble_ < 0) {
-			pendingNibble_ = digit;
+		static const char* kDigits = "0123456789ABCDEF";
+		pendingHex_.push_back(kDigits[digit]);
+		size_t unit = static_cast<size_t>(std::max(1, editUnit_));
+		if (pendingHex_.size() < 2 * unit)
 			return;
+		std::string typed = pendingHex_;
+		pendingHex_.clear();
+		size_t start = cursor_;
+		std::vector<uint8_t> bytes;
+		for (size_t i = 0; i < unit; ++i) {
+			int hi = hexDigitValue(static_cast<char32_t>(typed[2 * i]));
+			int lo = hexDigitValue(static_cast<char32_t>(typed[2 * i + 1]));
+			bytes.push_back(static_cast<uint8_t>((hi << 4) | lo));
 		}
-		uint8_t value = static_cast<uint8_t>((pendingNibble_ << 4) | digit);
-		pendingNibble_ = -1;
-		if (doc_.setByte(cursor_, value))
-			invalidateDisasmFrom(cursor_);
-		if (cursor_ + 1 < doc_.size())
-			++cursor_;
+		if (insertMode_) {
+			UndoEdit undo;
+			undo.priorData = doc_.data();
+			undo.cursor = start;
+			recordUndo(undo);
+			doc_.insertBytesAt(start, bytes);
+		} else {
+			UndoEdit undo;
+			undo.cursor = start;
+			for (size_t i = 0; i < bytes.size(); ++i) {
+				if (start + i >= doc_.size())
+					break;
+				uint8_t before = doc_.byteAt(start + i);
+				if (before != bytes[i]) {
+					undo.changes.push_back({ start + i, before, bytes[i] });
+					doc_.setByte(start + i, bytes[i]);
+				}
+			}
+			if (!undo.changes.empty())
+				recordUndo(std::move(undo));
+		}
+		invalidateDisasmFrom(start);
+		if (!doc_.empty())
+			cursor_ = std::min(start + unit, doc_.size() - 1);
 		ensureVisible();
 		return;
 	}
 
 	if (event.ch < 0x20 || event.ch > 0x7e)
 		return;
+	// Assembler text pane in code view: no inline assembler yet.
+	if (mode_ == Mode::Disasm && asciiFocus_)
+		return;
 	uint8_t value = static_cast<uint8_t>(event.ch);
-	if (doc_.setByte(cursor_, value))
-		invalidateDisasmFrom(cursor_);
-	pendingNibble_ = -1;
-	if (cursor_ + 1 < doc_.size())
-		++cursor_;
+	if (insertMode_) {
+		UndoEdit undo;
+		undo.priorData = doc_.data();
+		undo.cursor = cursor_;
+		recordUndo(undo);
+		doc_.insertBytesAt(cursor_, { value });
+	} else {
+		uint8_t before = doc_.byteAt(cursor_);
+		if (before != value) {
+			UndoEdit undo;
+			undo.cursor = cursor_;
+			undo.changes.push_back({ cursor_, before, value });
+			recordUndo(std::move(undo));
+			doc_.setByte(cursor_, value);
+		}
+	}
+	pendingHex_.clear();
+	invalidateDisasmFrom(cursor_);
+	if (!doc_.empty())
+		cursor_ = std::min(cursor_ + 1, doc_.size() - 1);
 	ensureVisible();
 }
 

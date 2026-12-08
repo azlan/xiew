@@ -35,9 +35,17 @@ public:
 	}
 
 	uint8_t byteAt(size_t offset) const;
-	// Writes one byte (documents have a fixed size; editing overwrites).
-	// Returns true when the byte actually changed.
+	// Writes one byte within the current size. Returns true when the
+	// byte actually changed.
 	bool setByte(size_t offset, uint8_t value);
+	// Resize/shift primitives for Hiew block operations and edit-mode
+	// Trunc/insert. All mark the document modified when they change it.
+	bool truncateTo(size_t size);
+	bool insertBytesAt(size_t offset, const std::vector<uint8_t>& bytes);
+	bool eraseRange(size_t offset, size_t count);
+	// Overwrite starting at offset, extending the document if the
+	// data runs past the current end.
+	bool replaceAt(size_t offset, const std::vector<uint8_t>& bytes);
 
 private:
 	bool writeTo(const std::string& path, std::string* error);

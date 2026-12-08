@@ -46,12 +46,14 @@ press `F3` for edit mode. `Esc` discards an edit session, `F9` saves it.
 | --- | --- |
 | `Enter` | Cycle Hex → Code (disasm) → Text views |
 | `F3` | Enter edit mode |
-| `F9` | Save changes (also exits edit mode; updates timestamp) |
+| `F9` | Files dialog (read mode) / Save changes (edit mode; also exits edit mode, updates timestamp) |
 | `F5` | Goto offset/VA — hex (`2C`), decimal (`44t`), relative (`+64`, `-10t`), VA (`.401000`) |
 | `F7` | Search (hex pattern like `DE AD` or plain text, e.g. `xiew`) |
-| `Ctrl+Enter` | Repeat last search |
+| `Ctrl+Enter` / `Shift+F7` | Repeat last search (`Alt+F7` toggles direction) |
+| `F6` | DatRef (Hex/Text: find cursor address stored as data) / Refer (Code: find call/jmp to cursor); `Ctrl+F6` = next |
+| Edit-mode F-keys | `F3` Undo, `F4`/`F5`/`F6` Byte/Word/Dword entry unit, `F8` Xor, `F9` Update (save+exit), `F10` Trunc; `Ctrl+F1` cycles opcode size 16/32/64, `Alt+F1` VA/offset display, `Shift+F9` follow offset at cursor |
 | `F8` | ELF/PE header dialog (`F5` entry, `F6` sections, `F7` imports, `F10` quit) |
-| `F10` | Save As |
+| `F10` | Save As (edit mode) / Quit (read mode) |
 | `F1` | Help |
 | `Esc` | Cancel dialog / discard edit / quit (asks to save if modified) |
 | `Tab` (edit mode) | Switch hex ↔ ASCII focus |
@@ -63,6 +65,7 @@ press `F3` for edit mode. `Esc` discards an edit session, `F9` saves it.
 | `Shift`+arrows | Select bytes |
 | Type hex digits (or characters in the ASCII pane, edit mode only) | Edit byte |
 | `Ctrl+C` | Copy selection as hex to the clipboard |
+| `F9` Files dialog | Hiew-style explorer over the current file's directory: `Enter` opens a file / enters a directory (`..` row goes up), `F2` show hidden (dot)files, `F3`–`F7` sort by name/ext/time/size/unsorted, `F8` reverse, `F9` recent-files list, `F10` name filter (`*.txt`) |
 | Mouse | Click to place the cursor / switch pane; wheel scrolls |
 
 ### Executables (ELF / PE)
