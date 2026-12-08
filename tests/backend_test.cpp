@@ -486,8 +486,12 @@ int main(int argc, char** argv) {
 			"PE disasm starts at viewport top");
 		pe.handleKey(key(xiew::Key::Enter)); // Text
 		pe.handleKey(key(xiew::Key::Enter)); // Hex
+		pe.setViewport(20, 24); // 0x200 % 20 != 0: alignment is observable
 		check(pe.gotoEntryPoint(), "gotoEntryPoint on PE");
 		check(pe.cursorOffset() == 0x200, "PE entry file offset");
+		check(!pe.visibleLines().empty() &&
+			pe.visibleLines()[0].offset == 0x200,
+			"entry jump lands aligned in Hex view");
 		// F8+F5 re-anchors at the entry point with VA + section.
 		pe.handleKey(key(xiew::Key::F8));
 		pe.handleKey(key(xiew::Key::F5));
@@ -553,10 +557,14 @@ int main(int argc, char** argv) {
 		check(tableBar.size() == 12 && tableBar[9].label == "Dir" &&
 			tableBar[5].label == "ObjTbl",
 			"section table key bar");
+		pe.setViewport(20, 24);
 		pe.handleKey(key(xiew::Key::Enter)); // jump to selected section
 		check(pe.dialog() == xiew::Dialog::None &&
 			pe.cursorOffset() == 0x200,
 			"Enter in section table jumps to section");
+		check(!pe.visibleLines().empty() &&
+			pe.visibleLines()[0].offset == 0x200,
+			"section jump lands aligned (section start at top-left)");
 		// F8 -> F7 import table page.
 		check(info.imports.size() == 2 &&
 			info.imports[0].name == "GetLastError" &&

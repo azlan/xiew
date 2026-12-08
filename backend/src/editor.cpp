@@ -371,6 +371,10 @@ bool Editor::gotoEntryPoint() {
 		return false;
 	cursor_ = std::min(*entry, doc_.size() - 1);
 	clearSelection();
+	// Align the Hex/Text screen to the entry point (top-left byte),
+	// not to the file-start row grid.
+	topOffset_ = cursor_;
+	colShift_ = 0;
 	// Always re-anchor the disassembly at the entry point so the next
 	// code-view entry (or a visible code view) starts there. Plain
 	// mode switching anchors at the viewport top instead (setMode).
@@ -390,6 +394,10 @@ bool Editor::gotoSection(size_t sectionIndex) {
 		return false;
 	cursor_ = static_cast<size_t>(sec.fileOffset);
 	clearSelection();
+	// Land aligned: the section start is the top-left byte of the
+	// Hex/Text screen, not mid-row on the file-start row grid.
+	topOffset_ = cursor_;
+	colShift_ = 0;
 	disasmStartOffset_ = cursor_;
 	disasmCache_.clear();
 	topInstr_ = 0;
