@@ -331,6 +331,8 @@ standard library plus runtime Capstone loading (dlopen on POSIX,
 `LoadLibrary` on Windows), so a frontend only needs to translate its
 native keyboard/pointer events into `KeyEvent` and draw cells. The
 Win32 frontend (`gui/windows/main.cpp`) does exactly that with GDI —
-double-buffered painting, a 16 ms timer for held-key repeat, and
-Ctrl-modified character synthesis from `WM_KEYDOWN` (Alt characters
-arrive via `WM_SYSCHAR` and are not synthesized, to avoid duplicates).
+double-buffered painting, held-key repeat taken from the OS's own
+`WM_KEYDOWN` repeats (the user's Windows repeat delay/rate settings;
+the frontend never synthesizes repeats), and Ctrl-modified character
+synthesis from `WM_KEYDOWN` (Alt characters arrive via `WM_SYSCHAR`
+and are not synthesized, to avoid duplicates).

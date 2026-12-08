@@ -67,8 +67,10 @@ timeout 8 wine64 build-win/xiew.exe build/xiew_backend_test_sample.bin         #
   set a short poll timeout (~16 ms), call `tickRepeat(nowMs)` in the
   dispatch loop, forward key releases to `keyReleased()`, and pass
   compositor repeats through flagged `repeat=true` (the backend then
-  disables its own 400 ms/55 ms timer). Win32 specifics: a 16 ms
-  `SetTimer` drives `tickRepeat(GetTickCount64())`; Ctrl+char combos
+  disables its own 400 ms/55 ms timer). Win32 specifics: never call
+  `tickRepeat()` — Windows supplies repeats itself at the user's OS
+  delay/rate as `WM_KEYDOWN` with `repeat=true`, and a local timer
+  would pre-empt that setting for the first ~500 ms; Ctrl+char combos
   are synthesized on `WM_KEYDOWN` (their `WM_CHAR` is a filtered
   control code) but Alt+chars must **not** be synthesized — they
   arrive via `WM_SYSCHAR`, and synthesizing both delivers them twice.

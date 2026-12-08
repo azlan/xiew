@@ -976,7 +976,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		app.width = client.right;
 		app.height = client.bottom;
 		syncViewport(app);
-		SetTimer(hwnd, 1, 16, nullptr);
+		// No repeat timer here: Windows generates repeated
+		// WM_KEYDOWNs at the user's OS-configured repeat delay and
+		// rate (Settings > Accessibility > Keyboard / Control
+		// Panel), flagged via lParam bit 30 and passed through as
+		// KeyEvent.repeat. Synthesizing repeats in tickRepeat()
+		// would override that OS setting with our hardcoded
+		// 400 ms/55 ms, so this frontend never calls it.
 		return 0;
 	}
 	case WM_DPICHANGED: {
@@ -1008,10 +1014,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		app.height = HIWORD(lParam);
 		syncViewport(app);
 		InvalidateRect(hwnd, nullptr, FALSE);
-		return 0;
-	case WM_TIMER:
-		if (app.editor.tickRepeat(GetTickCount64()))
-			finishEvent(app);
 		return 0;
 	case WM_KEYDOWN:
 	case WM_SYSKEYDOWN: {
@@ -1143,7 +1145,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		return 0;
 	}
 	case WM_DESTROY:
-		KillTimer(hwnd, 1);
 		if (app.font)
 			DeleteObject(app.font);
 		PostQuitMessage(0);
