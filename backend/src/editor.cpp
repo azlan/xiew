@@ -4871,13 +4871,57 @@ bool Editor::writeBlockTo(const std::string& path) {
 	return static_cast<bool>(out);
 }
 
-std::vector<Editor::KeyBarItem> Editor::mainKeyBar() const {
+std::vector<Editor::KeyBarItem> Editor::mainKeyBar(
+	BarModifier modifier) const {
 	// Bars copied from Hiew 8.x screenshots (hiewdocs demos):
 	// read Hex/Text F6 = DatRef, read Code F6 = Refer, and the
 	// completely different edit-mode bar (Undo/Byte/Word/Dword/
 	// Crypt/Xor/Update/Trunc, with Asm on F2 only in code view).
+	// While Alt/Ctrl/Shift is held, Hiew swaps in that modifier's
+	// F-key labels (label sets from hiew.txt [Hex]/[Code]/[Text]/
+	// [HexEdit]/[CodeEdit], checked against Hiew 8.44 screenshots:
+	// Code Alt F5 = OrdLdr, F9 = 1byte).
 	if (editMode_) {
 		bool code = mode_ == Mode::Disasm;
+		if (modifier == BarModifier::Alt) {
+			if (code)
+				return {
+					{ 1, "", false }, { 2, "NOPs", true },
+					{ 3, "", false }, { 4, "", false },
+					{ 5, "", false }, { 6, "", false },
+					{ 7, "", false }, { 8, "Table", true },
+					{ 9, "", false }, { 10, "", false },
+					{ 11, "", false }, { 12, "", false },
+				};
+			return {
+				{ 1, "", false }, { 2, "", false },
+				{ 3, "Dword", true }, { 4, "Qword", true },
+				{ 5, "", false }, { 6, "", false },
+				{ 7, "", false }, { 8, "Table", true },
+				{ 9, "", false }, { 10, "", false },
+				{ 11, "", false }, { 12, "", false },
+			};
+		}
+		if (modifier == BarModifier::Ctrl) {
+			return {
+				{ 1, "", false }, { 2, "", false },
+				{ 3, "", false }, { 4, "", false },
+				{ 5, "", false }, { 6, "", false },
+				{ 7, "CrySet", true }, { 8, "", false },
+				{ 9, "", false }, { 10, "", false },
+				{ 11, "", false }, { 12, "", false },
+			};
+		}
+		if (modifier == BarModifier::Shift) {
+			return {
+				{ 1, "", false }, { 2, "", false },
+				{ 3, "", false }, { 4, "", false },
+				{ 5, "", false }, { 6, "", false },
+				{ 7, "", false }, { 8, "", false },
+				{ 9, "", false }, { 10, "", false },
+				{ 11, "", false }, { 12, "", false },
+			};
+		}
 		return {
 			{ 1, "Help", true }, { 2, code ? "Asm" : "", code },
 			{ 3, "Undo", true }, { 4, "Byte", bitsEdit_ && bitsUnit_ == 1 },
@@ -4888,11 +4932,70 @@ std::vector<Editor::KeyBarItem> Editor::mainKeyBar() const {
 			{ 11, "", false }, { 12, "", false },
 		};
 	}
-	bool refer = mode_ == Mode::Disasm;
+	bool code = mode_ == Mode::Disasm;
+	bool text = mode_ == Mode::Text;
+	switch (modifier) {
+	case BarModifier::Alt:
+		if (code)
+			return {
+				{ 1, "Global", true }, { 2, "FilBlk", true },
+				{ 3, "", false }, { 4, "ReLoad", true },
+				{ 5, "OrdLdr", true }, { 6, "String", true },
+				{ 7, "Direct", true }, { 8, "Table", true },
+				{ 9, "1byte", true }, { 10, "Leave", true },
+				{ 11, "Naked", true }, { 12, "AddNam", true },
+			};
+		return {
+			{ 1, "Global", true }, { 2, "FilBlk", true },
+			{ 3, "CryBlk", true }, { 4, "ReLoad", true },
+			{ 5, "", false }, { 6, "String", true },
+			{ 7, "Direct", true }, { 8, "Table", true },
+			{ 9, "", false }, { 10, "Leave", true },
+			{ 11, "", false }, { 12, "AddNam", true },
+		};
+	case BarModifier::Ctrl:
+		if (code)
+			return {
+				{ 1, "OpSize", true }, { 2, "GetBlk", true },
+				{ 3, "Replac", true }, { 4, "ReRead", true },
+				{ 5, "Base", true }, { 6, "NextRf", true },
+				{ 7, "Other", true }, { 8, "", false },
+				{ 9, "FilArg", true }, { 10, "SavSta", true },
+				{ 11, "PrvFil", true }, { 12, "NxtFil", true },
+			};
+		return {
+			{ 1, "", false }, { 2, "GetBlk", true },
+			{ 3, "Replac", true }, { 4, "ReRead", true },
+			{ 5, "Base", true }, { 6, text ? "Tab" : "", text },
+			{ 7, "Other", true }, { 8, "", false },
+			{ 9, "FilArg", true }, { 10, "SavSta", true },
+			{ 11, "PrvFil", true }, { 12, "NxtFil", true },
+		};
+	case BarModifier::Shift:
+		if (code)
+			return {
+				{ 1, "DisAsm", true }, { 2, "DelBlk", true },
+				{ 3, "Insert", true }, { 4, "PrtBlk", true },
+				{ 5, "CpyBlk", true }, { 6, "MovBlk", true },
+				{ 7, "NextSr", true }, { 8, "", false },
+				{ 9, "OffTbl", true }, { 10, "GoCurs", true },
+				{ 11, "", false }, { 12, "AddNam", true },
+			};
+		return {
+			{ 1, "", false }, { 2, "DelBlk", true },
+			{ 3, "Insert", true }, { 4, "PrtBlk", true },
+			{ 5, "CpyBlk", true }, { 6, "MovBlk", true },
+			{ 7, "NextSr", true }, { 8, "", false },
+			{ 9, "OffTbl", true }, { 10, "GoCurs", true },
+			{ 11, "Jump", true }, { 12, "AddNam", true },
+		};
+	case BarModifier::None:
+		break;
+	}
 	return {
 		{ 1, "Help", true }, { 2, "PutBlk", true },
 		{ 3, "Edit", true }, { 4, "Mode", true },
-		{ 5, "Goto", true }, { 6, refer ? "Refer" : "DatRef", true },
+		{ 5, "Goto", true }, { 6, code ? "Refer" : "DatRef", true },
 		{ 7, "Search", true }, { 8, "Header", true },
 		{ 9, "Files", true }, { 10, "Quit", true },
 		{ 11, "Hem", false }, { 12, "Names", false },

@@ -824,6 +824,49 @@ int main(int argc, char** argv) {
 		bars.handleKey(key(xiew::Key::Enter)); // -> Code read
 		check(bars.mainKeyBar()[5].label == "Refer",
 			"Code read bar F6 is Refer");
+		// Modifier bars (Hiew swaps labels while Alt/Ctrl/Shift held).
+		{
+			auto alt = bars.mainKeyBar(xiew::Editor::BarModifier::Alt);
+			check(alt[0].label == "Global" &&
+				alt[2].label.empty() && alt[4].label == "OrdLdr" &&
+				alt[7].label == "Table" && alt[8].label == "1byte" &&
+				alt[10].label == "Naked",
+				"Code Alt bar matches Hiew");
+			auto ctrl = bars.mainKeyBar(xiew::Editor::BarModifier::Ctrl);
+			check(ctrl[0].label == "OpSize" &&
+				ctrl[5].label == "NextRf" && ctrl[7].label.empty() &&
+				ctrl[11].label == "NxtFil",
+				"Code Ctrl bar matches Hiew");
+			auto shift = bars.mainKeyBar(
+				xiew::Editor::BarModifier::Shift);
+			check(shift[0].label == "DisAsm" &&
+				shift[8].label == "OffTbl" &&
+				shift[10].label.empty() &&
+				shift[11].label == "AddNam",
+				"Code Shift bar matches Hiew");
+		}
+		bars.handleKey(key(xiew::Key::Enter)); // -> Text read
+		check(bars.mainKeyBar(xiew::Editor::BarModifier::Ctrl)[5].label
+				== "Tab",
+			"Text Ctrl bar F6 is Tab");
+		check(bars.mainKeyBar(xiew::Editor::BarModifier::Alt)[2].label
+				== "CryBlk",
+			"Text Alt bar uses Hex set");
+		bars.handleKey(key(xiew::Key::Enter)); // -> Hex read
+		check(bars.mainKeyBar(xiew::Editor::BarModifier::Shift)
+				[10].label == "Jump",
+			"Hex Shift bar F11 is Jump");
+		bars.handleKey(key(xiew::Key::Enter)); // -> Code read
+		bars.handleKey(key(xiew::Key::F3)); // edit mode
+		{
+			auto alt = bars.mainKeyBar(xiew::Editor::BarModifier::Alt);
+			check(alt[1].label == "NOPs" && alt[7].label == "Table",
+				"CodeEdit Alt bar");
+			auto ctrl = bars.mainKeyBar(
+				xiew::Editor::BarModifier::Ctrl);
+			check(ctrl[6].label == "CrySet", "CodeEdit Ctrl bar");
+		}
+		bars.handleKey(key(xiew::Key::Escape)); // leave edit mode
 		// Ctrl+F1 cycles opcode size 64 -> 16 -> 32 -> 64.
 		xiew::KeyEvent cf1 = key(xiew::Key::F1);
 		cf1.ctrl = true;

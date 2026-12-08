@@ -229,8 +229,14 @@ public:
 	};
 	std::vector<KeyBarItem> dialogKeyBar() const;
 	bool inHeaderDialog() const { return dialog_ == Dialog::Sections; }
+	// Held modifier whose F-key labels the bottom bar shows.
+	// Hiew swaps the bar dynamically while Alt/Ctrl/Shift is held
+	// (e.g. Alt: Global/FilBlk/CryBlk/ReLoad/String/Direct/Table…,
+	// Ctrl: OpSize/GetBlk/Replac/ReRead/Base/NextRf/Other… in Code).
+	enum class BarModifier { None, Alt, Ctrl, Shift };
 	// Main-screen (no dialog) F-key bar, Hiew read/edit variants.
-	std::vector<KeyBarItem> mainKeyBar() const;
+	std::vector<KeyBarItem> mainKeyBar(
+		BarModifier modifier = BarModifier::None) const;
 	// Alt+F1 addressing display: 'V' = virtual address, 'F' = file offset.
 	char addressingMode() const { return displayVa_ ? 'V' : 'F'; }
 
