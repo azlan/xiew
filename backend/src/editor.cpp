@@ -470,6 +470,14 @@ std::vector<LineView> Editor::visibleLines() {
 		if (const SectionInfo* sec =
 			executable_.sectionForOffset(offset))
 			line.sectionName = sec->name;
+		if (mode_ == Mode::Text) {
+			line.text.reserve(line.length);
+			for (size_t i = 0; i < line.length; ++i) {
+				uint8_t byte = doc_.byteAt(offset + i);
+				line.text.push_back(byte >= 0x20 && byte < 0x7f
+					? static_cast<char>(byte) : '.');
+			}
+		}
 		lines.push_back(line);
 	}
 	return lines;
@@ -489,6 +497,48 @@ void Editor::ensureDisasmUpTo(size_t offset) {
 			disasmCache_.back().size;
 		decodeNext(nextOffset);
 	}
+}
+
+void Editor::ensureDisasmCount(size_t count) {
+	if (count == 0 || doc_.empty())
+		return;
+	if (disasmCache_.empty()) {
+		disasmCache_.reserve(1024);
+		if (disasmStartOffset_ >= doc_.size())
+			disasmStartOffset_ = 0;
+		decodeNext(disasmStartOffset_);
+	}
+	while (disasmCache_.size() < count &&
+		disasmCache_.back().offset + disasmCache_.back().size <
+			doc_.size()) {
+		size_t nextOffset = disasmCache_.back().offset +
+			disasmCache_.back().size;
+		decodeNext(nextOffset);
+	}
+}
+
+void Editor::moveInstrBy(long long delta, const KeyEvent& event) {
+	if (doc_.empty())
+		return;
+	if (!event.shift)
+		clearSelection();
+	else if (!anchor_)
+		anchor_ = cursor_;
+	size_t index = instrIndexForOffset(cursor_);
+	long long target = static_cast<long long>(index) + delta;
+	if (target < 0)
+		target = 0;
+	size_t count = disasmCache_.size();
+	if (count == 0)
+		return;
+	if (target > static_cast<long long>(count - 1)) {
+		ensureDisasmCount(static_cast<size_t>(target) + 1);
+		count = disasmCache_.size();
+		if (target > static_cast<long long>(count - 1))
+			target = static_cast<long long>(count - 1);
+	}
+	cursor_ = disasmCache_[static_cast<size_t>(target)].offset;
+	ensureVisible();
 }
 
 void Editor::decodeNext(size_t offset) {
@@ -529,6 +579,9 @@ void Editor::ensureDisasmVisible() {
 		topInstr_ = index;
 	if (index >= topInstr_ + static_cast<size_t>(visibleRows_))
 		topInstr_ = index - static_cast<size_t>(visibleRows_) + 1;
+	// Decode a full page past the cursor so the view is never blank
+	// below the cursor instruction.
+	ensureDisasmCount(topInstr_ + static_cast<size_t>(visibleRows_));
 }
 
 void Editor::clampCursor() {
@@ -614,6 +667,8 @@ void Editor::scrollLines(int delta) {
 		if (top > static_cast<long long>(last))
 			top = static_cast<long long>(last);
 		topInstr_ = static_cast<size_t>(top);
+		ensureDisasmCount(topInstr_ +
+			static_cast<size_t>(visibleRows_));
 		// Keep the cursor on a visible row after scrolling.
 		size_t index = instrIndexForOffset(cursor_);
 		if (index >= topInstr_ + static_cast<size_t>(visibleRows_))
@@ -1084,6 +1139,58 @@ void Editor::handleKey(const KeyEvent& event) {
 	}
 
 	long long bpr = bytesPerRow_;
+	if (mode_ == Mode::Disasm) {
+		// Code view navigates by instruction, not by byte: Up/Down and
+		// Left/Right step one instruction, PgUp/PgDn a page.
+		switch (event.key) {
+		case Key::Left:
+		case Key::Up:
+			moveInstrBy(-1, event);
+			return;
+		case Key::Right:
+		case Key::Down:
+			moveInstrBy(1, event);
+			return;
+		case Key::PageUp:
+			moveInstrBy(-std::max(1, visibleRows_), event);
+			return;
+		case Key::PageDown:
+			moveInstrBy(std::max(1, visibleRows_), event);
+			return;
+		case Key::Home:
+			if (!event.shift)
+				clearSelection();
+			else if (!anchor_)
+				anchor_ = cursor_;
+			cursor_ = disasmCache_.empty() ? cursor_
+				: disasmCache_[0].offset;
+			ensureVisible();
+			return;
+		case Key::End:
+			if (!event.shift)
+				clearSelection();
+			else if (!anchor_)
+				anchor_ = cursor_;
+			ensureDisasmCount(SIZE_MAX);
+			if (!disasmCache_.empty())
+				cursor_ = disasmCache_.back().offset;
+			ensureVisible();
+			return;
+		case Key::Tab:
+			return; // no inline assembler: hex/asm focus is a no-op
+		case Key::Backspace:
+			if (!history_.empty()) {
+				cursor_ = std::min(history_.back(),
+					doc_.size() - 1);
+				history_.pop_back();
+				clearSelection();
+				ensureVisible();
+			}
+			return;
+		default:
+			break;
+		}
+	}
 	switch (event.key) {
 	case Key::Left:
 		if (event.shift && !anchor_)

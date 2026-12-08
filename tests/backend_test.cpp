@@ -245,6 +245,12 @@ int main(int argc, char** argv) {
 	check(!disasmLines.empty(), "disasm lines produced");
 	editor.handleKey(key(xiew::Key::Enter));
 	check(editor.mode() == xiew::Mode::Text, "Enter to text mode");
+	{
+		auto textLines = editor.visibleLines();
+		check(!textLines.empty() && !textLines[0].text.empty() &&
+			textLines[0].disasm.empty(),
+			"text mode rows carry text, not disasm");
+	}
 	editor.handleKey(key(xiew::Key::Enter));
 	check(editor.mode() == xiew::Mode::Hex, "Enter back to hex mode");
 

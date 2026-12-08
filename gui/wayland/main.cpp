@@ -113,9 +113,11 @@ struct Layout {
 	float offsetX = 0;
 	float hexX = 0;
 	float asciiX = 0;
+	float textX = 0;
 	float disasmX = 0;
 
 	int bytesPerRow = 16;
+	int textBytesPerRow = 16;
 	int visibleRows = 24;
 };
 
@@ -168,6 +170,14 @@ Layout computeLayout(const App& app) {
 	layout.asciiX = layout.hexX + hexCells + 2;
 	layout.disasmX = layout.offsetX + offsetCells + 2;
 
+	// Text view: no hex pane at all. Text starts where the hex pane
+	// would, and the row width spans from there to the right margin.
+	layout.textX = layout.hexX;
+	{
+		int fit = static_cast<int>(availableCells - layout.textX);
+		layout.textBytesPerRow = fit < 8 ? 8 : fit;
+	}
+
 	layout.visibleRows = layout.editHeight / kRowH;
 	if (layout.visibleRows < 0)
 		layout.visibleRows = 0;
@@ -176,9 +186,11 @@ Layout computeLayout(const App& app) {
 
 void syncViewport(App& app) {
 	Layout layout = computeLayout(app);
-	app.bytesPerRow = layout.bytesPerRow;
+	app.bytesPerRow = app.editor.mode() == Mode::Text
+		? layout.textBytesPerRow
+		: layout.bytesPerRow;
 	app.visibleRows = layout.visibleRows;
-	app.editor.setViewport(layout.bytesPerRow, layout.visibleRows);
+	app.editor.setViewport(app.bytesPerRow, layout.visibleRows);
 }
 
 // --- drawing -------------------------------------------------------------
@@ -209,6 +221,11 @@ void drawRuler(App& app, cairo_t* cr, const Layout& layout) {
 	if (app.editor.mode() == Mode::Disasm) {
 		drawText(cr, layout.disasmX * app.cellW, y + kRulerH - 6,
 			"Disassembly", kOffR, kOffG, kOffB);
+		return;
+	}
+	if (app.editor.mode() == Mode::Text) {
+		drawText(cr, layout.textX * app.cellW, y + kRulerH - 6,
+			"Text", kOffR, kOffG, kOffB);
 		return;
 	}
 
@@ -272,6 +289,26 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			}
 			drawText(cr, layout.disasmX * app.cellW, rowBottom - 5,
 				text, red, green, blue);
+			continue;
+		}
+
+		if (mode == Mode::Text) {
+			// Text view: characters only, no hex pane.
+			std::string rowText = line.text;
+			for (size_t i = 0; i < line.length; ++i) {
+				size_t offset = static_cast<size_t>(line.offset) + i;
+				float cellX = layout.textX + static_cast<float>(i);
+				bool isCursor = offset == cursor;
+				if (isCursor) {
+					fillRect(cr, cellX * app.cellW - 1, rowY + 1,
+						app.cellW + 1, kRowH - 2,
+						kCursorR, kCursorG, kCursorB);
+				} else if (app.editor.isSelected(offset)) {
+					paintSelection(cellX, cellX + 1);
+				}
+			}
+			drawText(cr, layout.textX * app.cellW, rowBottom - 5,
+				rowText, kFgR, kFgG, kFgB);
 			continue;
 		}
 
@@ -553,6 +590,24 @@ bool pointerToOffset(App& app, int x, int y, size_t* offset, bool* ascii,
 	if (app.editor.mode() == Mode::Disasm) {
 		if (offset)
 			*offset = static_cast<size_t>(line.offset);
+		return true;
+	}
+	if (app.editor.mode() == Mode::Text) {
+		float cellX = static_cast<float>(x) / app.cellW;
+		if (ascii)
+			*ascii = true;
+		int column = cellX >= layout.textX
+			? static_cast<int>(cellX - layout.textX) : 0;
+		if (column < 0)
+			column = 0;
+		if (offset) {
+			size_t candidate = static_cast<size_t>(line.offset) +
+				static_cast<size_t>(column);
+			if (candidate >= app.editor.size())
+				candidate = app.editor.size()
+					? app.editor.size() - 1 : 0;
+			*offset = candidate;
+		}
 		return true;
 	}
 

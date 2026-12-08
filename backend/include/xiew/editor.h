@@ -39,8 +39,9 @@ enum class Dialog {
 struct LineView {
 	uint64_t offset = 0; // first byte shown on this row (file offset)
 	uint64_t address = 0; // VA when the file is an executable, else == offset
-	size_t length = 0; // bytes shown (bpr in hex/text, instr size in disasm)
+	size_t length = 0; // bytes shown (row width in hex/text, instr size in disasm)
 	std::string disasm; // disasm mode only: "mnemonic operands"
+	std::string text; // text mode only: the row's characters ('.' for non-printable)
 	std::string sectionName; // containing section, when known
 	bool isEntryPoint = false; // disasm mode: row is the executable entry
 };
@@ -163,9 +164,11 @@ private:
 	// fine for v1, a streaming decoder is a documented TODO)
 	void clearDisasmCache() { disasmCache_.clear(); }
 	void ensureDisasmUpTo(size_t offset);
+	void ensureDisasmCount(size_t count);
 	void decodeNext(size_t offset);
 	size_t instrIndexForOffset(size_t offset);
 	void ensureDisasmVisible();
+	void moveInstrBy(long long delta, const KeyEvent& event);
 
 	Document doc_;
 	Disassembler disassembler_;
