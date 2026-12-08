@@ -2512,6 +2512,75 @@ int main(int argc, char** argv) {
 				&& l.text.find("\xC3\xBC") != std::string::npos)
 				sawGlyph = true;
 		check(sawGlyph, "Text view renders CP437 glyphs");
+		// Xlat chart (F9): preview grid, colour cycling, table switch.
+		{
+			xiew::KeyEvent af8b = key(xiew::Key::F8);
+			af8b.alt = true;
+			t.handleKey(af8b); // Xlat dialog, CP437 selected
+			t.handleKey(key(xiew::Key::F9));
+			check(t.dialog() == xiew::Dialog::XlatChart &&
+				t.xlatChartTable() == 1 &&
+				t.dialogText().find("Table: CP437") != std::string::npos &&
+				t.dialogText().find("80:") != std::string::npos &&
+				t.dialogText().find("\xC3\xA9") != std::string::npos,
+				"Xlat chart shows CP437 grid");
+			t.handleKey(key(xiew::Key::Right)); // fg White->Black
+			t.handleKey(key(xiew::Key::Up)); // bg Blue->Green
+			check(t.dialogText().find("fg: Black") != std::string::npos &&
+				t.dialogText().find("bg: Green") != std::string::npos,
+				"Xlat chart arrows cycle colours");
+			t.handleKey(key(xiew::Key::PageDown)); // -> Latin1
+			bool latin = t.xlatChartTable() == 2 &&
+				t.dialogText().find("Table: Latin1") != std::string::npos;
+			t.handleKey(key(xiew::Key::PageUp)); // back to CP437
+			check(latin && t.xlatChartTable() == 1,
+				"Xlat chart PgUp/PgDn switch tables");
+			t.handleKey(key(xiew::Key::Escape));
+			check(t.dialog() == xiew::Dialog::Xlat,
+				"Xlat chart Esc returns to table list");
+			// Custom codepage (F4, Unicode only): remap U+008E
+			// through CP437 (byte 0x8E -> Ä) in Unicode text.
+			t.handleKey(key(xiew::Key::Down));
+			t.handleKey(key(xiew::Key::Down));
+			t.handleKey(key(xiew::Key::Down)); // Unicode Even
+			t.handleKey(key(xiew::Key::F4));
+			bool cpSet = t.xlatCustomCodepage() == 1;
+			t.handleKey(key(xiew::Key::Enter));
+			check(cpSet && t.xlatIndex() == 4,
+				"Xlat F4 sets custom codepage (CP437)");
+			writeBytes(samplePath + ".xlat2",
+				{ 0x8E, 0x00, 0x41, 0x00, 0x0A });
+			check(t.openFile(samplePath + ".xlat2"),
+				"open unicode probe file");
+			bool sawAe = false;
+			for (const auto& l : t.visibleLines())
+				if (l.text.find("\xC3\x84") != std::string::npos)
+					sawAe = true;
+			check(sawAe,
+				"Unicode text remaps via custom codepage");
+			// F4 on a non-Unicode table is a no-op.
+			xiew::KeyEvent af8c = key(xiew::Key::F8);
+			af8c.alt = true;
+			t.handleKey(af8c);
+			t.handleKey(key(xiew::Key::Home));
+			t.handleKey(key(xiew::Key::F4));
+			check(t.xlatCustomCodepage() == 1,
+				"Xlat F4 ignored for non-Unicode tables");
+			t.handleKey(key(xiew::Key::Escape));
+		}
+	}
+
+	// Ctrl+F5 goto origin.
+	{
+		xiew::Editor og;
+		og.setViewport(16, 24);
+		check(og.openFile(samplePath + ".exe"), "open PE for origin");
+		og.setCursorOffset(0x300);
+		xiew::KeyEvent cf5 = key(xiew::Key::F5);
+		cf5.ctrl = true;
+		og.handleKey(cf5);
+		check(og.cursorOffset() == 0,
+			"Ctrl+F5 goes to origin");
 	}
 
 	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,

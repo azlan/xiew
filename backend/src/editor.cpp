@@ -1536,6 +1536,28 @@ bool Editor::gotoEntryPoint() {
 	return true;
 }
 
+bool Editor::gotoOrigin() {
+	if (doc_.empty())
+		return false;
+	size_t target = 0;
+	if (executable_.valid() && executable_.imageBase) {
+		if (auto off = addressToFileOffset(executable_,
+			executable_.imageBase))
+			target = *off;
+	}
+	pushHistory(cursor_);
+	cursor_ = std::min(target, doc_.size() - 1);
+	clearSelection();
+	topOffset_ = cursor_;
+	colShift_ = 0;
+	disasmStartOffset_ = cursor_;
+	disasmCache_.clear();
+	topInstr_ = 0;
+	ensureVisible();
+	message_ = "Origin " + hexOffset(cursor_);
+	return true;
+}
+
 bool Editor::gotoSection(size_t sectionIndex) {
 	if (sectionIndex >= executable_.sections.size())
 		return false;
@@ -1795,6 +1817,7 @@ std::string Editor::dialogTitle() const {
 	case Dialog::MacroPrompt: return macroPromptKind_ == 1 ? "Macro delay" : "Macro name";
 	case Dialog::MacroFile: return "Macro file";
 	case Dialog::Xlat: return "Translation table";
+	case Dialog::XlatChart: return "Translation chart";
 	case Dialog::BlockColor: return "Block color";
 	case Dialog::DeviceInput: return "Open device";
 	case Dialog::NewFile: return "New file";
@@ -2015,13 +2038,22 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 10, "", false }, { 11, "", false }, { 12, "", false },
 		};
 	}
+	if (dialog_ == Dialog::XlatChart) {
+		return {
+			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
+			{ 4, "", false }, { 5, "", false }, { 6, "", false },
+			{ 7, "", false }, { 8, "", false }, { 9, "", false },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
+		};
+	}
 	if (dialog_ == Dialog::Xlat) {
 		return {
 			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
 			{ 4, "CodePg", xlatDialogIndex_ >= 4 },
 			{ 5, "", false },
 			{ 6, "Even/Odd", xlatDialogIndex_ == 4 || xlatDialogIndex_ == 5 },
-			{ 7, "", false }, { 8, "Next", true }, { 9, "Table", false },
+			{ 7, "", false }, { 8, "Next", true },
+			{ 9, "Table", xlatDialogIndex_ <= 3 },
 			{ 10, "", false }, { 11, "", false }, { 12, "", false },
 		};
 	}
@@ -2438,6 +2470,43 @@ std::string Editor::dialogText() const {
 			"F8 unload, Alt+F1 loop, Alt+F2 fail-search";
 		return out;
 	}
+	if (dialog_ == Dialog::XlatChart) {
+		auto glyphUtf8 = [&](uint8_t byte) {
+			uint32_t cp = xlatCodepointFor(xlatChartTable_, byte);
+			std::string g;
+			if (cp < 0x80) {
+				g.push_back(static_cast<char>(cp));
+			} else if (cp < 0x800) {
+				g.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+				g.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+			} else {
+				g.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+				g.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+				g.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+			}
+			return g;
+		};
+		std::string out = std::string("Table: ") +
+			kXlatNames[xlatChartTable_] + "\n\n";
+		char buf[256];
+		std::snprintf(buf, sizeof(buf),
+			"fg: %s  bg: %s (arrows = colours, PgUp/PgDn = table)\n\n",
+			kBlockColorNames[xlatChartFg_ & 15],
+			kBlockColorNames[xlatChartBg_ & 15]);
+		out += buf;
+		for (int row = 0; row < 16; ++row) {
+			std::snprintf(buf, sizeof(buf), "%02X: ", row * 16);
+			out += buf;
+			for (int col = 0; col < 16; ++col) {
+				out += glyphUtf8(
+					static_cast<uint8_t>(row * 16 + col));
+				out += ' ';
+			}
+			out += "\n";
+		}
+		out += "\nEsc close";
+		return out;
+	}
 	if (dialog_ == Dialog::Xlat) {
 		std::string out;
 		for (int i = 0; i < kXlatCount; ++i) {
@@ -2446,7 +2515,14 @@ std::string Editor::dialogText() const {
 				i == xlatDialogIndex_ ? '>' : ' ', kXlatNames[i]);
 			out += buf;
 		}
-		out += "\nEnter select, F6 even/odd unicode, F8 next, Esc close";
+		if (xlatDialogIndex_ >= 4 && xlatDialogIndex_ <= 5) {
+			static const char* const kCpNames[] = {
+				"None", "CP437", "Latin1", "CP1251" };
+			out += std::string("\nCodepage: ") +
+				kCpNames[xlatCustomCodepage_] + "\n";
+		}
+		out += "\nEnter select, F4 codepage (unicode), "
+			"F6 even/odd unicode, F8 next, F9 chart, Esc close";
 		return out;
 	}
 	if (dialog_ == Dialog::BlockColor) {
@@ -3276,6 +3352,45 @@ std::vector<Editor::StringHit> Editor::visibleStrings() const {
 	return out;
 }
 
+uint32_t Editor::xlatCodepointFor(int table, uint8_t byte) const {
+	if (byte < 0x80)
+		return (byte >= 0x20 && byte < 0x7F)
+			? static_cast<uint32_t>(byte) : static_cast<uint32_t>('.');
+	if (table == 1) { // CP437
+		static const uint32_t kCp437[128] = {
+			0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7,
+			0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
+			0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
+			0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
+			0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA,
+			0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+			0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+			0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+			0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,
+			0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
+			0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B,
+			0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+			0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4,
+			0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+			0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,
+			0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+		};
+		return kCp437[byte - 0x80];
+	}
+	if (table == 2) // Latin1
+		return byte;
+	if (table == 3) { // CP1251 (subset: Cyrillic A-Ya sequential + Yo/yo)
+		if (byte == 0xA8)
+			return 0x0401;
+		if (byte == 0xB8)
+			return 0x0451;
+		if (byte >= 0xC0)
+			return 0x0410 + (byte - 0xC0);
+		return static_cast<uint32_t>('.');
+	}
+	return byte; // As Is / others: identity above 0x7F
+}
+
 std::string Editor::xlatGlyph(uint8_t byte) const {
 	auto ascii = [&]() {
 		return byte >= 0x20 && byte < 0x7f
@@ -3297,47 +3412,7 @@ std::string Editor::xlatGlyph(uint8_t byte) const {
 			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
 		}
 	};
-	if (xlatIndex_ == 1) { // CP437
-		if (byte < 0x80)
-			return ascii();
-		static const uint32_t kCp437[128] = {
-			0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7,
-			0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
-			0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
-			0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
-			0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA,
-			0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
-			0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
-			0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
-			0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,
-			0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
-			0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B,
-			0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
-			0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4,
-			0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
-			0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,
-			0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
-		};
-		enc(kCp437[byte - 0x80]);
-		return out;
-	}
-	if (xlatIndex_ == 2) { // Latin1
-		if (byte < 0x80)
-			return ascii();
-		enc(byte);
-		return out;
-	}
-	// CP1251 (subset: Cyrillic А-я sequential + Ё/ё).
-	if (byte < 0x80)
-		return ascii();
-	if (byte == 0xA8)
-		enc(0x0401);
-	else if (byte == 0xB8)
-		enc(0x0451);
-	else if (byte >= 0xC0)
-		enc(0x0410 + (byte - 0xC0));
-	else
-		return ".";
+	enc(xlatCodepointFor(xlatIndex_, byte));
 	return out;
 }
 
@@ -4451,6 +4526,14 @@ std::vector<LineView> Editor::visibleLines() {
 			for (; p + 1 < doc_.size() && p < end; p += 2) {
 				uint32_t cp = doc_.byteAt(p)
 					| (static_cast<uint32_t>(doc_.byteAt(p + 1)) << 8);
+				// Custom codepage (F4, Unicode only): remap
+				// single-byte codepoints through the chosen
+				// single-byte table.
+				if (xlatCustomCodepage_ >= 1 &&
+					xlatCustomCodepage_ <= 3 &&
+					cp >= 0x80 && cp <= 0xFF)
+					cp = xlatCodepointFor(xlatCustomCodepage_,
+						static_cast<uint8_t>(cp));
 				if (cp >= 0x20 && cp != 0xFFFE && cp != 0xFFFF
 					&& !(cp >= 0xD800 && cp <= 0xDFFF))
 					appendUtf8(cp);
@@ -7635,6 +7718,35 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
+	if (dialog_ == Dialog::XlatChart) {
+		// Hiew chart keys: arrows cycle fg/bg colours, PgUp/PgDn
+		// switch the previewed table, Esc returns to the table list.
+		switch (event.key) {
+		case Key::Escape:
+			openDialog(Dialog::Xlat);
+			return;
+		case Key::Up:
+			xlatChartBg_ = (xlatChartBg_ + 1) % 16;
+			return;
+		case Key::Down:
+			xlatChartBg_ = (xlatChartBg_ + 15) % 16;
+			return;
+		case Key::Right:
+			xlatChartFg_ = (xlatChartFg_ + 1) % 16;
+			return;
+		case Key::Left:
+			xlatChartFg_ = (xlatChartFg_ + 15) % 16;
+			return;
+		case Key::PageUp:
+			xlatChartTable_ = (xlatChartTable_ + 3) % 4;
+			return;
+		case Key::PageDown:
+			xlatChartTable_ = (xlatChartTable_ + 1) % 4;
+			return;
+		default:
+			return;
+		}
+	}
 	if (dialog_ == Dialog::Xlat) {
 		switch (event.key) {
 		case Key::Escape:
@@ -7659,7 +7771,14 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			xlatDialogIndex_ = kXlatCount - 1;
 			return;
 		case Key::F4:
-			message_ = "Custom codepage is not supported yet";
+			if (xlatDialogIndex_ >= 4 && xlatDialogIndex_ <= 5) {
+				static const char* const kCpNames[] = {
+					"None", "CP437", "Latin1", "CP1251" };
+				xlatCustomCodepage_ =
+					(xlatCustomCodepage_ + 1) % 4;
+				message_ = std::string("Codepage: ") +
+					kCpNames[xlatCustomCodepage_];
+			}
 			return;
 		case Key::F6:
 			xlatDialogIndex_ = xlatDialogIndex_ == 4 ? 5 : 4;
@@ -7668,7 +7787,12 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			xlatDialogIndex_ = (xlatDialogIndex_ + 1) % kXlatCount;
 			return;
 		case Key::F9:
-			message_ = "Table chart is not supported yet";
+			if (xlatDialogIndex_ <= 3) {
+				xlatChartTable_ = xlatDialogIndex_;
+				openDialog(Dialog::XlatChart);
+			} else {
+				message_ = "Table chart is not for Unicode tables";
+			}
 			return;
 		default:
 			return;
@@ -8139,7 +8263,7 @@ void Editor::handleKey(const KeyEvent& event) {
 		if (event.shift) {
 			copyBlock();
 		} else if (event.ctrl) {
-			showMessage("Goto origin (Ctrl+F5) is not supported yet");
+			gotoOrigin();
 		} else if (!event.alt) {
 			// Hiew's F8 then F5 idiom: in the headers dialog F5 jumps to
 			// the entry point; here F5 is Goto. The headers dialog handles

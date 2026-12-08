@@ -64,6 +64,7 @@ enum class Dialog {
 	MacroPrompt,
 	MacroFile,
 	Xlat,
+	XlatChart,
 	BlockColor,
 	DeviceInput,
 	NewFile,
@@ -142,6 +143,9 @@ public:
 	// Return false when there is no such target in the current file.
 	bool gotoEntryPoint();
 	bool gotoSection(size_t sectionIndex);
+	// Ctrl+F5: jump to the image origin (file offset of the
+	// image base; 0 when the file has no executable origin).
+	bool gotoOrigin();
 	size_t sectionsDialogIndex() const { return sectionsDialogIndex_; }
 	// F8 dialog page: 0 = header fields, 1 = section/object table (F6).
 	int headerPage() const { return headerPage_; }
@@ -231,6 +235,11 @@ public:
 	int textLineFeedMode() const { return lineFeedMode_; } // 0 LF, 1 CRLF, 2 CR
 	int xlatIndex() const { return xlatIndex_; }
 	std::string xlatGlyph(uint8_t byte) const;
+	// Codepoint for a byte under a single-byte table (1 CP437,
+	// 2 Latin1, 3 CP1251); '.' for unmapped/control bytes.
+	uint32_t xlatCodepointFor(int table, uint8_t byte) const;
+	int xlatCustomCodepage() const { return xlatCustomCodepage_; }
+	int xlatChartTable() const { return xlatChartTable_; }
 	int blockColorAt(size_t offset) const; // -1 when uncoloured
 	int disasmOpcodePad() const { return opcodePad_; } // Ctrl+Left/Right in code view
 	size_t bufferCount() const { return bufferOrder_.size(); }
@@ -518,6 +527,10 @@ private:
 	int lineFeedMode_ = 0; // Text F6: 0 LF, 1 CRLF, 2 CR
 	int xlatIndex_ = 0; // Alt+F8 table: 0 AsIs 1 CP437 2 Latin1 3 CP1251 4 UnicodeEven 5 UnicodeOdd 6 Utf8
 	int xlatDialogIndex_ = 0; // Xlat dialog selection
+	int xlatCustomCodepage_ = 0; // F4 CodePg (Unicode only): 0 none, 1 CP437, 2 Latin1, 3 CP1251
+	int xlatChartTable_ = 1; // Xlat chart preview table (single-byte)
+	int xlatChartFg_ = 15; // chart foreground colour index (DOS palette)
+	int xlatChartBg_ = 1; // chart background colour index
 	int asmContext_ = 0; // Assembler dialog: 0 = assemble at cursor, 1 = search
 	bool searchFailed_ = false; // set by runSearch miss (macro FailSr)
 	// Crypt dialog state (program lines are plain text, parsed on apply).
