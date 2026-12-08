@@ -1248,11 +1248,15 @@ int main(int argc, char** argv) {
 	std::setlocale(LC_ALL, "");
 	detectColorMode();
 	App app;
-	for (int i = 1; i < argc; ++i)
-		app.argFiles.push_back(argv[i]);
+	{
+		std::vector<std::string> args;
+		for (int i = 1; i < argc; ++i)
+			args.push_back(argv[i]);
+		app.editor.applyCommandLine(args);
+		app.argFiles = app.editor.argFiles();
+	}
 	if (!app.argFiles.empty())
 		app.initialPath = app.argFiles[0];
-	app.editor.setArgFiles(app.argFiles);
 	if (!app.initialPath.empty() &&
 		!app.editor.openFile(app.initialPath)) {
 		std::fprintf(stderr, "xiew-term: cannot open %s\n",
@@ -1407,6 +1411,8 @@ int main(int argc, char** argv) {
 			if (app.editor.quitRequested())
 				break;
 		}
+		if (app.editor.tickMacros(nowMsMono()))
+			app.dirty = true;
 		syncTitle(app);
 		if (app.dirty) {
 			syncViewport(app);

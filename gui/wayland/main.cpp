@@ -1319,11 +1319,15 @@ void onClose(void* userdata) {
 
 int main(int argc, char** argv) {
 	App app;
-	if (argc > 1)
-		app.initialPath = argv[1];
-	for (int i = 1; i < argc; ++i)
-		app.argFiles.push_back(argv[i]);
-	app.editor.setArgFiles(app.argFiles);
+	{
+		std::vector<std::string> args;
+		for (int i = 1; i < argc; ++i)
+			args.push_back(argv[i]);
+		app.editor.applyCommandLine(args);
+		app.argFiles = app.editor.argFiles();
+	}
+	if (!app.argFiles.empty())
+		app.initialPath = app.argFiles[0];
 
 	if (!app.initialPath.empty() && !app.editor.openFile(app.initialPath)) {
 		std::fprintf(stderr, "xiew: cannot open %s\n",
@@ -1398,7 +1402,8 @@ int main(int argc, char** argv) {
 				delayMs > 0 ? static_cast<uint64_t>(delayMs) : 0,
 				intervalMs);
 		}
-		if (app.editor.tickRepeat(nowMsMono()))
+		if (app.editor.tickRepeat(nowMsMono()) ||
+			app.editor.tickMacros(nowMsMono()))
 			finishEvent(app);
 	}
 	wgui_window_destroy(app.window);

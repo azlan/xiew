@@ -1456,6 +1456,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		EndPaint(hwnd, &ps);
 		return 0;
 	}
+	case WM_TIMER:
+		// Timed macro playback pump (16 ms timer, see xiewWinMain).
+		if (app.editor.tickMacros(tickCountMs64()))
+			InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
 	case WM_DESTROY:
 		if (app.font)
 			DeleteObject(app.font);
@@ -1487,13 +1492,15 @@ int xiewWinMain(HINSTANCE hInstance) {
 	int argc = 0;
 	LPWSTR* argvW = CommandLineToArgvW(GetCommandLineW(), &argc);
 	if (argvW) {
+		std::vector<std::string> args;
 		for (int i = 1; i < argc; ++i)
-			app.argFiles.push_back(wideToUtf8(argvW[i]));
+			args.push_back(wideToUtf8(argvW[i]));
 		LocalFree(argvW);
+		app.editor.applyCommandLine(args);
+		app.argFiles = app.editor.argFiles();
 	}
 	if (!app.argFiles.empty())
 		app.initialPath = app.argFiles[0];
-	app.editor.setArgFiles(app.argFiles);
 	if (!app.initialPath.empty() && !app.editor.openFile(app.initialPath)) {
 		std::string text = "xiew: cannot open " + app.initialPath;
 		MessageBoxA(nullptr, text.c_str(), "xiew", MB_OK | MB_ICONERROR);
@@ -1527,6 +1534,7 @@ int xiewWinMain(HINSTANCE hInstance) {
 	SetWindowTextW(hwnd, utf8ToWide(app.lastTitle).c_str());
 	ShowWindow(hwnd, SW_SHOWDEFAULT);
 	UpdateWindow(hwnd);
+	SetTimer(hwnd, 1, 16, nullptr); // timed macro playback pump
 
 	MSG msg{};
 	while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
