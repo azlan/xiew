@@ -167,3 +167,13 @@ if(WIN32 AND MINGW)
 endif()
 add_test(NAME backend COMMAND xiew_backend_test
 	${CMAKE_BINARY_DIR}/xiew_backend_test_sample.bin)
+
+# Terminal input parser tests (headless; POSIX frontend only).
+if(NOT WIN32)
+	add_executable(xiew_term_input_test
+		tests/terminal_input_test.cpp gui/terminal/input.cpp)
+	target_include_directories(xiew_term_input_test PRIVATE gui)
+	target_link_libraries(xiew_term_input_test PRIVATE xiew_backend)
+	target_compile_options(xiew_term_input_test PRIVATE -Wall -Wextra)
+	add_test(NAME terminal_input COMMAND xiew_term_input_test)
+endif()
