@@ -73,6 +73,7 @@ struct wgui_window {
 	bool serverDecorated = false;
 	bool maximized = false;
 	bool redrawPending = true;
+	int pollTimeoutMs = -1;
 
 	int pointerX = 0;
 	int pointerY = 0;

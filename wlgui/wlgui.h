@@ -78,6 +78,9 @@ typedef struct wgui_key_event {
 	bool shift;
 	bool alt;
 	bool super;
+	// True when this is a compositor auto-repeat of a held key
+	// (WL_KEYBOARD_KEY_STATE_REPEATED), as opposed to the initial press.
+	bool repeated;
 	uint32_t serial;
 } wgui_key_event;
 
@@ -128,6 +131,11 @@ void wgui_window_set_callbacks(wgui_window* window,
 	const wgui_callbacks* callbacks, void* userdata);
 int wgui_window_run(wgui_window* window);
 bool wgui_window_dispatch(wgui_window* window);
+// Sets the poll timeout (milliseconds) used by wgui_window_dispatch;
+// -1 (the default) blocks indefinitely. A positive value makes
+// dispatch return periodically so apps can run timers (e.g. key
+// repeat) even with no compositor events pending.
+void wgui_window_set_poll_timeout(wgui_window* window, int timeout_ms);
 void wgui_window_request_redraw(wgui_window* window);
 
 void wgui_window_set_title(wgui_window* window, const char* title);

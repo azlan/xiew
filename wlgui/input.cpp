@@ -152,12 +152,14 @@ wgui_key mapKey(xkb_keysym_t sym, const std::string& text) {
 	return WGUI_KEY_OTHER;
 }
 
-void dispatchKey(wgui_window* window, wgui_key key, const std::string& text,
-	bool pressed, uint32_t serial) {
+void dispatchKey(wgui_window* window, wgui_key key,
+	const std::string& text, bool pressed, bool repeated,
+	uint32_t serial) {
 	wgui_key_event event = {};
 	event.key = key;
 	event.text = nullptr;
 	event.pressed = pressed;
+	event.repeated = repeated;
 	event.ctrl = window->ctrl;
 	event.shift = window->shift;
 	event.alt = window->alt;
@@ -318,15 +320,32 @@ void keyboardKey(void* data, wl_keyboard*, unsigned int serial,
 	unsigned int, unsigned int keycode, unsigned int state) {
 	wgui_window* window = static_cast<wgui_window*>(data);
 	window->lastSerial = serial;
-	bool down = state == WL_KEYBOARD_KEY_STATE_PRESSED ||
-		state == WL_KEYBOARD_KEY_STATE_REPEATED;
+	bool repeated = state == WL_KEYBOARD_KEY_STATE_REPEATED;
+	bool down = state == WL_KEYBOARD_KEY_STATE_PRESSED || repeated;
 
 	unsigned int kc = resolveKeycode(window, keycode);
 	if (window->xkbState)
 		xkb_state_update_key(window->xkbState, kc,
 			down ? XKB_KEY_DOWN : XKB_KEY_UP);
-	if (!down)
+	if (!down) {
+		// Deliver releases too (pressed=false) so apps can stop
+		// held-key repeat timers. Text is empty on release.
+		if (window->xkbState) {
+			xkb_keysym_t sym =
+				xkb_state_key_get_one_sym(window->xkbState, kc);
+			window->shift = modActive(window->xkbState,
+				XKB_MOD_NAME_SHIFT);
+			window->ctrl = modActive(window->xkbState,
+				XKB_MOD_NAME_CTRL);
+			window->alt = modActive(window->xkbState,
+				XKB_MOD_NAME_ALT);
+			window->super = modActive(window->xkbState,
+				XKB_MOD_NAME_LOGO);
+			dispatchKey(window, mapKey(sym, std::string()),
+				std::string(), false, false, serial);
+		}
 		return;
+	}
 
 	if (window->xkbState) {
 		xkb_keysym_t sym = xkb_state_key_get_one_sym(window->xkbState, kc);
@@ -339,7 +358,8 @@ void keyboardKey(void* data, wl_keyboard*, unsigned int serial,
 		window->ctrl = modActive(window->xkbState, XKB_MOD_NAME_CTRL);
 		window->alt = modActive(window->xkbState, XKB_MOD_NAME_ALT);
 		window->super = modActive(window->xkbState, XKB_MOD_NAME_LOGO);
-		dispatchKey(window, mapKey(sym, text), text, true, serial);
+		dispatchKey(window, mapKey(sym, text), text, true, repeated,
+			serial);
 		return;
 	}
 
@@ -387,7 +407,7 @@ void keyboardKey(void* data, wl_keyboard*, unsigned int serial,
 		break;
 	}
 	}
-	dispatchKey(window, key, text, true, serial);
+	dispatchKey(window, key, text, true, repeated, serial);
 }
 
 void keyboardModifiers(void* data, wl_keyboard*, unsigned int,

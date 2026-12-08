@@ -285,6 +285,26 @@ int main(int argc, char** argv) {
 	editor.handleKey(key(xiew::Key::Enter));
 	check(editor.mode() == xiew::Mode::Hex, "Enter back to hex mode");
 
+	// Held-key repeat: press Down once, then tick past the delay.
+	{
+		editor.setCursorOffset(0);
+		editor.handleKey(key(xiew::Key::Down));
+		check(editor.cursorOffset() == 16, "Down press moves one row");
+		editor.tickRepeat(1000); // arm clock
+		check(editor.cursorOffset() == 16, "no repeat before delay");
+		editor.tickRepeat(1399);
+		check(editor.cursorOffset() == 16, "still within delay");
+		editor.tickRepeat(1400);
+		check(editor.cursorOffset() == 32, "repeat fires after delay");
+		editor.tickRepeat(1455);
+		check(editor.cursorOffset() == 48, "repeat continues at interval");
+		xiew::KeyEvent rel = key(xiew::Key::Down);
+		rel.pressed = false;
+		editor.keyReleased(rel);
+		editor.tickRepeat(2000);
+		check(editor.cursorOffset() == 48, "release stops repeat");
+	}
+
 	// Selection + copy.
 	editor.setCursorOffset(0);
 	{

@@ -14,6 +14,7 @@
 // when the compositor does not provide server-side decorations).
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -649,6 +650,7 @@ void onDraw(cairo_t* cr, int width, int height, void* userdata) {
 KeyEvent translateKey(const wgui_key_event* event) {
 	KeyEvent out;
 	out.pressed = event->pressed;
+	out.repeat = event->repeated;
 	out.ctrl = event->ctrl;
 	out.shift = event->shift;
 	out.alt = event->alt;
@@ -717,17 +719,33 @@ void finishEvent(App& app) {
 
 void onKey(const wgui_key_event* event, void* userdata) {
 	App& app = *static_cast<App*>(userdata);
-	if (!event->pressed)
-		return;
 	KeyEvent translated = translateKey(event);
 	// Ctrl+C arrives as Char 'c' with ctrl from xkbcommon; some layouts
 	// report the raw control byte instead, so accept both.
-	if (translated.key == Key::Char && translated.ch >= 1 && translated.ch <= 26) {
+	if (translated.key == Key::Char && translated.ch >= 1 &&
+		translated.ch <= 26) {
 		translated.ch = static_cast<char32_t>('a' + translated.ch - 1);
 		translated.ctrl = true;
 	}
+	if (!event->pressed) {
+		// wlgui drops releases; we only get here if a future wlgui
+		// delivers them. Keep backend repeat state honest either way.
+		app.editor.keyReleased(translated);
+		return;
+	}
+	// Compositor repeats arrive flagged (event->repeated); the
+	// backend passes them through and stops its own timer. Without
+	// compositor repeats, tickRepeat() in main() replays the held
+	// navigation key. Releases clear the held state.
 	app.editor.handleKey(translated);
 	finishEvent(app);
+}
+
+uint64_t nowMsMono() {
+	using namespace std::chrono;
+	return static_cast<uint64_t>(
+		duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
+			.count());
 }
 
 // Map a pointer position to a document offset (hex/text) or pass the row
@@ -891,8 +909,18 @@ int main(int argc, char** argv) {
 	callbacks.close = onClose;
 	wgui_window_set_callbacks(app.window, &callbacks, &app);
 	wgui_window_set_title(app.window, app.editor.titleText().c_str());
+	// Wake every 16ms so held-key repeat ticks even with no events.
+	wgui_window_set_poll_timeout(app.window, 16);
 
-	int result = wgui_window_run(app.window);
+	int result = 0;
+	while (!app.editor.quitRequested()) {
+		if (!wgui_window_dispatch(app.window)) {
+			result = 1;
+			break;
+		}
+		if (app.editor.tickRepeat(nowMsMono()))
+			finishEvent(app);
+	}
 	wgui_window_destroy(app.window);
 	return result;
 }

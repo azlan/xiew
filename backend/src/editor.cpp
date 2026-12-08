@@ -1634,7 +1634,86 @@ void Editor::requestQuit() {
 		quitRequested_ = true;
 }
 
+namespace {
+
+bool isRepeatableNavKey(Key k) {
+	switch (k) {
+	case Key::Left:
+	case Key::Right:
+	case Key::Up:
+	case Key::Down:
+	case Key::PageUp:
+	case Key::PageDown:
+	case Key::Home:
+	case Key::End:
+	case Key::Backspace:
+		return true;
+	default:
+		return false;
+	}
+}
+
+constexpr uint64_t kRepeatDelayMs = 400;
+constexpr uint64_t kRepeatIntervalMs = 55;
+
+} // namespace
+
+void Editor::keyReleased(const KeyEvent& event) {
+	if (event.key == repeatKey_)
+		repeatKey_ = Key::None;
+}
+
+bool Editor::tickRepeat(uint64_t nowMs) {
+	if (repeatKey_ == Key::None || repeatCompositor_)
+		return false;
+	if (repeatNextMs_ == UINT64_MAX) {
+		// First tick after the press: start the delay clock here so
+		// frontends without a press timestamp still get 400ms.
+		repeatStartMs_ = nowMs;
+		repeatNextMs_ = nowMs + kRepeatDelayMs;
+		return false;
+	}
+	bool fired = false;
+	while (nowMs >= repeatNextMs_ && repeatKey_ != Key::None) {
+		KeyEvent ev = repeatEvent_;
+		ev.pressed = true;
+		ev.repeat = true;
+		Dialog before = dialog_;
+		handleKey(ev);
+		// Our own replay must not trip the compositor-repeat flag.
+		repeatCompositor_ = false;
+		repeatNextMs_ += kRepeatIntervalMs;
+		fired = true;
+		// A dialog opening mid-hold (e.g. F5 goto) ends the repeat;
+		// list dialogs (Sections/ModeMenu) keep repeating.
+		if (dialog_ != before && dialog_ != Dialog::Sections &&
+			dialog_ != Dialog::ModeMenu)
+			repeatKey_ = Key::None;
+	}
+	return fired;
+}
+
 void Editor::handleKey(const KeyEvent& event) {
+	// Held-key repeat bookkeeping. The initial press arms the timer;
+	// compositor repeats (event.repeat) just pass through and mark
+	// the compositor as the repeater so tickRepeat stays out of the
+	// way. Releases arrive via keyReleased().
+	if (event.pressed && !event.repeat &&
+		isRepeatableNavKey(event.key) &&
+		!event.ctrl) {
+		// Arm in dialogs too (list navigation repeats there); a
+		// dialog opening mid-hold cancels via tickRepeat's check.
+		repeatKey_ = event.key;
+		if (repeatKey_ != Key::None) {
+			repeatEvent_ = event;
+			repeatCompositor_ = false;
+			repeatStartMs_ = 0;
+			// Arm on first tick: delay from the first tickRepeat call.
+			repeatNextMs_ = UINT64_MAX;
+		}
+	} else if (event.repeat) {
+		repeatCompositor_ = true;
+	}
 	if (!event.pressed || event.key == Key::None)
 		return;
 	if (event.key == Key::Char && event.ctrl &&

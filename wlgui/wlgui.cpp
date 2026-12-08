@@ -572,7 +572,7 @@ bool wgui_window_dispatch(wgui_window* window) {
 		count = 2;
 	}
 
-	int ready = poll(fds, count, -1);
+	int ready = poll(fds, count, window->pollTimeoutMs);
 	if (ready < 0) {
 		wl_display_cancel_read(window->display);
 		return errno == EINTR;
@@ -593,6 +593,11 @@ bool wgui_window_dispatch(wgui_window* window) {
 		readPaste(window);
 
 	return true;
+}
+
+void wgui_window_set_poll_timeout(wgui_window* window, int timeout_ms) {
+	if (window)
+		window->pollTimeoutMs = timeout_ms;
 }
 
 void wgui_window_request_redraw(wgui_window* window) {

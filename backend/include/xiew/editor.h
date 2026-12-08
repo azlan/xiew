@@ -141,6 +141,13 @@ public:
 	void handleKey(const KeyEvent& event);
 	bool editMode() const { return editMode_; }
 	bool blockActive() const { return anchor_.has_value(); }
+	// Held-key auto-repeat for navigation keys. Frontends that do not
+	// get compositor repeats call tickRepeat(nowMs) from their event
+	// loop (false = use a short poll timeout); keyReleased() clears
+	// the held state when the physical key goes up.
+	bool tickRepeat(uint64_t nowMs);
+	void keyReleased(const KeyEvent& event);
+	bool repeatActive() const { return repeatKey_ != Key::None; }
 
 	// Mouse support: the frontend maps pixels to a document offset (or,
 	// in disasm mode, to a visible row) and reports it here.
@@ -252,6 +259,15 @@ private:
 
 	std::vector<Instruction> disasmCache_;
 	size_t disasmStartOffset_ = 0; // first byte the cache decodes from
+
+	// Held-key repeat (navigation keys only). Set on the initial press
+	// via handleKey (with event.repeat cleared by the frontend for the
+	// first press); tickRepeat() replays it after a delay.
+	Key repeatKey_ = Key::None;
+	KeyEvent repeatEvent_;
+	uint64_t repeatStartMs_ = 0;
+	uint64_t repeatNextMs_ = 0;
+	bool repeatCompositor_ = false; // compositor is repeating for us
 };
 
 } // namespace xiew

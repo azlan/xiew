@@ -49,6 +49,7 @@ struct KeyEvent {
 	bool shift = false;
 	bool alt = false;
 	bool super = false;
+	bool repeat = false; // true for auto-repeat events of a held key
 };
 
 } // namespace xiew
