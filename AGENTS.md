@@ -499,11 +499,14 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-HEM plugins (`F11` message only),
-`/oc=oep`-style switches. Assembler/Crypt/Macro
+HEM plugins (`F11` message only).
+Assembler/Crypt/Macro
 simplifications: assembler is a subset (see below), Crypt Trace
 steps one command on the first unit, macro loop caps at 100
-iterations and playback delay is stored but not timed.
+iterations (timed playback via `tickMacros` is implemented:
+delay>0 macros queue events spaced by delayMs — Wayland/terminal
+pump it in their loops, Win32 via a 16 ms WM_TIMER; a user key
+interrupts).
 
 ## Roadmap (gap plan vs `hiew.txt` help file)
 
@@ -516,7 +519,10 @@ were missing at the time of analysis. Priority order decided:
   numbers, packed strings); search wildcards (`? * {ABC} {!ABC}`,
   hex nibble `?`) + Search & Replace (`Ctrl+F3`); Text-view F-key
   corrections (F2 Wrap, F6 LnFeed, F8 Table — placeholder messages
-  until implemented); Ctrl+F11/F12 argv file cycling.
+  until implemented); Ctrl+F11/F12 argv file cycling (command
+  line `/oc|/oh|/ot|/oep` and `/oc=oep` switches parsed centrally
+  by `Editor::applyCommandLine` in all frontends: initial mode +
+  open-at-entry on first open; unknown `/o...` tokens stay files).
 - **Tier 2 (RE workflow) — DONE**: Names/comments (`;`, Shift+F12,
   F12 Names window, text-format load/store/import/export, per-buffer
   storage + `<path>.names` sidecar autoload, comment shown in code
@@ -537,8 +543,9 @@ were missing at the time of analysis. Priority order decided:
   Ctrl+F* table jumps via `headerTables`; NE segments and LX
   objects map VA==file-offset style like MZ, NLM exit via F6),
   Xlat/codepage
-  tables (As Is/CP437/Latin1/CP1251/Unicode even/odd/Utf-8, display
-  only — search encoding conversion not implemented), Xlat chart
+  tables (As Is/CP437/Latin1/CP1251/Unicode even/odd/Utf-8;
+  search/replace text converts through the active table via
+  `xlatEncodeText` — prompt dialogs accept UTF-8 input), Xlat chart
   dialog (F9 in the table dialog: 16×16 glyph grid, arrows cycle
   fg/bg colour indices, PgUp/PgDn switch single-byte table, Esc
   back; chart colours are tracked state shown in the header —
