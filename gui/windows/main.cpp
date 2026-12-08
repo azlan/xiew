@@ -893,6 +893,12 @@ void onPaint(App& app, HDC dc) {
 	GetClientRect(app.hwnd, &client);
 	app.width = client.right;
 	app.height = client.bottom;
+	// Re-sync the backend viewport on every paint (as the Wayland
+	// frontend does): bytes-per-row depends on the current mode
+	// (Text fills the width, Hex/Code use the hex column widths),
+	// so a mode switch must re-derive it or Text stays stuck at
+	// the Hex view's narrow byte count.
+	syncViewport(app);
 	Layout layout = computeLayout(app);
 	fillRect(dc, 0, 0, app.width, app.height, kBlue);
 	HGDIOBJ oldFont = SelectObject(dc, app.font);
