@@ -336,6 +336,146 @@ std::vector<uint8_t> makePe32(const std::string& path) {
 	return d;
 }
 
+// Minimal NE executable: MZ stub, NE header @0x80 (64 bytes),
+// two segments, resident module name, one module reference.
+std::vector<uint8_t> makeNe(const std::string& path) {
+	std::vector<uint8_t> d(0x400, 0);
+	d[0] = 'M'; d[1] = 'Z'; d[2] = 0x90;
+	put32(d, 0x3c, 0x80);
+	size_t ne = 0x80;
+	d[ne] = 'N'; d[ne + 1] = 'E';
+	d[ne + 2] = 3; // linker major
+	d[ne + 3] = 10; // linker minor
+	put16(d, ne + 4, 0x90); // entry table off (rel)
+	put16(d, ne + 6, 8); // entry table len
+	put16(d, ne + 0xE, 2); // auto data segment
+	put16(d, ne + 0x10, 0x100); // init heap
+	put16(d, ne + 0x14, 0x10); // entry IP
+	put16(d, ne + 0x16, 1); // entry CS
+	put16(d, ne + 0x18, 0x200); // stack SP
+	put16(d, ne + 0x1A, 2); // stack SS
+	put16(d, ne + 0x1C, 2); // number of segments
+	put16(d, ne + 0x1E, 1); // number of module references
+	put16(d, ne + 0x22, 0x40); // segment table off (rel)
+	put16(d, ne + 0x24, 0x50); // resource table off
+	put16(d, ne + 0x26, 0x60); // resident names off
+	put16(d, ne + 0x28, 0x70); // module reference off
+	put16(d, ne + 0x2A, 0x80); // imported names off
+	put16(d, ne + 0x32, 4); // alignment shift (16 bytes)
+	put16(d, ne + 0x36, 2); // target OS = Windows
+	// Segment table @0xC0: [sectorOff, len, flags, minAlloc]
+	put16(d, 0xC0, 0x20); // seg1 file @0x200
+	put16(d, 0xC2, 0x100);
+	put16(d, 0xC4, 0x0003); // code + movable
+	put16(d, 0xC6, 0x100);
+	put16(d, 0xC8, 0x30); // seg2 file @0x300
+	put16(d, 0xCA, 0x40);
+	put16(d, 0xCC, 0x0000); // data
+	put16(d, 0xCE, 0x40);
+	// Resident names @0xE0: "TESTMOD" ordinal 1, terminator.
+	d[0xE0] = 7;
+	putText(d, 0xE1, "TESTMOD");
+	put16(d, 0xE8, 1);
+	// Module reference @0xF0 -> imported name @0x100 ("KERNEL").
+	put16(d, 0xF0, 0x80);
+	d[0x100] = 6;
+	putText(d, 0x101, "KERNEL");
+	d[0x210] = 0x55; d[0x211] = 0x8B; d[0x212] = 0xEC; d[0x213] = 0xC3;
+	putText(d, 0x300, "DATA");
+	writeBytes(path, d);
+	return d;
+}
+
+// Minimal LX executable: MZ stub, LX header @0x80, two objects
+// via the page table, resident module name, import modules.
+std::vector<uint8_t> makeLx(const std::string& path) {
+	std::vector<uint8_t> d(0x600, 0);
+	d[0] = 'M'; d[1] = 'Z'; d[2] = 0x90;
+	put32(d, 0x3c, 0x80);
+	size_t lx = 0x80;
+	d[lx] = 'L'; d[lx + 1] = 'X';
+	put32(d, lx + 8, 2); // CPU type (u16 at +8, OS type u16 at +0xA)
+	put16(d, lx + 0xA, 1); // OS type = OS/2
+	put32(d, lx + 0xC, 0x100); // module version
+	put32(d, lx + 0x14, 2); // number of pages
+	put32(d, lx + 0x18, 1); // EIP object
+	put32(d, lx + 0x1C, 0x10); // EIP
+	put32(d, lx + 0x20, 2); // ESP object
+	put32(d, lx + 0x24, 0x100); // ESP
+	put32(d, lx + 0x28, 0x1000); // page size
+	put32(d, lx + 0x2C, 0); // page offset shift
+	put32(d, lx + 0x40, 0xB0); // object table off (rel)
+	put32(d, lx + 0x44, 2); // object count
+	put32(d, lx + 0x48, 0xE0); // page table off (rel)
+	put32(d, lx + 0x58, 0x100); // resident names off (rel)
+	put32(d, lx + 0x70, 0x120); // import module table off (rel)
+	put32(d, lx + 0x74, 2); // import module count
+	put32(d, lx + 0x80, 0x200); // data pages offset (absolute)
+	put32(d, lx + 0x84, 2); // preload pages
+	// Object table @0x130 (24-byte entries).
+	put32(d, 0x130, 0x1000); // obj1 virtual size
+	put32(d, 0x138, 5); // flags R|X
+	put32(d, 0x13C, 0); // page index
+	put32(d, 0x140, 1); // page count
+	put32(d, 0x148, 0x100); // obj2 virtual size
+	put32(d, 0x150, 3); // flags R|W
+	put32(d, 0x154, 1); // page index
+	put32(d, 0x158, 1); // page count
+	// Page table @0x160: [offset, size, flags]
+	put32(d, 0x160, 0);
+	put16(d, 0x164, 0x40);
+	put32(d, 0x168, 0x40);
+	put16(d, 0x16C, 0x20);
+	// Resident name @0x180: "LXMOD" ordinal 0.
+	d[0x180] = 5;
+	putText(d, 0x181, "LXMOD");
+	// Import modules @0x1A0: "DOSCALLS", "OS2BASE".
+	d[0x1A0] = 8;
+	putText(d, 0x1A1, "DOSCALLS");
+	d[0x1A9] = 7;
+	putText(d, 0x1AA, "OS2BASE");
+	d[0x210] = 0x55; d[0x211] = 0xC3; // entry (obj1 page0 + EIP 0x10)
+	putText(d, 0x240, "DATA");
+	writeBytes(path, d);
+	return d;
+}
+
+// Minimal NLM: banner signature, i386 fixed header (130 bytes),
+// variable-header description, code/data images, one dependency.
+std::vector<uint8_t> makeNlm(const std::string& path) {
+	std::vector<uint8_t> d(0x200, 0);
+	putText(d, 0, "NetWare Loadable Module");
+	d[23] = 0x1A;
+	put32(d, 24, 4); // header version
+	d[28] = 7; // module name length
+	putText(d, 29, "TESTNLM");
+	put32(d, 42, 0x100); // code image offset
+	put32(d, 46, 0x40); // code image size
+	put32(d, 50, 0x140); // data image offset
+	put32(d, 54, 0x10); // data image size
+	put32(d, 62, 0x150); // custom data offset
+	put32(d, 66, 4); // custom data size
+	put32(d, 70, 0x160); // module dependency offset
+	put32(d, 74, 1); // number of dependencies
+	put32(d, 94, 0x170); // publics offset
+	put32(d, 98, 1); // number of publics
+	put32(d, 110, 0x10); // code start offset (entry)
+	put32(d, 114, 0x20); // exit procedure offset
+	// Variable header: description length + text @130.
+	d[130] = 8;
+	putText(d, 131, "Test NLM");
+	d[0x110] = 0x55; d[0x111] = 0xC3; // entry code
+	d[0x120] = 0xC3; // exit procedure
+	putText(d, 0x140, "DATA");
+	putText(d, 0x150, "CUST");
+	d[0x160] = 4;
+	putText(d, 0x161, "CLIB");
+	d[0x170] = 4;
+	putText(d, 0x171, "Func");
+	writeBytes(path, d);
+	return d;
+}
+
 // Minimal DOS MZ executable: 32-byte header (2 paras), code at 32,
 // one 512-byte page image with an overlay at offset 64.
 std::vector<uint8_t> makeMz(const std::string& path) {
@@ -1299,6 +1439,152 @@ int main(int argc, char** argv) {
 					rnd() % (v.size() + 1));
 		}
 		check(ok, "PE mutation sweep survives hostile/truncated inputs");
+	}
+
+	// --- NE executable ---------------------------------------------
+	{
+		const std::string nePath = samplePath + ".ne.exe";
+		std::vector<uint8_t> neBytes = makeNe(nePath);
+		xiew::ExecutableInfo ni = xiew::parseExecutable(neBytes);
+		check(ni.format == xiew::ExecutableFormat::Ne &&
+			ni.sections.size() == 2 &&
+			ni.sections[0].name == "SEG1" &&
+			ni.sections[0].executable &&
+			ni.sections[0].fileOffset == 0x200 &&
+			ni.sections[1].name == "SEG2" &&
+			!ni.sections[1].executable &&
+			ni.entryPoint == 0x210,
+			"NE segments and entry parsed");
+		check(ni.neededLibs.size() == 1 &&
+			ni.neededLibs[0].first == "KERNEL" &&
+			ni.neededLibs[0].second == 0x100,
+			"NE module reference parsed");
+		bool sawModName = false, sawSegTbl = false;
+		for (auto& f : ni.headerRight)
+			if (f.label == "Module name" && f.value == "TESTMOD")
+				sawModName = true;
+		for (auto& t : ni.headerTables)
+			if (t.fkey == 2 && t.label == "SegTbl" &&
+				t.fileOffset == 0xC0)
+				sawSegTbl = true;
+		check(sawModName && sawSegTbl, "NE module name + SegTbl ref");
+		xiew::Editor ne;
+		ne.setViewport(16, 24);
+		check(ne.openFile(nePath), "open NE file");
+		ne.handleKey(key(xiew::Key::F8));
+		check(ne.dialog() == xiew::Dialog::Sections &&
+			ne.dialogText().find("CS:IP") != std::string::npos,
+			"F8 shows NE header fields");
+		ne.handleKey(key(xiew::Key::F6)); // SegTbl page
+		check(ne.headerPage() == 1 &&
+			ne.dialogText().find("SEG1") != std::string::npos,
+			"NE F6 segment table");
+		ne.handleKey(key(xiew::Key::Enter));
+		check(ne.cursorOffset() == 0x200, "NE segment Enter jumps");
+		ne.handleKey(key(xiew::Key::F8));
+		ne.handleKey(key(xiew::Key::F7)); // ModRef -> page 5
+		check(ne.headerPage() == 5 &&
+			ne.dialogText().find("KERNEL") != std::string::npos,
+			"NE F7 module references");
+		ne.handleKey(key(xiew::Key::F8)); // back to fields
+		{
+			auto cf2 = key(xiew::Key::F2);
+			cf2.ctrl = true;
+			ne.handleKey(cf2); // Ctrl+F2 SegTbl offset
+			check(ne.cursorOffset() == 0xC0 &&
+				ne.dialog() == xiew::Dialog::None,
+				"NE Ctrl+F2 jumps to segment table");
+		}
+	}
+
+	// --- LX executable ---------------------------------------------
+	{
+		const std::string lxPath = samplePath + ".lx.exe";
+		std::vector<uint8_t> lxBytes = makeLx(lxPath);
+		xiew::ExecutableInfo li = xiew::parseExecutable(lxBytes);
+		check(li.format == xiew::ExecutableFormat::LeLx &&
+			li.sections.size() == 2 &&
+			li.sections[0].name == "OBJ1" &&
+			li.sections[0].executable &&
+			li.sections[0].fileOffset == 0x200 &&
+			li.sections[0].fileSize == 0x40 &&
+			li.sections[1].name == "OBJ2" &&
+			li.sections[1].fileOffset == 0x240 &&
+			li.entryPoint == 0x210,
+			"LX objects and entry parsed");
+		check(li.neededLibs.size() == 2 &&
+			li.neededLibs[0].first == "DOSCALLS" &&
+			li.neededLibs[1].first == "OS2BASE",
+			"LX import modules parsed");
+		xiew::Editor lx;
+		lx.setViewport(16, 24);
+		check(lx.openFile(lxPath), "open LX file");
+		lx.handleKey(key(xiew::Key::F8));
+		check(lx.dialogText().find("LXMOD") != std::string::npos,
+			"F8 shows LX module name");
+		lx.handleKey(key(xiew::Key::F6));
+		check(lx.headerPage() == 1 &&
+			lx.dialogText().find("OBJ1") != std::string::npos,
+			"LX F6 object table");
+		lx.handleKey(key(xiew::Key::Enter));
+		check(lx.cursorOffset() == 0x200, "LX object Enter jumps");
+		lx.handleKey(key(xiew::Key::F8));
+		lx.handleKey(key(xiew::Key::F7));
+		check(lx.headerPage() == 5 &&
+			lx.dialogText().find("DOSCALLS") != std::string::npos,
+			"LX F7 import modules");
+		lx.handleKey(key(xiew::Key::F8));
+		{
+			auto cf1 = key(xiew::Key::F1);
+			cf1.ctrl = true;
+			lx.handleKey(cf1); // Ctrl+F1 ObjTbl offset
+			check(lx.cursorOffset() == 0x130,
+				"LX Ctrl+F1 jumps to object table");
+		}
+	}
+
+	// --- NLM module --------------------------------------------------
+	{
+		const std::string nlmPath = samplePath + ".nlm";
+		std::vector<uint8_t> nlmBytes = makeNlm(nlmPath);
+		xiew::ExecutableInfo ni = xiew::parseExecutable(nlmBytes);
+		check(ni.format == xiew::ExecutableFormat::Nlm &&
+			ni.sections.size() == 2 &&
+			ni.sections[0].name == "CODE" &&
+			ni.sections[0].executable &&
+			ni.sections[1].name == "DATA" &&
+			ni.sections[1].writable &&
+			ni.entryPoint == 0x110 && ni.exitPoint == 0x120,
+			"NLM sections/entry/exit parsed");
+		check(ni.neededLibs.size() == 1 &&
+			ni.neededLibs[0].first == "CLIB",
+			"NLM autoload dependency parsed");
+		xiew::Editor nl;
+		nl.setViewport(16, 24);
+		check(nl.openFile(nlmPath), "open NLM file");
+		nl.handleKey(key(xiew::Key::F8));
+		check(nl.dialogText().find("TESTNLM") != std::string::npos &&
+			nl.dialogText().find("Test NLM") != std::string::npos,
+			"F8 shows NLM header fields");
+		nl.handleKey(key(xiew::Key::F6)); // Exit
+		check(nl.cursorOffset() == 0x120 &&
+			nl.dialog() == xiew::Dialog::None,
+			"NLM F6 jumps to exit procedure");
+		nl.handleKey(key(xiew::Key::F5)); // entry via gotoEntryPoint? (F5 = Goto dialog)
+		nl.handleKey(key(xiew::Key::Escape));
+		nl.handleKey(key(xiew::Key::F8));
+		nl.handleKey(key(xiew::Key::F7)); // Librar -> page 5
+		check(nl.headerPage() == 5 &&
+			nl.dialogText().find("CLIB") != std::string::npos,
+			"NLM F7 autoload libraries");
+		nl.handleKey(key(xiew::Key::F8)); // back to fields
+		{
+			auto cf9 = key(xiew::Key::F9);
+			cf9.ctrl = true;
+			nl.handleKey(cf9); // Ctrl+F9 Code offset
+			check(nl.cursorOffset() == 0x100,
+				"NLM Ctrl+F9 jumps to code image");
+		}
 	}
 
 	// --- Exact Hiew F-key bars and modified variants -----------------

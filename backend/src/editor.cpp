@@ -2125,6 +2125,9 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 	if (dialog_ != Dialog::Sections)
 		return {};
 	bool pe = executable_.format == ExecutableFormat::Pecoff;
+	bool legacyFmt = executable_.format == ExecutableFormat::Ne ||
+		executable_.format == ExecutableFormat::LeLx ||
+		executable_.format == ExecutableFormat::Nlm;
 	if (headerPage_ == 6) {
 		// PE resources page (Hiew F8 -> F12 Resour).
 		return {
@@ -2212,8 +2215,8 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 4, "GoHdr", false },
 			{ 5, "Entry", true },
 			{ 6, "ObjTbl", true },
-			{ 7, "Import", pe },
-			{ 8, "OldHdr", pe },
+			{ 7, "Import", pe || legacyFmt },
+			{ 8, "OldHdr", pe || legacyFmt },
 			{ 9, "Export", pe },
 			{ 10, "Dir", true },
 			{ 11, "Tls", pe },
@@ -2230,20 +2233,35 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 11, "Prev", true }, { 12, "Next", true },
 		};
 	}
-	return {
-		{ 1, "Help", pe },
-		{ 2, "Flags", false },
-		{ 3, "Edit", true },
-		{ 4, "GoHdr", false },
-		{ 5, "Entry", true },
-		{ 6, "ObjTbl", pe },
-		{ 7, "Import", pe },
-		{ 8, "OldHdr", pe },
-		{ 9, "Export", pe },
-		{ 10, "Quit", true },
-		{ 11, "Hem", false },
-		{ 12, "Resour", pe },
-	};
+	{
+		bool legacy = executable_.format == ExecutableFormat::Ne ||
+			executable_.format == ExecutableFormat::LeLx ||
+			executable_.format == ExecutableFormat::Nlm;
+		const char* f6Label = executable_.format ==
+				ExecutableFormat::Nlm
+			? "Exit"
+			: executable_.format == ExecutableFormat::Ne
+				? "SegTbl" : "ObjTbl";
+		const char* f7Label = executable_.format ==
+				ExecutableFormat::Ne
+			? "ModRef"
+			: executable_.format == ExecutableFormat::Nlm
+				? "Librar" : "Import";
+		return {
+			{ 1, "Help", pe || legacy },
+			{ 2, "Flags", false },
+			{ 3, "Edit", true },
+			{ 4, "GoHdr", false },
+			{ 5, "Entry", true },
+			{ 6, f6Label, pe || legacy },
+			{ 7, f7Label, pe || legacy },
+			{ 8, "OldHdr", pe || legacy },
+			{ 9, "Export", pe },
+			{ 10, "Quit", true },
+			{ 11, "Hem", false },
+			{ 12, "Resour", pe },
+		};
+	}
 }
 
 void Editor::openHeaderDialog() {
@@ -6357,6 +6375,29 @@ void Editor::submitDialog() {
 }
 
 void Editor::handleDialogKey(const KeyEvent& event) {
+	// NE/LE/LX/NLM header views: Ctrl+F1..F12 jump to the named
+	// header table (SegTbl/RsrTbl/ResNam/... per hiew.txt).
+	if (dialog_ == Dialog::Sections && event.ctrl &&
+		event.key >= Key::F1 && event.key <= Key::F12) {
+		int fk = static_cast<int>(event.key) -
+			static_cast<int>(Key::F1) + 1;
+		for (const HeaderTableRef& t : executable_.headerTables) {
+			if (t.fkey == fk) {
+				if (!doc_.empty() && t.fileOffset < doc_.size()) {
+					closeDialog();
+					pushHistory(cursor_);
+					cursor_ = t.fileOffset;
+					topOffset_ = cursor_;
+					colShift_ = 0;
+					clearSelection();
+					ensureVisible();
+					message_ = "Jumped to " + t.label + " " +
+						hexOffset(cursor_);
+				}
+				return;
+			}
+		}
+	}
 	if (dialog_ == Dialog::Sections && headerPage_ >= 3) {
 		// Export/symbol (3), TLS (4), and needed-library (5) pages:
 		// plain list navigation; Enter jumps via submitDialog().
@@ -6457,7 +6498,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			sectionsDialogIndex_ = 0;
 			return;
 		case Key::F7:
-			if (executable_.format == ExecutableFormat::Elf) {
+			if (executable_.format == ExecutableFormat::Elf ||
+				executable_.format == ExecutableFormat::Ne ||
+				executable_.format == ExecutableFormat::LeLx ||
+				executable_.format == ExecutableFormat::Nlm) {
 				headerPage_ = 5;
 			} else {
 				headerPage_ = 2;
@@ -6622,6 +6666,24 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				sectionsDialogIndex_ = 0;
 				return;
 			}
+			if (executable_.format == ExecutableFormat::Nlm &&
+				headerPage_ == 0) {
+				// Exit: go to the NLM exit procedure.
+				if (executable_.exitPoint &&
+					executable_.exitPoint < doc_.size()) {
+					closeDialog();
+					pushHistory(cursor_);
+					cursor_ = static_cast<size_t>(
+						executable_.exitPoint);
+					topOffset_ = cursor_;
+					colShift_ = 0;
+					clearSelection();
+					ensureVisible();
+				} else {
+					message_ = "No exit point";
+				}
+				return;
+			}
 			if (isMz && headerPage_ == 0) {
 				if (auto neo = mzNewExeOff())
 					mzJump(*neo);
@@ -6642,8 +6704,12 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				importDialogIndex_ = 0;
 				return;
 			}
-			if (executable_.format == ExecutableFormat::Elf) {
-				headerPage_ = 5; // Librar: DT_NEEDED libraries
+			if (executable_.format == ExecutableFormat::Elf ||
+				executable_.format == ExecutableFormat::Ne ||
+				executable_.format == ExecutableFormat::LeLx ||
+				executable_.format == ExecutableFormat::Nlm) {
+				// Librar/ModRef/Import modules (page 5 list).
+				headerPage_ = 5;
 				sectionsDialogIndex_ = 0;
 			} else {
 				headerPage_ = 2;
@@ -6670,6 +6736,18 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 					mzJump(*neo);
 				else
 					message_ = "No new executable header";
+				return;
+			}
+			if (executable_.format == ExecutableFormat::Ne ||
+				executable_.format == ExecutableFormat::LeLx) {
+				// OldHdr: back to the DOS stub header at 0.
+				closeDialog();
+				pushHistory(cursor_);
+				cursor_ = 0;
+				topOffset_ = 0;
+				colShift_ = 0;
+				clearSelection();
+				ensureVisible();
 				return;
 			}
 			showMessage("Original header view");
