@@ -60,6 +60,33 @@ needed). Drop a Capstone 5 `capstone.dll` next to it for real
 disassembly; without it the Code view falls back to `.byte` rows, same
 as on Linux without `libcapstone.so.5`. (The few backend checks that
 assert on decoded instructions need that DLL to pass under Wine.)
+Capstone ships no official v5 Windows binary (the v6-alpha installers
+have a different ABI), so build the DLL from source with the same
+toolchain — x86-only is plenty for xiew:
+
+```sh
+git clone --depth 1 --branch 5.0.6 \
+  https://github.com/capstone-engine/capstone.git /tmp/capstone-5.0.6
+cmake -S /tmp/capstone-5.0.6 -B /tmp/capstone-build \
+  -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/mingw-w64-x86_64.cmake \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+  -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=OFF \
+  -DCAPSTONE_ARM64_SUPPORT=OFF -DCAPSTONE_BPF_SUPPORT=OFF \
+  -DCAPSTONE_EVM_SUPPORT=OFF -DCAPSTONE_M680X_SUPPORT=OFF \
+  -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
+  -DCAPSTONE_MOS65XX_SUPPORT=OFF -DCAPSTONE_PPC_SUPPORT=OFF \
+  -DCAPSTONE_RISCV_SUPPORT=OFF -DCAPSTONE_SH_SUPPORT=OFF \
+  -DCAPSTONE_SPARC_SUPPORT=OFF -DCAPSTONE_SYSZ_SUPPORT=OFF \
+  -DCAPSTONE_TMS320C64X_SUPPORT=OFF -DCAPSTONE_TRICORE_SUPPORT=OFF \
+  -DCAPSTONE_WASM_SUPPORT=OFF -DCAPSTONE_XCORE_SUPPORT=OFF
+cmake --build /tmp/capstone-build -j
+cp /tmp/capstone-build/libcapstone.dll build-win/capstone.dll
+```
+
+With that DLL present all backend checks pass under Wine too.
+(Any Capstone 5.x `capstone.dll`/`libcapstone.dll` works — the Python
+`capstone` wheel for Windows also bundles one — but avoid random
+DLL-download sites.)
 
 ## Usage
 
