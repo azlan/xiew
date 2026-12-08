@@ -2446,6 +2446,105 @@ int main(int argc, char** argv) {
 		check(info.tlsCallbacks.size() == 1 &&
 			info.tlsCallbacks[0] == 0x140001000ULL,
 			"PE TLS callbacks parsed");
+		check(!info.loadConfig.present && info.relocations.empty(),
+			"PE without dirs 5/10 has no reloc/loadcfg");
+		// Relocations (dir 5) + load config (dir 10) on a
+		// mutated copy (base fixture geometry stays pinned by
+		// the overlay test): grow .text to file 0x600.
+		{
+			std::vector<uint8_t> v = bytes;
+			v.resize(0x600, 0);
+			put32(v, 0x188 + 8, 0x400); // .text VirtualSize
+			put32(v, 0x188 + 16, 0x400); // SizeOfRawData
+			// Load config @file 0x500 (RVA 0x1300), size 0x98.
+			put32(v, 0x98 + 112 + 10 * 8, 0x1300);
+			put32(v, 0x98 + 112 + 10 * 8 + 4, 0x98);
+			put64(v, 0x500 + 0x58, 0x140002000ULL);
+			put64(v, 0x500 + 0x60, 0x140002100ULL);
+			put64(v, 0x500 + 0x68, 17);
+			put64(v, 0x500 + 0x70, 0x140002200ULL);
+			put64(v, 0x500 + 0x78, 0x140002300ULL);
+			put64(v, 0x500 + 0x80, 0x140002400ULL);
+			put64(v, 0x500 + 0x88, 42);
+			put32(v, 0x500 + 0x90, 0x00000105u);
+			// Relocations @file 0x440 (RVA 0x1240), 24 bytes:
+			// block1: DIR64@0x215, ABSOLUTE pad, HIGHLOW@0x10
+			put32(v, 0x98 + 112 + 5 * 8, 0x1240);
+			put32(v, 0x98 + 112 + 5 * 8 + 4, 24);
+			put32(v, 0x440, 0x1000);
+			put32(v, 0x444, 14);
+			put16(v, 0x448, static_cast<uint16_t>((10 << 12) | 0x215));
+			put16(v, 0x44A, 0);
+			put16(v, 0x44C, static_cast<uint16_t>((3 << 12) | 0x10));
+			// block2: DIR64@0x300
+			put32(v, 0x44E, 0x1000);
+			put32(v, 0x452, 10);
+			put16(v, 0x456, static_cast<uint16_t>((10 << 12) | 0x300));
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			check(vi.loadConfig.present &&
+				vi.loadConfig.securityCookie == 0x140002000ULL &&
+				vi.loadConfig.seHandlerTable == 0x140002100ULL &&
+				vi.loadConfig.seHandlerCount == 17 &&
+				vi.loadConfig.guardCFCheckFunctionPointer ==
+					0x140002200ULL &&
+				vi.loadConfig.guardCFDispatchFunctionPointer ==
+					0x140002300ULL &&
+				vi.loadConfig.guardCFFunctionTable == 0x140002400ULL &&
+				vi.loadConfig.guardCFFunctionCount == 42 &&
+				vi.loadConfig.guardFlags == 0x105,
+				"PE32+ load config parsed");
+			check(vi.relocations.size() == 3 &&
+				vi.relocations[0].type == 10 &&
+				vi.relocations[0].address == 0x140001215ULL &&
+				vi.relocations[0].hasFileOffset &&
+				vi.relocations[0].fileOffset == 0x415 &&
+				vi.relocations[1].type == 3 &&
+				vi.relocations[1].fileOffset == 0x210 &&
+				vi.relocations[2].type == 10 &&
+				vi.relocations[2].address == 0x140001300ULL &&
+				vi.relocations[2].fileOffset == 0x500,
+				"PE relocations parsed (ABSOLUTE skipped)");
+			// PE32 load-config field offsets differ.
+			std::vector<uint8_t> v32 = makePe32(samplePath + ".exe");
+			v32.resize(0x600, 0);
+			put32(v32, 0x178 + 8, 0x400);
+			put32(v32, 0x178 + 16, 0x400);
+			put32(v32, 0x98 + 96 + 10 * 8, 0x1300);
+			put32(v32, 0x98 + 96 + 10 * 8 + 4, 0x60);
+			put32(v32, 0x500 + 0x3C, 0x402000u);
+			put32(v32, 0x500 + 0x44, 9);
+			put32(v32, 0x500 + 0x58, 0xB0u);
+			xiew::ExecutableInfo v32i = xiew::parseExecutable(v32);
+			check(v32i.loadConfig.present &&
+				v32i.loadConfig.securityCookie == 0x402000ULL &&
+				v32i.loadConfig.seHandlerCount == 9 &&
+				v32i.loadConfig.guardFlags == 0xB0,
+				"PE32 load config parsed");
+			// Editor: Alt+F11 in F8 opens the reloc page;
+			// Enter jumps to the relocation target offset.
+			check(writeBytes(samplePath + ".exe", v),
+				"write PE with reloc/loadcfg");
+			xiew::Editor rc;
+			rc.setViewport(16, 24);
+			check(rc.openFile(samplePath + ".exe"),
+				"open PE for reloc page");
+			rc.handleKey(key(xiew::Key::F8));
+			xiew::KeyEvent af11 = key(xiew::Key::F11);
+			af11.alt = true;
+			rc.handleKey(af11);
+			check(rc.headerPage() == 8 &&
+				rc.dialogText().find("SecurityCookie") !=
+					std::string::npos &&
+				rc.dialogText().find("DIR64") !=
+					std::string::npos,
+				"F8 Alt+F11 opens reloc/loadcfg page");
+			rc.handleKey(key(xiew::Key::Down));
+			rc.handleKey(key(xiew::Key::Down));
+			rc.handleKey(key(xiew::Key::Enter));
+			check(rc.dialog() == xiew::Dialog::None &&
+				rc.cursorOffset() == 0x500,
+				"reloc Enter jumps to target offset");
+		}
 
 		xiew::Editor pe;
 		pe.setViewport(16, 24);

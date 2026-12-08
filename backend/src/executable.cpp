@@ -1584,6 +1584,102 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 				}
 			}
 		}
+
+		// Load config (directory 10): security cookie, SEH and
+		// CFG (Guard CF) table pointers/counts and guard flags.
+		// Field offsets differ between PE32 and PE32+; reads are
+		// clamped to the declared directory size (older images
+		// have shorter directories without the CFG fields).
+		if (info.dataDirectories.size() > 10 &&
+			info.dataDirectories[10] && dirSizes[10]) {
+			if (auto lcOff = rvaToOff(info.dataDirectories[10])) {
+				size_t avail = dirSizes[10];
+				if (*lcOff < d.size())
+					avail = std::min(avail, d.size() - *lcOff);
+				auto rd32 = [&](size_t rel) -> uint32_t {
+					return rel + 4 <= avail
+						? read32(d, *lcOff + rel, true) : 0;
+				};
+				auto rdPtr = [&](size_t rel) -> uint64_t {
+					if (info.is64Bit)
+						return rel + 8 <= avail
+							? read64(d, *lcOff + rel, true) : 0;
+					return rel + 4 <= avail
+						? read32(d, *lcOff + rel, true) : 0;
+				};
+				LoadConfigInfo lc;
+				lc.present = true;
+				if (info.is64Bit) {
+					lc.securityCookie = rdPtr(0x58);
+					lc.seHandlerTable = rdPtr(0x60);
+					lc.seHandlerCount = rdPtr(0x68);
+					lc.guardCFCheckFunctionPointer = rdPtr(0x70);
+					lc.guardCFDispatchFunctionPointer = rdPtr(0x78);
+					lc.guardCFFunctionTable = rdPtr(0x80);
+					lc.guardCFFunctionCount = rdPtr(0x88);
+					lc.guardFlags = rd32(0x90);
+				} else {
+					lc.securityCookie = rdPtr(0x3C);
+					lc.seHandlerTable = rdPtr(0x40);
+					lc.seHandlerCount = rdPtr(0x44);
+					lc.guardCFCheckFunctionPointer = rdPtr(0x48);
+					lc.guardCFDispatchFunctionPointer = rdPtr(0x4C);
+					lc.guardCFFunctionTable = rdPtr(0x50);
+					lc.guardCFFunctionCount = rdPtr(0x54);
+					lc.guardFlags = rd32(0x58);
+				}
+				info.loadConfig = lc;
+			}
+		}
+
+		// Base relocations (directory 5): blocks of
+		// {page RVA, block size, uint16 entries (type:offset)}.
+		// ABSOLUTE (type 0) entries are alignment padding and
+		// are skipped; hostile sizes are clamped to the
+		// declared directory extent and file bounds.
+		if (info.dataDirectories.size() > 5 &&
+			info.dataDirectories[5] && dirSizes[5]) {
+			if (auto relOff = rvaToOff(info.dataDirectories[5])) {
+				size_t dirEnd = *relOff +
+					static_cast<size_t>(dirSizes[5]);
+				dirEnd = std::min(dirEnd, d.size());
+				size_t pos = *relOff;
+				for (uint32_t blocks = 0; blocks < 100000 &&
+					pos + 8 <= dirEnd; ++blocks) {
+					uint32_t pageRva = read32(d, pos, true);
+					uint32_t blockSize = read32(d, pos + 4, true);
+					if (blockSize < 8 || blockSize % 2)
+						break;
+					size_t blockEnd = std::min(
+						pos + static_cast<size_t>(blockSize),
+						dirEnd);
+					for (size_t e = pos + 8; e + 2 <= blockEnd;
+						e += 2) {
+						uint16_t entry = read16(d, e, true);
+						uint16_t type = entry >> 12;
+						if (!type)
+							continue; // ABSOLUTE padding
+						RelocationInfo rel;
+						rel.rva = pageRva + (entry & 0xFFF);
+						rel.offset =
+							static_cast<uint16_t>(entry & 0xFFF);
+						rel.type = type;
+						rel.address =
+							info.imageBase + rel.rva;
+						if (auto off = rvaToOff(rel.rva)) {
+							rel.fileOffset = *off;
+							rel.hasFileOffset = true;
+						}
+						info.relocations.push_back(rel);
+						if (info.relocations.size() >= (1u << 20))
+							break;
+					}
+					pos += blockSize;
+					if (info.relocations.size() >= (1u << 20))
+						break;
+				}
+			}
+		}
 	}
 	if (info.overlayOffset) {
 		info.headerRight.push_back({ "Overlay offset",

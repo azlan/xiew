@@ -61,6 +61,25 @@ std::string resourceTypeName(uint32_t typeId) {
 	}
 }
 
+// IMAGE_REL_BASED_* relocation type names; unknown kinds
+// display as "#<id>".
+std::string relocTypeName(uint16_t type) {
+	switch (type) {
+	case 1: return "HIGH";
+	case 2: return "LOW";
+	case 3: return "HIGHLOW";
+	case 4: return "HIGHADJ";
+	case 5: return "MIPS_JMP";
+	case 6: return "SECTION";
+	case 7: return "REL32";
+	case 9: return "MIPS_JMP16";
+	case 10: return "DIR64";
+	case 32: return "ARM_MOV32";
+	case 33: return "THUMB_MOV32";
+	default: return "#" + std::to_string(type);
+	}
+}
+
 int hexDigitValue(char32_t ch) {
 	if (ch >= U'0' && ch <= U'9')
 		return static_cast<int>(ch - U'0');
@@ -2175,6 +2194,15 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 	bool legacyFmt = executable_.format == ExecutableFormat::Ne ||
 		executable_.format == ExecutableFormat::LeLx ||
 		executable_.format == ExecutableFormat::Nlm;
+	if (headerPage_ == 8) {
+		// Relocations + load config page (Alt+F11 in F8).
+		return {
+			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
+			{ 4, "", false }, { 5, "Entry", true }, { 6, "", false },
+			{ 7, "", false }, { 8, "Fields", true }, { 9, "", false },
+			{ 10, "", false }, { 11, "Reloc", true }, { 12, "", false },
+		};
+	}
 	if (headerPage_ == 6) {
 		// PE resources page (Hiew F8 -> F12 Resour).
 		return {
@@ -2696,6 +2724,58 @@ std::string Editor::dialogText() const {
 				out += buf;
 			}
 			out += "\nEnter jump to string block, Esc close";
+			return out;
+		}
+		if (headerPage_ == 8) {
+			// Load config + base relocations (xiew plus:
+			// Hiew has no such page). Alt+F11 toggles here.
+			const LoadConfigInfo& lc = executable_.loadConfig;
+			if (!lc.present && executable_.relocations.empty())
+				return "No relocations or load config\n";
+			std::string out = "Relocations + load config\n\n";
+			if (lc.present) {
+				auto va = [](uint64_t v) {
+					return hexU64(v, true);
+				};
+				out += "Load config\n";
+				out += "  SecurityCookie   " +
+					va(lc.securityCookie) + "\n";
+				out += "  SEHandlerTable   " +
+					va(lc.seHandlerTable) + "  count " +
+					std::to_string(lc.seHandlerCount) + "\n";
+				out += "  GuardCFCheck     " +
+					va(lc.guardCFCheckFunctionPointer) + "\n";
+				out += "  GuardCFDispatch  " +
+					va(lc.guardCFDispatchFunctionPointer) + "\n";
+				out += "  GuardCFFuncTable " +
+					va(lc.guardCFFunctionTable) + "  count " +
+					std::to_string(lc.guardCFFunctionCount) + "\n";
+				std::snprintf(buf, sizeof(buf),
+					"  GuardFlags       %08X\n", lc.guardFlags);
+				out += buf;
+			} else {
+				out += "No load config directory\n";
+			}
+			out += "\nRelocations (" +
+				std::to_string(executable_.relocations.size()) +
+				")\n";
+			out += "  Target VA        Type        Off FileOff\n";
+			for (size_t i = 0;
+				i < executable_.relocations.size(); ++i) {
+				const RelocationInfo& rel =
+					executable_.relocations[i];
+				std::string addr = rel.hasFileOffset
+					? hexOffset(rel.fileOffset)
+					: std::string("--------");
+				std::snprintf(buf, sizeof(buf),
+					"%c %016llX %-11s %03X %s\n",
+					i == sectionsDialogIndex_ ? '>' : ' ',
+					static_cast<unsigned long long>(rel.address),
+					relocTypeName(rel.type).c_str(),
+					rel.offset, addr.c_str());
+				out += buf;
+			}
+			out += "\nEnter jump, F8 fields, Esc close";
 			return out;
 		}
 		if (headerPage_ == 4) {
@@ -6484,6 +6564,13 @@ void Editor::submitDialog() {
 					executable_.resourceStrings.size())
 					target = executable_.resourceStrings[
 						sectionsDialogIndex_].fileOffset;
+			} else if (headerPage_ == 8) {
+				if (sectionsDialogIndex_ <
+						executable_.relocations.size() &&
+					executable_.relocations[
+						sectionsDialogIndex_].hasFileOffset)
+					target = executable_.relocations[
+						sectionsDialogIndex_].fileOffset;
 			} else if (executable_.format == ExecutableFormat::Elf) {
 				std::string filter = lowerAscii(exportFilter_);
 				size_t seen = 0;
@@ -6631,6 +6718,8 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			n = executable_.resources.size();
 		} else if (headerPage_ == 7) {
 			n = executable_.resourceStrings.size();
+		} else if (headerPage_ == 8) {
+			n = executable_.relocations.size();
 		} else if (executable_.format == ExecutableFormat::Elf) {
 			std::string filter = lowerAscii(exportFilter_);
 			for (const SymbolInfo& sym : executable_.symbols)
@@ -6644,6 +6733,12 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		if (event.alt && event.key == Key::F6 &&
 			executable_.format == ExecutableFormat::Pecoff) {
 			headerPage_ = 7; // String: resource string table
+			sectionsDialogIndex_ = 0;
+			return;
+		}
+		if (event.alt && event.key == Key::F11 &&
+			executable_.format == ExecutableFormat::Pecoff) {
+			headerPage_ = headerPage_ == 8 ? 0 : 8; // Reloc/Cfg
 			sectionsDialogIndex_ = 0;
 			return;
 		}
@@ -7000,6 +7095,12 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			requestQuit();
 			return;
 		case Key::F11:
+			if (event.alt &&
+				executable_.format == ExecutableFormat::Pecoff) {
+				headerPage_ = 8; // Reloc/Cfg page
+				sectionsDialogIndex_ = 0;
+				return;
+			}
 			if (headerPage_ == 2) {
 				// Refer: search the selected import's IAT VA in code.
 				const ImportInfo* imp = selectedImport();

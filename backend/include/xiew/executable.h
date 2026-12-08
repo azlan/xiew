@@ -119,6 +119,33 @@ struct ResourceStringInfo {
 	size_t fileOffset = 0; // offset of the containing string block
 };
 
+// One base-relocation entry (F8 reloc page): type is the
+// IMAGE_REL_BASED_* kind (3=HIGHLOW, 10=DIR64, ...), offset the
+// within-page offset; type 0 (ABSOLUTE padding) is not stored.
+struct RelocationInfo {
+	uint32_t rva = 0; // page RVA + offset (target RVA)
+	uint16_t offset = 0; // within-page offset
+	uint16_t type = 0;
+	uint64_t address = 0; // VA of the relocation target
+	size_t fileOffset = 0; // valid only when hasFileOffset
+	bool hasFileOffset = false;
+};
+
+// PE load-config directory (F8 reloc page): the fields xiew
+// surfaces (security cookie, SEH/CFG tables, guard flags).
+// Zero when absent or past the declared directory size.
+struct LoadConfigInfo {
+	bool present = false;
+	uint64_t securityCookie = 0;
+	uint64_t seHandlerTable = 0;
+	uint64_t seHandlerCount = 0;
+	uint64_t guardCFCheckFunctionPointer = 0;
+	uint64_t guardCFDispatchFunctionPointer = 0;
+	uint64_t guardCFFunctionTable = 0;
+	uint64_t guardCFFunctionCount = 0;
+	uint32_t guardFlags = 0;
+};
+
 // One ELF symbol (F8 symbol table view).
 struct SymbolInfo {
 	std::string name;
@@ -161,6 +188,10 @@ struct ExecutableInfo {
 	std::vector<ExportInfo> exports;
 	// PE TLS callback VAs (empty when no TLS directory).
 	std::vector<uint64_t> tlsCallbacks;
+	// PE base relocations (directory 5) and load config
+	// (directory 10), surfaced on the F8 reloc page.
+	std::vector<RelocationInfo> relocations;
+	LoadConfigInfo loadConfig;
 	// PE Rich header (pefile parse_rich_header): XOR checksum and
 	// decoded (tool id, build count) pairs; empty when absent or
 	// the checksum does not validate.
