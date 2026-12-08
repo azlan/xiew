@@ -83,6 +83,30 @@ struct ExportInfo {
 	std::string forwarder;
 };
 
+// One PE resource (F8 -> F12 resource list): a leaf of the
+// resource directory tree (type -> name -> language -> data).
+struct ResourceInfo {
+	uint32_t typeId = 0; // RT_* id (1=cursor, 2=bitmap, 6=string, ...)
+	std::string name; // entry name when nameIsString
+	uint32_t id = 0; // entry id when not nameIsString
+	bool nameIsString = false;
+	uint32_t lang = 0;
+	uint32_t sublang = 0;
+	uint32_t dataRva = 0;
+	uint32_t size = 0;
+	uint32_t codePage = 0;
+	uint64_t address = 0; // VA of the resource data
+	size_t fileOffset = 0; // valid only when hasFileOffset
+	bool hasFileOffset = false;
+};
+
+// One decoded RT_STRING resource string (F8 Alt+F6 string table).
+struct ResourceStringInfo {
+	uint32_t id = 0; // (block id - 1) * 16 + slot
+	std::string text;
+	size_t fileOffset = 0; // offset of the containing string block
+};
+
 // One ELF symbol (F8 symbol table view).
 struct SymbolInfo {
 	std::string name;
@@ -133,6 +157,11 @@ struct ExecutableInfo {
 	// PE CodeView debug info: PDB path from the first RSDS/NB10
 	// debug entry ("" when the file has no usable debug directory).
 	std::string pdbPath;
+	// PE resource directory leaves (F8 -> F12) and decoded
+	// RT_STRING strings (F8 Alt+F6), in directory order (strings
+	// sorted by id).
+	std::vector<ResourceInfo> resources;
+	std::vector<ResourceStringInfo> resourceStrings;
 	// ELF symbols from SHT_SYMTAB/DYNSYM sections.
 	std::vector<SymbolInfo> symbols;
 	// ELF DT_NEEDED library names + their string file offsets.

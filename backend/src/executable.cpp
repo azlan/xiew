@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <map>
 
 namespace xiew {
@@ -1281,6 +1282,177 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 					}
 				}
 			}
+		}
+
+		// Resource directory (directory 2): flatten the
+		// type -> name -> language tree to leaves, with
+		// pefile's guards (depth 32, 4096 entries per dir,
+		// 0x8000 total, total data size <= file size, no
+		// revisiting a directory). RT_STRING blocks are also
+		// decoded into individual strings (pefile parse_strings).
+		if (info.dataDirectories.size() > 2 && info.dataDirectories[2]) {
+			auto decodeUtf16 = [&](size_t off, size_t bytes) {
+				std::string out;
+				size_t end = std::min(d.size(), off + bytes);
+				auto pushCp = [&](uint32_t cp) {
+					if (cp == 0)
+						return;
+					if (cp < 0x20 || cp == 0x7F) {
+						out.push_back('?');
+					} else if (cp < 0x80) {
+						out.push_back(static_cast<char>(cp));
+					} else if (cp < 0x800) {
+						out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+						out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+					} else {
+						out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+						out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+						out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+					}
+				};
+				for (size_t i = off; i + 1 < end; i += 2) {
+					uint16_t u = read16(d, i, true);
+					uint32_t cp = u;
+					if (u >= 0xD800 && u <= 0xDBFF && i + 3 < end) {
+						uint16_t u2 = read16(d, i + 2, true);
+						if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
+							cp = 0x10000 +
+								((static_cast<uint32_t>(u) - 0xD800) << 10) +
+								(static_cast<uint32_t>(u2) - 0xDC00);
+							i += 2;
+						}
+					}
+					pushCp(cp);
+				}
+				return out;
+			};
+			uint64_t baseRva = info.dataDirectories[2];
+			std::vector<uint64_t> visitedDirs;
+			uint64_t totalEntries = 0, totalBytes = 0;
+			bool resStop = false;
+			std::function<void(uint64_t, int, uint32_t, const std::string&,
+				bool, uint32_t)> walk =
+				[&](uint64_t relRva, int level, uint32_t typeId,
+					const std::string& resName, bool resNameIsString,
+					uint32_t resId) {
+				if (resStop || level > 32)
+					return;
+				if (std::find(visitedDirs.begin(), visitedDirs.end(),
+						relRva) != visitedDirs.end())
+					return;
+				auto dirOffOpt = rvaToOff(baseRva + relRva);
+				if (!dirOffOpt)
+					return;
+				size_t dirOff = *dirOffOpt;
+				if (!rangeOk(d, dirOff, 16))
+					return;
+				visitedDirs.push_back(relRva);
+				uint32_t count = read16(d, dirOff + 12, true) +
+					read16(d, dirOff + 14, true);
+				if (count > 4096) {
+					resStop = true;
+					return;
+				}
+				totalEntries += count;
+				if (totalEntries > 0x8000) {
+					resStop = true;
+					return;
+				}
+				for (uint32_t i = 0; i < count && !resStop; ++i) {
+					size_t e = dirOff + 16 +
+						static_cast<size_t>(i) * 8;
+					if (!rangeOk(d, e, 8))
+						return;
+					uint32_t nameField = read32(d, e, true);
+					uint32_t offField = read32(d, e + 4, true);
+					bool isString = (nameField & 0x80000000u) != 0;
+					uint32_t entryId = nameField & 0xFFFFu;
+					std::string entryName;
+					if (isString) {
+						auto so = rvaToOff(baseRva +
+							(nameField & 0x7FFFFFFFu));
+						if (so && rangeOk(d, *so, 2)) {
+							uint32_t chars = read16(d, *so, true);
+							if (chars <= 1024)
+								entryName = decodeUtf16(*so + 2,
+									static_cast<size_t>(chars) * 2);
+						}
+					}
+					if (offField & 0x80000000u) {
+						walk(offField & 0x7FFFFFFFu, level + 1,
+							level == 0 ? entryId : typeId,
+							level == 1 ? entryName : resName,
+							level == 1 ? isString : resNameIsString,
+							level == 1 ? entryId : resId);
+					} else {
+						auto deOff = rvaToOff(baseRva +
+							(offField & 0x7FFFFFFFu));
+						if (!deOff || !rangeOk(d, *deOff, 16))
+							continue;
+						ResourceInfo ri;
+						ri.typeId = level == 0 ? entryId : typeId;
+						if (level == 1) {
+							ri.name = entryName;
+							ri.id = entryId;
+							ri.nameIsString = isString;
+						} else {
+							ri.name = resName;
+							ri.id = resId;
+							ri.nameIsString = resNameIsString;
+						}
+						ri.lang = level == 2 ? (entryId & 0x3FFu) : 0;
+						ri.sublang = level == 2 ? (entryId >> 10) : 0;
+						ri.dataRva = read32(d, *deOff, true);
+						ri.size = read32(d, *deOff + 4, true);
+						ri.codePage = read32(d, *deOff + 8, true);
+						ri.address = info.imageBase + ri.dataRva;
+						if (auto fo = vaToOff(ri.address)) {
+							ri.fileOffset = *fo;
+							ri.hasFileOffset = true;
+						}
+						totalBytes += ri.size;
+						if (totalBytes > d.size()) {
+							resStop = true;
+							return;
+						}
+						// RT_STRING: decode the 16-string block.
+						if (ri.typeId == 6 && ri.hasFileOffset &&
+							!ri.nameIsString && ri.id > 0) {
+							size_t end = std::min(d.size(),
+								ri.fileOffset + ri.size);
+							size_t pos = ri.fileOffset;
+							for (uint32_t slot = 0; slot < 16 &&
+								pos + 2 <= end; ++slot) {
+								uint32_t len = read16(d, pos, true);
+								pos += 2;
+								if (len == 0)
+									continue;
+								if (pos + static_cast<size_t>(len) * 2 > end)
+									break;
+								std::string text = decodeUtf16(pos,
+									static_cast<size_t>(len) * 2);
+								pos += static_cast<size_t>(len) * 2;
+								if (!text.empty()) {
+									ResourceStringInfo rs;
+									rs.id = (ri.id - 1) * 16 + slot;
+									rs.text = text;
+									rs.fileOffset = ri.fileOffset;
+									info.resourceStrings.push_back(
+										std::move(rs));
+								}
+							}
+						}
+						info.resources.push_back(std::move(ri));
+					}
+				}
+			};
+			walk(0, 0, 0, std::string(), false, 0);
+			std::sort(info.resourceStrings.begin(),
+				info.resourceStrings.end(),
+				[](const ResourceStringInfo& a,
+					const ResourceStringInfo& b) {
+					return a.id < b.id;
+				});
 		}
 
 		// Debug directory (directory 6): first CodeView entry's
