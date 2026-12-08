@@ -1123,6 +1123,8 @@ void onSigQuit(int) { gQuitFlag = 1; }
 struct TerminalGuard {
 	termios orig{};
 	bool entered = false;
+	bool kittyEnabled = false; // desired (terminal answered CSI ? u)
+	bool kittyPushed = false; // CSI >15u currently in effect
 	static void writeStr(const char* s) {
 		size_t n = std::strlen(s);
 		while (n > 0) {
@@ -1144,10 +1146,25 @@ struct TerminalGuard {
 		writeStr("\e[?1049h"); // alternate screen
 		writeStr("\e[?1006h\e[?1002h"); // SGR mouse + button tracking
 		entered = true;
+		if (kittyEnabled && !kittyPushed) {
+			writeStr("\e[>15u"); // Kitty keyboard flags 1|2|4|8
+			kittyPushed = true;
+		}
+	}
+	void enableKitty() {
+		kittyEnabled = true;
+		if (entered && !kittyPushed) {
+			writeStr("\e[>15u");
+			kittyPushed = true;
+		}
 	}
 	void leave() {
 		if (!entered)
 			return;
+		if (kittyPushed) {
+			writeStr("\e[<u"); // pop Kitty keyboard flags
+			kittyPushed = false;
+		}
 		writeStr("\e[?1002l\e[?1006l");
 		writeStr("\e[?25h");
 		writeStr("\e[?1049l");
@@ -1230,6 +1247,50 @@ int main(int argc, char** argv) {
 
 	InputParser parser;
 	std::vector<uint8_t> readBuf(8192);
+	// Kitty keyboard protocol negotiation: query CSI ? u; a
+	// terminal that replies CSI ?<flags>u supports CSI-u key
+	// events, so push flags 15 (disambiguate | event types |
+	// alternate keys | report all keys) — that last bit is what
+	// makes bare Alt/Ctrl/Shift presses/repeats/releases arrive
+	// as events at all. No reply within ~120ms means legacy mode
+	// (the push would be ignored anyway, but don't change the
+	// encoding unnecessarily). Keys typed during the window are
+	// buffered and dispatched first thing in the main loop.
+	std::vector<InputEvent> backlog;
+	{
+		TerminalGuard::writeStr("\e[?u");
+		uint64_t deadline = nowMsMono() + 120;
+		bool kitty = false;
+		while (!kitty && nowMsMono() < deadline) {
+			struct pollfd pfd {};
+			pfd.fd = STDIN_FILENO;
+			pfd.events = POLLIN;
+			int ready = poll(&pfd, 1, 10);
+			std::vector<InputEvent> evs;
+			if (ready > 0 && (pfd.revents & POLLIN)) {
+				ssize_t n = ::read(STDIN_FILENO,
+					readBuf.data(), readBuf.size());
+				if (n > 0) {
+					auto got = parser.feed(
+						readBuf.data(),
+						static_cast<size_t>(n),
+						nowMsMono());
+					evs.insert(evs.end(), got.begin(),
+						got.end());
+				}
+			}
+			auto flushed = parser.pollTimeout(nowMsMono());
+			evs.insert(evs.end(), flushed.begin(), flushed.end());
+			for (const auto& ev : evs) {
+				if (ev.isKittyQuery)
+					kitty = true;
+				else
+					backlog.push_back(ev);
+			}
+		}
+		if (kitty)
+			guard.enableKitty();
+	}
 	while (!app.editor.quitRequested() && !gQuitFlag) {
 		if (gResizeFlag) {
 			gResizeFlag = 0;
@@ -1252,10 +1313,41 @@ int main(int argc, char** argv) {
 		}
 		auto flushed = parser.pollTimeout(nowMsMono());
 		events.insert(events.end(), flushed.begin(), flushed.end());
+		if (!backlog.empty()) {
+			std::vector<InputEvent> merged = backlog;
+			merged.insert(merged.end(), events.begin(),
+				events.end());
+			events = std::move(merged);
+			backlog.clear();
+		}
 		for (const auto& ev : events) {
 			if (ev.isMouse) {
 				handleMouse(app, ev.mouse);
 				drainClipboard(app);
+				continue;
+			}
+			if (ev.isKittyQuery)
+				continue; // late negotiation reply: ignore
+			if (ev.isKittyModifier) {
+				// Bare modifier press/repeat/release: the
+				// protocol modifier bits are the post-event
+				// held state, so the F-key bar can track a
+				// lone Alt/Ctrl/Shift tap or hold.
+				app.altHeld = ev.key.alt;
+				app.ctrlHeld = ev.key.ctrl;
+				app.shiftHeld = ev.key.shift;
+				if (!ev.key.pressed)
+					app.editor.keyReleased(ev.key);
+				app.dirty = true;
+				continue;
+			}
+			if (!ev.key.pressed) {
+				// Kitty release of a normal key.
+				app.altHeld = ev.key.alt;
+				app.ctrlHeld = ev.key.ctrl;
+				app.shiftHeld = ev.key.shift;
+				app.editor.keyReleased(ev.key);
+				app.dirty = true;
 				continue;
 			}
 			// Ctrl+Z: suspend like a shell job-control program.
