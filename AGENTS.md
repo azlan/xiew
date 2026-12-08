@@ -499,9 +499,9 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-NE/LE/LX/NLM headers, Xlat chart dialog,
+NE/LE/LX/NLM headers,
 HEM plugins (`F11` message only),
-`/oc=oep`-style switches and Ctrl+F5 goto origin. Assembler/Crypt/Macro
+`/oc=oep`-style switches. Assembler/Crypt/Macro
 simplifications: assembler is a subset (see below), Crypt Trace
 steps one command on the first unit, macro loop caps at 100
 iterations and playback delay is stored but not timed.
@@ -535,7 +535,14 @@ were missing at the time of analysis. Priority order decided:
   in 16/32/64-bit modes; 16-bit addressing is absolute-only.
 - **Tier 4 (niche) — DONE (except NE/LE/LX/NLM)**: Xlat/codepage
   tables (As Is/CP437/Latin1/CP1251/Unicode even/odd/Utf-8, display
-  only — search encoding conversion not implemented), Text wrap
+  only — search encoding conversion not implemented), Xlat chart
+  dialog (F9 in the table dialog: 16×16 glyph grid, arrows cycle
+  fg/bg colour indices, PgUp/PgDn switch single-byte table, Esc
+  back; chart colours are tracked state shown in the header —
+  dialog body uses theme colours), custom codepage (F4 in the
+  Xlat dialog, Unicode tables only: remaps U+0080–U+00FF through
+  CP437/Latin1/CP1251), Ctrl+F5 goto origin (image-base offset),
+  Text wrap
   mode + LnFeed (LF/CRLF/CR), MZ header view + Mach-O segments/LC_MAIN
   entry, block colours (Alt+M, `.cmarkers` sidecar), FileList extras
   (stored paths, home/root/parent, device prompt, insert-new,
