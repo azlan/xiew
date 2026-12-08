@@ -652,17 +652,33 @@ void drawStatus(App& app, Frame& fr) {
 	}
 	app.statusHits.clear();
 	if (!bar.empty()) {
+		// Break at item boundaries: an item that does not
+		// fully fit before the 3-cell end-cap is not drawn
+		// at all (no clipped labels). When truncated, also
+		// drop trailing blank-label items: a lone number box
+		// at the edge (e.g. blank F6 in the Ctrl Hex bar)
+		// looks exactly like a clipped item.
+		int fit = 0;
+		int fx = 0;
+		while (fit < static_cast<int>(bar.size())) {
+			const auto& item = bar[fit];
+			int itemW = strWidth(std::to_string(item.number)) +
+				strWidth(item.label) + 1;
+			if (fx + itemW > app.width - 3)
+				break;
+			fx += itemW;
+			++fit;
+		}
+		while (fit > 0 && fit < static_cast<int>(bar.size()) &&
+			bar[fit - 1].label.empty())
+			--fit;
 		int x = 0;
-		for (const auto& item : bar) {
+		for (int i = 0; i < fit; ++i) {
+			const auto& item = bar[i];
 			std::string num = std::to_string(item.number);
 			int nw = strWidth(num);
 			int lw = strWidth(item.label);
 			int itemW = nw + lw + 1;
-			// Break at item boundaries: an item that does
-			// not fully fit before the 3-cell end-cap is
-			// not drawn at all (no clipped labels).
-			if (x + itemW > app.width - 3)
-				break;
 			fr.drawAt(y, x, kNumBox, num, app.width);
 			fr.drawAt(y, x + nw, kStatus, item.label, app.width);
 			app.statusHits.push_back({

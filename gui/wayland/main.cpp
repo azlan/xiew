@@ -598,18 +598,35 @@ void drawStatus(App& app, cairo_t* cr) {
 		// cell of teal between items. Blank labels (unused
 		// F-keys) still draw their black number box. Each drawn
 		// item is recorded in statusHits for mouse clicks.
+		// Break at item boundaries: an item that does not fully
+		// fit before the 3-cell end-cap is not drawn at all (no
+		// clipped labels). When truncated, also drop trailing
+		// blank-label items: a lone number box at the edge
+		// looks exactly like a clipped item.
+		int fit = 0;
+		double fx = 0;
+		while (fit < static_cast<int>(bar.size())) {
+			const auto& item = bar[fit];
+			double itemW = app.cellW *
+				static_cast<double>(
+					std::to_string(item.number).size() +
+					item.label.size() + 1);
+			if (fx + itemW > app.width - 3 * app.cellW)
+				break;
+			fx += itemW;
+			++fit;
+		}
+		while (fit > 0 && fit < static_cast<int>(bar.size()) &&
+			bar[fit - 1].label.empty())
+			--fit;
 		float x = 0;
-		for (const auto& item : bar) {
+		for (int i = 0; i < fit; ++i) {
+			const auto& item = bar[i];
 			std::string num = std::to_string(item.number);
 			std::string label = item.label;
 			double nw = app.cellW * static_cast<double>(num.size());
 			double lw = app.cellW * static_cast<double>(label.size());
 			double itemW = nw + lw + app.cellW;
-			// Break at item boundaries: an item that does
-			// not fully fit before the 3-cell end-cap is
-			// not drawn at all (no clipped labels).
-			if (x + itemW > app.width - 3 * app.cellW)
-				break;
 			(void)item.active; // Hiew's bar has no per-item highlight
 			fillRect(cr, x, y, nw, kStatusH, 0.0, 0.0, 0.0);
 			drawText(cr, x, y + kStatusH - 7, num, 1, 1, 1);
