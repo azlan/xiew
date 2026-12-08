@@ -1731,6 +1731,8 @@ void Editor::decodeNext(size_t offset) {
 
 size_t Editor::instrIndexForOffset(size_t offset) {
 	ensureDisasmUpTo(offset);
+	if (!disasmCache_.empty() && offset < disasmCache_[0].offset)
+		return 0; // before the current decode anchor
 	// The cache is contiguous from byte 0. Binary-search the instruction
 	// containing offset; fall back to the last decoded one.
 	size_t lo = 0;
@@ -3398,6 +3400,13 @@ void Editor::handleKey(const KeyEvent& event) {
 			clearSelectionUnlessBlock();
 		else if (!anchor_)
 			anchor_ = cursor_;
+		if (mode_ == Mode::Disasm) {
+			// Re-anchor decoding at the file start so offset 0 is
+			// actually a decodable instruction boundary on screen.
+			disasmStartOffset_ = 0;
+			disasmCache_.clear();
+			topInstr_ = 0;
+		}
 		cursor_ = 0;
 		ensureVisible();
 		return;
@@ -3407,7 +3416,14 @@ void Editor::handleKey(const KeyEvent& event) {
 			clearSelectionUnlessBlock();
 		else if (!anchor_)
 			anchor_ = cursor_;
-		cursor_ = doc_.size() - 1;
+		if (mode_ == Mode::Disasm) {
+			// Land on the last instruction start, not the final byte.
+			ensureDisasmCount(SIZE_MAX);
+			cursor_ = disasmCache_.empty() ? doc_.size() - 1
+				: disasmCache_.back().offset;
+		} else {
+			cursor_ = doc_.size() - 1;
+		}
 		ensureVisible();
 		return;
 	}

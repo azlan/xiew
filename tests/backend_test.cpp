@@ -990,6 +990,46 @@ int main(int argc, char** argv) {
 			buf.cursorOffset() == 7, "search dialog F5 goes to last found");
 	}
 
+	// Ctrl+Home / Ctrl+End jump to file start/end in every view,
+	// including Code view anchored at the entry point.
+	{
+		makePe64(samplePath + ".exe");
+		xiew::Editor nav2;
+		nav2.setViewport(16, 24);
+		check(nav2.openFile(samplePath + ".exe"), "open PE for Ctrl+Home/End");
+		check(nav2.gotoEntryPoint(), "anchor at entry for Ctrl+Home test");
+		nav2.handleKey(key(xiew::Key::Enter)); // -> Code at entry anchor
+		xiew::KeyEvent cHome = key(xiew::Key::Home);
+		cHome.ctrl = true;
+		nav2.handleKey(cHome);
+		auto clines = nav2.visibleLines();
+		check(nav2.cursorOffset() == 0 && !clines.empty() &&
+			clines[0].offset == 0,
+			"Ctrl+Home in Code view goes to file start");
+		xiew::KeyEvent cEnd = key(xiew::Key::End);
+		cEnd.ctrl = true;
+		nav2.handleKey(cEnd);
+		clines = nav2.visibleLines();
+		bool endVisible = false;
+		for (const auto& l : clines)
+			if (l.offset == nav2.cursorOffset())
+				endVisible = true;
+		check(nav2.cursorOffset() > 0x200 && endVisible,
+			"Ctrl+End in Code view lands on the last instruction");
+		nav2.handleKey(key(xiew::Key::Enter)); // -> Text
+		nav2.handleKey(cHome);
+		check(nav2.cursorOffset() == 0, "Ctrl+Home in Text view");
+		nav2.handleKey(cEnd);
+		check(nav2.cursorOffset() == nav2.size() - 1,
+			"Ctrl+End in Text view");
+		nav2.handleKey(key(xiew::Key::Enter)); // -> Hex
+		nav2.handleKey(cHome);
+		check(nav2.cursorOffset() == 0, "Ctrl+Home in Hex view");
+		nav2.handleKey(cEnd);
+		check(nav2.cursorOffset() == nav2.size() - 1,
+			"Ctrl+End in Hex view");
+	}
+
 	// --- F9 Files dialog (Hiew-style explorer) -----------------------
 
 	{
