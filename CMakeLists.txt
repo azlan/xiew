@@ -120,9 +120,11 @@ if(WIN32)
 	add_executable(xiew WIN32 gui/windows/main.cpp)
 	target_link_libraries(xiew PRIVATE xiew_backend shell32)
 	# Self-contained binary for Wine/portable use: no MinGW runtime DLLs.
+	# -s strips the DWARF debug sections the static MinGW libraries
+	# drag in (~13 MB of the unstripped 16 MB exe; real code is ~1.7 MB).
 	if(MINGW)
 		target_link_options(xiew PRIVATE
-			-static -static-libgcc -static-libstdc++)
+			-static -static-libgcc -static-libstdc++ -s)
 	endif()
 	target_compile_options(xiew PRIVATE -Wall -Wextra)
 else()
@@ -142,7 +144,7 @@ if(WIN32 AND MINGW)
 	# Same self-contained linking as the GUI, so the test runs under Wine
 	# without MinGW runtime DLLs next to it.
 	target_link_options(xiew_backend_test PRIVATE
-		-static -static-libgcc -static-libstdc++)
+		-static -static-libgcc -static-libstdc++ -s)
 endif()
 add_test(NAME backend COMMAND xiew_backend_test
 	${CMAKE_BINARY_DIR}/xiew_backend_test_sample.bin)
