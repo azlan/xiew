@@ -43,9 +43,16 @@ enum class Arch {
 struct SectionInfo {
 	std::string name; // ".text", ".data", ...
 	uint64_t virtualAddress = 0; // VA of the first byte (for PE: image base + RVA)
-	uint64_t virtualSize = 0; // in-memory size (may exceed fileSize)
+	uint64_t virtualSize = 0; // header VirtualSize (may exceed fileSize)
+	uint64_t mappedSize = 0; // PE only: effective mapped span used for
+	                         // VA containment (pefile contains_rva
+	                         // semantics: VirtualSize vs raw size when
+	                         // truncated, cut at the next section);
+	                         // 0 = fall back to virtualSize
 	uint64_t fileOffset = 0; // offset of the first byte in the file
-	uint64_t fileSize = 0; // bytes present in the file
+	                         // (PE: PointerToRawData with pefile's
+	                         // sector adjustment applied)
+	uint64_t fileSize = 0; // bytes present in the file (SizeOfRawData)
 	bool executable = false;
 	bool writable = false;
 	bool readable = true;
@@ -69,6 +76,10 @@ struct ExportInfo {
 	uint64_t ordinal = 0;
 	uint64_t address = 0; // VA of the exported function
 	size_t fileOffset = 0; // 0 when not mapped in the file
+	// Non-empty when the function RVA points inside the export
+	// directory: a forwarder string ("DLL.Function") instead of
+	// code. address/fileOffset then refer to that string.
+	std::string forwarder;
 };
 
 // One ELF symbol (F8 symbol table view).

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <map>
 
 namespace xiew {
 
@@ -635,7 +636,24 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 	info.isSharedObject = info.isDynamic;
 
 	size_t optOff = coffOff + 20;
-	bool hasOptional = optSize >= 2 && rangeOk(d, optOff, optSize);
+	// pefile parity: a truncated optional header is zero-padded
+	// rather than rejected — fields past the available bytes
+	// (or past SizeOfOptionalHeader) read as zero.
+	size_t optAvail = (optSize >= 2 && optOff < d.size())
+		? std::min<size_t>(optSize, d.size() - optOff) : 0;
+	bool hasOptional = optAvail >= 2;
+	auto o16 = [&](size_t rel) -> uint16_t {
+		return rel + 2 <= optAvail ? read16(d, optOff + rel, true) : 0;
+	};
+	auto o32 = [&](size_t rel) -> uint32_t {
+		return rel + 4 <= optAvail ? read32(d, optOff + rel, true) : 0;
+	};
+	auto o64 = [&](size_t rel) -> uint64_t {
+		return rel + 8 <= optAvail ? read64(d, optOff + rel, true) : 0;
+	};
+	// Alignment/image-size values hoisted for the section pass.
+	uint32_t sectAlignAll = 0, fileAlignAll = 0, sizeImageAll = 0;
+	std::vector<uint32_t> dirSizes(16, 0);
 	if (!hasOptional) {
 		info.description = "COFF object";
 		info.entryPoint = 0;
@@ -654,11 +672,11 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			{ "Time/Date stamp", hexU(timeDate, 8) },
 		};
 	} else {
-		uint16_t magic = read16(d, optOff, true);
+		uint16_t magic = o16(0);
 		bool plus = magic == 0x20b;
 		info.is64Bit = plus;
-		uint32_t entryRva = read32(d, optOff + 16, true);
-		uint32_t baseCode = read32(d, optOff + 20, true);
+		uint32_t entryRva = o32(16);
+		uint32_t baseCode = o32(20);
 		uint64_t imageBase = 0;
 		uint32_t sectAlign = 0, fileAlign = 0;
 		uint16_t osMaj = 0, osMin = 0, imgMaj = 0, imgMin = 0;
@@ -669,65 +687,78 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		uint32_t numRva = 0;
 		uint32_t sizeCode = 0, sizeInit = 0, sizeUninit = 0, baseData = 0;
 		if (plus) {
-			imageBase = read64(d, optOff + 24, true);
-			sectAlign = read32(d, optOff + 32, true);
-			fileAlign = read32(d, optOff + 36, true);
-			osMaj = read16(d, optOff + 40, true);
-			osMin = read16(d, optOff + 42, true);
-			imgMaj = read16(d, optOff + 44, true);
-			imgMin = read16(d, optOff + 46, true);
-			subMaj = read16(d, optOff + 48, true);
-			subMin = read16(d, optOff + 50, true);
-			win32Ver = read32(d, optOff + 52, true);
-			sizeImage = read32(d, optOff + 56, true);
-			sizeHeaders = read32(d, optOff + 60, true);
-			checksum = read32(d, optOff + 64, true);
-			subsystem = read16(d, optOff + 68, true);
-			dllChars = read16(d, optOff + 70, true);
-			stackReserve = read64(d, optOff + 72, true);
-			stackCommit = read64(d, optOff + 80, true);
-			heapReserve = read64(d, optOff + 88, true);
-			heapCommit = read64(d, optOff + 96, true);
-			numRva = read32(d, optOff + 108, true);
-			sizeCode = read32(d, optOff + 4, true);
-			sizeInit = read32(d, optOff + 8, true);
-			sizeUninit = read32(d, optOff + 12, true);
+			imageBase = o64(24);
+			sectAlign = o32(32);
+			fileAlign = o32(36);
+			osMaj = o16(40);
+			osMin = o16(42);
+			imgMaj = o16(44);
+			imgMin = o16(46);
+			subMaj = o16(48);
+			subMin = o16(50);
+			win32Ver = o32(52);
+			sizeImage = o32(56);
+			sizeHeaders = o32(60);
+			checksum = o32(64);
+			subsystem = o16(68);
+			dllChars = o16(70);
+			stackReserve = o64(72);
+			stackCommit = o64(80);
+			heapReserve = o64(88);
+			heapCommit = o64(96);
+			numRva = o32(108);
+			sizeCode = o32(4);
+			sizeInit = o32(8);
+			sizeUninit = o32(12);
 		} else {
-			imageBase = read32(d, optOff + 28, true);
-			sectAlign = read32(d, optOff + 32, true);
-			fileAlign = read32(d, optOff + 36, true);
-			osMaj = read16(d, optOff + 40, true);
-			osMin = read16(d, optOff + 42, true);
-			imgMaj = read16(d, optOff + 44, true);
-			imgMin = read16(d, optOff + 46, true);
-			subMaj = read16(d, optOff + 48, true);
-			subMin = read16(d, optOff + 50, true);
-			win32Ver = read32(d, optOff + 52, true);
-			sizeImage = read32(d, optOff + 56, true);
-			sizeHeaders = read32(d, optOff + 60, true);
-			checksum = read32(d, optOff + 64, true);
-			subsystem = read16(d, optOff + 68, true);
-			dllChars = read16(d, optOff + 70, true);
-			stackReserve = read32(d, optOff + 72, true);
-			stackCommit = read32(d, optOff + 76, true);
-			heapReserve = read32(d, optOff + 80, true);
-			heapCommit = read32(d, optOff + 84, true);
-			numRva = read32(d, optOff + 92, true);
-			sizeCode = read32(d, optOff + 4, true);
-			sizeInit = read32(d, optOff + 8, true);
-			sizeUninit = read32(d, optOff + 12, true);
-			baseData = read32(d, optOff + 24, true);
+			imageBase = o32(28);
+			sectAlign = o32(32);
+			fileAlign = o32(36);
+			osMaj = o16(40);
+			osMin = o16(42);
+			imgMaj = o16(44);
+			imgMin = o16(46);
+			subMaj = o16(48);
+			subMin = o16(50);
+			win32Ver = o32(52);
+			sizeImage = o32(56);
+			sizeHeaders = o32(60);
+			checksum = o32(64);
+			subsystem = o16(68);
+			dllChars = o16(70);
+			stackReserve = o32(72);
+			stackCommit = o32(76);
+			heapReserve = o32(80);
+			heapCommit = o32(84);
+			numRva = o32(92);
+			sizeCode = o32(4);
+			sizeInit = o32(8);
+			sizeUninit = o32(12);
+			baseData = o32(24);
 		}
 		info.imageBase = imageBase;
 		info.entryPoint = entryRva ? entryRva + imageBase : 0;
-		// Data directories follow the fixed part of the optional header.
-		size_t dirOff = optOff + (plus ? 112 : 96);
-		uint32_t dirCount = std::min<uint32_t>(numRva, 16);
+		sectAlignAll = sectAlign;
+		fileAlignAll = fileAlign;
+		sizeImageAll = sizeImage;
+		// Data directories follow the fixed part of the optional
+		// header. pefile parity: when SizeOfOptionalHeader implies
+		// more entries than NumberOfRvaAndSizes claims (by at most
+		// the missing count to 16), trust the header size.
+		size_t fixedOpt = plus ? 112 : 96;
+		uint32_t dirCnt = numRva & 0x7FFFFFFFu;
+		if (optSize > fixedOpt && dirCnt < 16) {
+			uint32_t present = static_cast<uint32_t>((optSize - fixedOpt) / 8);
+			if (present > dirCnt && present - dirCnt <= 16 - dirCnt)
+				dirCnt = present;
+		}
+		uint32_t dirCount = std::min<uint32_t>(dirCnt, 16);
 		for (uint32_t i = 0; i < dirCount; ++i) {
-			size_t off = dirOff + static_cast<size_t>(i) * 8;
-			if (!rangeOk(d, off, 8))
+			size_t rel = fixedOpt + static_cast<size_t>(i) * 8;
+			if (rel + 8 > optAvail)
 				break;
-			info.dataDirectories.push_back(read32(d, off, true));
+			info.dataDirectories.push_back(o32(rel));
+			dirSizes[i] = o32(rel + 4);
 		}
 		while (info.dataDirectories.size() < 16)
 			info.dataDirectories.push_back(0);
@@ -741,8 +772,8 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			{ "Symbol table", hexU(symTab, 8) + "[" + hexU(numSym, 8) + "]" },
 			{ "Size of optional header", hexU(optSize, 4) },
 			{ "Linker version",
-				hexU(read16(d, optOff + 2, true), 2) + "." +
-				hexU(read16(d, optOff + 3, true), 2) },
+				hexU(o16(2) & 0xFF, 2) + "." +
+				hexU((o16(2) >> 8) & 0xFF, 2) },
 			{ "Image version", ver(imgMaj, imgMin) },
 			{ "Entry point", hexU(entryRva, 8) },
 			{ "Size of init data", hexU(sizeInit, 8) },
@@ -784,12 +815,60 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 	// Import table (directory 1 = imports, 13 = delay-load). Parsed
 	// after sections below; needs RVA -> file-offset mapping.
 	size_t secOff = optOff + (hasOptional ? optSize : 0);
-	for (uint32_t i = 0; i < numSections; ++i) {
+	// pefile adjustments: PointerToRawData rounds down to the
+	// 0x200 sector when SectionAlignment >= page size (when SA is
+	// smaller, the loader uses the pointer as-is); section VA
+	// rounds down to SectionAlignment (FileAlignment when SA <
+	// page size).
+	auto adjRawPtr = [&](uint32_t rawPtr) -> uint32_t {
+		return sectAlignAll >= 0x1000 ? (rawPtr & ~0x1FFu) : rawPtr;
+	};
+	uint32_t vaAlign = sectAlignAll < 0x1000 ? fileAlignAll : sectAlignAll;
+	auto adjVaRva = [&](uint32_t rva) -> uint32_t {
+		return vaAlign ? rva - (rva % vaAlign) : rva;
+	};
+	std::vector<uint32_t> secRvas;
+	// pefile caps section processing at MAX_SECTIONS=0x800 and
+	// stops at the first all-zero section header.
+	for (uint32_t i = 0; i < numSections && i < 0x800u; ++i) {
 		size_t off = secOff + static_cast<size_t>(i) * 40;
 		if (!rangeOk(d, off, 40))
 			break;
+		bool allZero = true;
+		for (size_t k = 0; k < 40; ++k) {
+			if (d[off + k]) {
+				allZero = false;
+				break;
+			}
+		}
+		if (allZero)
+			break;
 		SectionInfo sec;
 		sec.name = fixedString(d, off, 8);
+		// COFF string-table names ('/123' -> string table entry),
+		// resolved per pefile SectionStructure.get_name.
+		if (sec.name.size() >= 2 && sec.name[0] == '/' &&
+			std::all_of(sec.name.begin() + 1, sec.name.end(),
+				[](char c) { return c >= '0' && c <= '9'; })) {
+			uint32_t strNum = 0;
+			for (size_t k = 1; k < sec.name.size(); ++k)
+				strNum = strNum * 10 +
+					static_cast<uint32_t>(sec.name[k] - '0');
+			// String table follows the symbol table (18-byte entries).
+			uint64_t table = static_cast<uint64_t>(symTab) +
+				static_cast<uint64_t>(numSym) * 18;
+			if (symTab && table + 4 <= d.size()) {
+				uint32_t tsize = read32(d, static_cast<size_t>(table), true);
+				if (tsize >= 4 && strNum >= 4 && strNum < tsize &&
+					table + tsize <= d.size()) {
+					std::string resolved = fixedString(d,
+						static_cast<size_t>(table + strNum),
+						tsize - strNum);
+					if (!resolved.empty())
+						sec.name = resolved;
+				}
+			}
+		}
 		if (sec.name.empty())
 			sec.name = "sec";
 		uint32_t vsize = read32(d, off + 8, true);
@@ -797,19 +876,73 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		uint32_t rawSize = read32(d, off + 16, true);
 		uint32_t rawPtr = read32(d, off + 20, true);
 		uint32_t chars = read32(d, off + 36, true);
-		sec.virtualAddress = info.imageBase + va;
+		uint32_t adjRaw = adjRawPtr(rawPtr);
+		uint32_t adjVa = adjVaRva(va);
+		// pefile sanity accounting: stop after 3 simultaneous
+		// errors on one section (raw span past EOF, adjusted
+		// pointer past EOF, absurd VirtualSize / VA).
+		int errs = 0;
+		if (static_cast<uint64_t>(rawPtr) + rawSize > d.size())
+			++errs;
+		if (static_cast<uint64_t>(adjRaw) > d.size())
+			++errs;
+		if (vsize > 0x10000000u)
+			++errs;
+		if (adjVa > 0x10000000u)
+			++errs;
+		if (errs >= 3)
+			break;
+		sec.virtualAddress = info.imageBase + adjVa;
 		sec.virtualSize = vsize ? vsize : rawSize;
-		sec.fileOffset = rawPtr;
+		sec.fileOffset = adjRaw;
 		sec.fileSize = rawSize;
 		sec.executable = (chars & 0x20000000u) != 0; // IMAGE_SCN_MEM_EXECUTE
 		sec.writable = (chars & 0x80000000u) != 0; // IMAGE_SCN_MEM_WRITE
 		sec.readable = (chars & 0x40000000u) != 0; // IMAGE_SCN_MEM_READ
+		// Effective mapped span (pefile contains_rva): when the
+		// raw data extends past EOF the section maps only
+		// VirtualSize; otherwise max(VirtualSize, SizeOfRawData).
+		uint64_t fileAvail = adjRaw < d.size() ? d.size() - adjRaw : 0;
+		sec.mappedSize = fileAvail < rawSize
+			? vsize
+			: std::max<uint64_t>(vsize, rawSize);
 		info.sections.push_back(sec);
+		secRvas.push_back(adjVa);
+	}
+	// Cut each mapped span where the next section starts (pefile
+	// next_section_virtual_address logic), so overlapping headers
+	// do not shadow later sections.
+	for (size_t i = 0; i < info.sections.size(); ++i) {
+		uint32_t mine = secRvas[i];
+		uint32_t nextVa = UINT32_MAX;
+		for (uint32_t v : secRvas) {
+			if (v > mine && v < nextVa)
+				nextVa = v;
+		}
+		uint64_t span = info.sections[i].mappedSize;
+		if (nextVa != UINT32_MAX && nextVa > mine &&
+			static_cast<uint64_t>(nextVa - mine) < span)
+			info.sections[i].mappedSize = nextVa - mine;
 	}
 
 	if (hasOptional && info.dataDirectories.size() > 1) {
+		// RVA -> file offset with pefile's get_data fallbacks:
+		// section mapping first, then any RVA inside the file
+		// (header-resident directories and sectionless layouts
+		// rely on this).
 		auto rvaToOff = [&](uint64_t rva) -> std::optional<size_t> {
-			return addressToFileOffset(info, info.imageBase + rva);
+			if (auto off = addressToFileOffset(info, info.imageBase + rva))
+				return off;
+			if (rva < d.size())
+				return static_cast<size_t>(rva);
+			return std::nullopt;
+		};
+		auto vaToOff = [&](uint64_t va) -> std::optional<size_t> {
+			if (auto off = addressToFileOffset(info, va))
+				return off;
+			if (va >= info.imageBase)
+				return rvaToOff(va - info.imageBase);
+			return rvaToOff(va);
 		};
 		auto cstrAt = [&](size_t off) -> std::string {
 			std::string out;
@@ -822,6 +955,40 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			}
 			return out;
 		};
+		auto rawAt = [&](size_t off, size_t maxLen) -> std::string {
+			std::string out;
+			for (size_t i = off; i < d.size() && out.size() < maxLen; ++i) {
+				uint8_t c = d[i];
+				if (c == 0)
+					break;
+				out.push_back(static_cast<char>(c));
+			}
+			return out;
+		};
+		// pefile name validity: DLL names must be plausible DOS
+		// filenames; import names must use the mangled-name charset.
+		auto validDosName = [](const std::string& s) -> bool {
+			static const std::string allowed =
+				"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+				"0123456789!#$%&'()-@^_`{}~+,.;=:[\\]/";
+			return !s.empty() &&
+				s.find_first_not_of(allowed) == std::string::npos;
+		};
+		auto validFuncName = [](const std::string& s) -> bool {
+			static const std::string allowed =
+				"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+				"0123456789$%&().:<>?@[]_";
+			return !s.empty() &&
+				s.find_first_not_of(allowed) == std::string::npos;
+		};
+		// Pre-VS6 delay-import descriptors store VAs, not RVAs.
+		auto normalizeVa = [&](uint32_t va) -> uint32_t {
+			if (sizeImageAll && va >= info.imageBase &&
+				static_cast<uint64_t>(va) <
+					info.imageBase + sizeImageAll)
+				return va - static_cast<uint32_t>(info.imageBase);
+			return va;
+		};
 		auto parseImports = [&](uint64_t dirRva, bool delayLoad) {
 			auto descOffOpt = rvaToOff(dirRva & 0xFFFFFFFFULL);
 			if (!descOffOpt)
@@ -830,28 +997,67 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			bool plus64 = info.is64Bit;
 			size_t thunkSize = plus64 ? 8 : 4;
 			uint64_t ordFlag = plus64 ? (1ULL << 63) : (1ULL << 31);
+			uint64_t addrMask = plus64 ? 0x7FFFFFFFFFFFFFFFULL
+				: 0x7FFFFFFFULL;
+			// Standard descriptors are 20 bytes; delay-load ones
+			// are 32 with a different field layout (name at +4,
+			// PINT at +16, PIAT at +12) — do not confuse them.
+			size_t descSize = delayLoad ? 32 : 20;
 			for (uint32_t di = 0; di < 256; ++di) {
-				size_t entry = descOff + static_cast<size_t>(di) * 20;
-				if (!rangeOk(d, entry, 20))
+				size_t entry = descOff + static_cast<size_t>(di) * descSize;
+				if (!rangeOk(d, entry, descSize))
 					return;
-				uint32_t oft = read32(d, entry, true);
-				uint32_t nameRva = read32(d, entry + 12, true);
-				uint32_t ft = read32(d, entry + 16, true);
-				if (oft == 0 && nameRva == 0 && ft == 0)
-					return; // null descriptor
+				uint32_t oft = 0, nameRva = 0, ft = 0;
+				if (!delayLoad) {
+					oft = read32(d, entry, true);
+					nameRva = read32(d, entry + 12, true);
+					ft = read32(d, entry + 16, true);
+					if (oft == 0 && nameRva == 0 && ft == 0)
+						return; // null descriptor
+				} else {
+					uint32_t grAttrs = read32(d, entry, true);
+					nameRva = read32(d, entry + 4, true);
+					ft = read32(d, entry + 12, true);   // pIAT
+					oft = read32(d, entry + 16, true);  // pINT
+					if (grAttrs == 0 && nameRva == 0 && ft == 0 &&
+						oft == 0)
+						return; // null descriptor
+					if (!plus64 && grAttrs == 0) {
+						nameRva = normalizeVa(nameRva);
+						ft = normalizeVa(ft);
+						oft = normalizeVa(oft);
+					}
+				}
 				std::string dll;
-				if (auto no = rvaToOff(nameRva))
-					dll = cstrAt(*no);
+				if (auto no = rvaToOff(nameRva)) {
+					std::string raw = rawAt(*no, 512);
+					dll = validDosName(raw) ? cstrAt(*no)
+						: std::string("*invalid*");
+				}
 				uint32_t lookupRva = oft ? oft : ft;
+				if (!lookupRva)
+					continue;
 				auto lookOpt = rvaToOff(lookupRva);
 				if (!lookOpt)
 					continue;
 				size_t lookOff = *lookOpt;
-				for (uint32_t ti = 0; ti < 65536; ++ti) {
+				// pefile bounds the thunk scan by the distance
+				// to the end of the descriptor array.
+				uint64_t descEndRva = (dirRva & 0xFFFFFFFFULL) +
+					static_cast<uint64_t>(di + 1) * descSize;
+				uint32_t maxSlots = 65536;
+				if (lookupRva < descEndRva)
+					maxSlots = static_cast<uint32_t>(
+						(descEndRva - lookupRva) / thunkSize);
+				std::map<uint64_t, int> seenValues;
+				uint64_t minVal = 0, maxVal = 0;
+				bool haveBounds = false;
+				int invalid = 0;
+				for (uint32_t ti = 0; ti < maxSlots; ++ti) {
 					size_t slot = lookOff +
 						static_cast<size_t>(ti) * thunkSize;
 					if (!rangeOk(d, slot, thunkSize))
-						return;
+						break;
 					uint64_t value = plus64
 						? read64(d, slot, true)
 						: read32(d, slot, true);
@@ -860,22 +1066,58 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 					ImportInfo imp;
 					imp.dll = dll;
 					imp.delay = delayLoad;
-					imp.lookupFileOffset = lookOff +
-						static_cast<size_t>(ti) * thunkSize;
-					uint32_t iatRva = ft + ti * static_cast<uint32_t>(thunkSize);
-					imp.address = info.imageBase + iatRva;
-					if (ft == 0)
-						imp.address = info.imageBase + lookupRva +
+					imp.lookupFileOffset = slot;
+					uint32_t iatRva = ft +
+						ti * static_cast<uint32_t>(thunkSize);
+					imp.address = ft
+						? info.imageBase + iatRva
+						: info.imageBase + lookupRva +
 							ti * thunkSize;
 					if (value & ordFlag) {
+						// Corrupt ordinal entry (pefile aborts
+						// the table); stop this descriptor.
+						if ((value & addrMask) > 0xFFFF)
+							break;
 						imp.byOrdinal = true;
 						imp.ordinal = value & 0xFFFF;
 					} else {
-						uint64_t hnRva = value & 0xFFFFFFFFULL;
+						uint64_t hnRva = value & addrMask;
+						// Thunk pointing back into its own
+						// table is bogus (pefile guard).
+						if (hnRva >= lookupRva &&
+							hnRva <= lookupRva +
+								static_cast<uint64_t>(ti) * thunkSize)
+							break;
+						if (++seenValues[hnRva] > 15)
+							break;
+						if (!haveBounds) {
+							minVal = maxVal = hnRva;
+							haveBounds = true;
+						} else {
+							minVal = std::min(minVal, hnRva);
+							maxVal = std::max(maxVal, hnRva);
+							if (maxVal - minVal > 128ull * 1024 * 1024)
+								break;
+						}
+						bool ok = false;
 						if (auto hn = rvaToOff(hnRva)) {
-							imp.nameFileOffset = *hn + 2;
-							imp.ordinal = read16(d, *hn, true);
-							imp.name = cstrAt(*hn + 2);
+							if (rangeOk(d, *hn, 2)) {
+								std::string rawName =
+									rawAt(*hn + 2, 512);
+								if (validFuncName(rawName)) {
+									imp.nameFileOffset = *hn + 2;
+									imp.ordinal = read16(d, *hn, true);
+									imp.name = cstrAt(*hn + 2);
+									ok = true;
+								}
+							}
+						}
+						if (!ok) {
+							// pefile skips invalid names, with a
+							// generous abort threshold.
+							if (++invalid > 1000)
+								break;
+							continue;
 						}
 					}
 					info.imports.push_back(std::move(imp));
@@ -903,6 +1145,23 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 					auto ordsOff = rvaToOff(read32(d, h + 36, true));
 					std::vector<bool> named(
 						std::min<uint32_t>(numFuncs, 1000000), false);
+					// A function RVA inside the export directory
+					// range is a forwarder string, not code.
+					uint64_t expDirRva = info.dataDirectories[0];
+					uint64_t expDirEnd = expDirRva + dirSizes[0];
+					auto fillExport = [&](ExportInfo& ex,
+						uint32_t funcRva) {
+						ex.address = info.imageBase + funcRva;
+						if (dirSizes[0] && funcRva >= expDirRva &&
+							funcRva < expDirEnd) {
+							if (auto fo = rvaToOff(funcRva))
+								ex.forwarder = cstrAt(*fo);
+						}
+						if (auto fo2 = vaToOff(ex.address))
+							ex.fileOffset = *fo2;
+					};
+					std::map<std::pair<std::string, uint64_t>, int>
+						seenNamed;
 					if (funcsOff && namesOff && ordsOff) {
 						uint32_t lim = std::min(numNames, 100000u);
 						for (uint32_t i = 0; i < lim; ++i) {
@@ -926,14 +1185,18 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 							if (auto nOff = rvaToOff(read32(d, no, true)))
 								ex.name = cstrAt(*nOff);
 							ex.ordinal = baseOrd + ordIdx;
-							ex.address = info.imageBase + funcRva;
-							if (auto fo2 = addressToFileOffset(info, ex.address))
-								ex.fileOffset = *fo2;
+							fillExport(ex, funcRva);
+							// pefile: >10 identical (name, addr)
+							// entries means a corrupt directory.
+							if (++seenNamed[{ ex.name,
+									ex.address }] > 10)
+								break;
 							info.exports.push_back(std::move(ex));
 						}
 					}
 					if (funcsOff) {
 						uint32_t lim = std::min(numFuncs, 100000u);
+						std::map<uint64_t, int> seenAddr;
 						for (uint32_t i = 0; i < lim; ++i) {
 							if (i < named.size() && named[i])
 								continue;
@@ -943,11 +1206,11 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 							uint32_t funcRva = read32(d, fo, true);
 							if (!funcRva)
 								continue;
+							if (++seenAddr[funcRva] > 120)
+								break;
 							ExportInfo ex;
 							ex.ordinal = baseOrd + i;
-							ex.address = info.imageBase + funcRva;
-							if (auto fo2 = addressToFileOffset(info, ex.address))
-								ex.fileOffset = *fo2;
+							fillExport(ex, funcRva);
 							info.exports.push_back(std::move(ex));
 						}
 					}
@@ -963,7 +1226,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 				uint64_t cbVa = plus64 ? read64(d, cbField, true)
 					: read32(d, cbField, true);
 				if (cbVa) {
-					if (auto cbOff = addressToFileOffset(info, cbVa)) {
+					if (auto cbOff = vaToOff(cbVa)) {
 						size_t ptrSize = plus64 ? 8 : 4;
 						for (uint32_t i = 0; i < 64; ++i) {
 							size_t at = *cbOff + static_cast<size_t>(i) * ptrSize;
@@ -1039,10 +1302,13 @@ const SectionInfo* ExecutableInfo::sectionForOffset(size_t offset) const {
 
 const SectionInfo* ExecutableInfo::sectionForAddress(uint64_t va) const {
 	for (const SectionInfo& sec : sections) {
-		if (sec.virtualSize == 0)
+		// PE sections carry an effective mapped span (mappedSize);
+		// other formats fall back to virtualSize.
+		uint64_t span = sec.mappedSize ? sec.mappedSize : sec.virtualSize;
+		if (span == 0)
 			continue;
 		uint64_t begin = sec.virtualAddress;
-		uint64_t end = begin + sec.virtualSize;
+		uint64_t end = begin + span;
 		if (va >= begin && va < end)
 			return &sec;
 	}

@@ -267,6 +267,75 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	return d;
 }
 
+// Minimal PE32 (i386): MZ @0, PE sig @0x80, optional header PE32
+// (224 bytes), one .text (RVA 0x1000, raw @0x200). Standard imports
+// (GetLastError + ordinal 42) and a delay-load import whose
+// descriptor stores VAs with grAttrs=0 (pre-VS6 form, pefile
+// normalize_import_va case).
+std::vector<uint8_t> makePe32(const std::string& path) {
+	std::vector<uint8_t> d(0x600, 0);
+	d[0] = 'M'; d[1] = 'Z'; d[2] = 0x90; d[3] = 0x00;
+	put32(d, 0x3c, 0x80);
+	size_t pe = 0x80;
+	d[pe] = 'P'; d[pe + 1] = 'E';
+	size_t coff = pe + 4;
+	put16(d, coff, 0x014c); // I386
+	put16(d, coff + 2, 1);
+	put16(d, coff + 16, 224); // optional header size (PE32)
+	put16(d, coff + 18, 0x102); // EXECUTABLE | 32BIT_MACHINE
+	size_t opt = coff + 20;
+	put16(d, opt, 0x10b); // PE32
+	put32(d, opt + 16, 0x1000); // AddressOfEntryPoint
+	put32(d, opt + 20, 0x1000); // BaseOfCode
+	put32(d, opt + 24, 0x2000); // BaseOfData
+	put32(d, opt + 28, 0x400000); // ImageBase
+	put32(d, opt + 32, 0x1000); // SectionAlignment
+	put32(d, opt + 36, 0x200); // FileAlignment
+	put32(d, opt + 56, 0x2000); // SizeOfImage
+	put32(d, opt + 92, 16); // NumberOfRvaAndSizes (PE32)
+	put32(d, opt + 104, 0x1100); // dir 1 import RVA
+	put32(d, opt + 108, 40);
+	put32(d, opt + 96 + 13 * 8, 0x1080); // dir 13 delay RVA
+	put32(d, opt + 96 + 13 * 8 + 4, 32);
+	size_t sec = opt + 224;
+	putText(d, sec, ".text");
+	put32(d, sec + 8, 0x240);
+	put32(d, sec + 12, 0x1000);
+	put32(d, sec + 16, 0x240);
+	put32(d, sec + 20, 0x200);
+	put32(d, sec + 36, 0x60000020);
+	const uint8_t code[] = { 0x55, 0x89, 0xE5, 0x5D, 0xC3 };
+	for (size_t i = 0; i < sizeof(code); ++i)
+		d[0x200 + i] = code[i];
+	// Standard imports @0x300: OFT 0x1140, Name 0x1180, FT 0x1160.
+	put32(d, 0x300, 0x1140);
+	put32(d, 0x300 + 12, 0x1180);
+	put32(d, 0x300 + 16, 0x1160);
+	put32(d, 0x340, 0x1200); // ILT: hint/name
+	put32(d, 0x344, 0x8000002Au); // ILT: ordinal 42
+	put32(d, 0x348, 0);
+	put32(d, 0x360, 0x1200); // IAT mirrors ILT
+	put32(d, 0x364, 0x8000002Au);
+	put32(d, 0x368, 0);
+	put16(d, 0x400, 648);
+	putText(d, 0x402, "GetLastError");
+	putText(d, 0x380, "KERNEL32.dll");
+	// Delay descriptor @0x280 (RVA 0x1080), VA-form fields.
+	put32(d, 0x280, 0); // grAttrs
+	put32(d, 0x284, 0x4010C0); // szName (VA)
+	put32(d, 0x290, 0x4010B0); // pINT (VA) at +16
+	put32(d, 0x28C, 0x4010A0); // pIAT (VA) at +12
+	put32(d, 0x2B0, 0x10D0); // delay ILT: hint/name RVA
+	put32(d, 0x2B4, 0);
+	put32(d, 0x2A0, 0x10D0); // delay IAT
+	put32(d, 0x2A4, 0);
+	put16(d, 0x2D0, 7);
+	putText(d, 0x2D2, "DelayFunc");
+	putText(d, 0x2C0, "DELAY.dll");
+	writeBytes(path, d);
+	return d;
+}
+
 // Minimal DOS MZ executable: 32-byte header (2 paras), code at 32,
 // one 512-byte page image with an overlay at offset 64.
 std::vector<uint8_t> makeMz(const std::string& path) {
@@ -838,6 +907,163 @@ int main(int argc, char** argv) {
 			"import Enter jumps to the ordinal ILT entry");
 		pe.handleKey(key(xiew::Key::F8));
 		pe.handleKey(key(xiew::Key::Escape));
+
+		// --- pefile-derived hardening variants (synthetic) -----
+		{
+			// NumberOfRvaAndSizes lies low (1) but
+			// SizeOfOptionalHeader (240) holds 16 entries:
+			// pefile trusts the header size (delta rule).
+			std::vector<uint8_t> v = peBytes;
+			put32(v, 0x98 + 108, 1);
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			check(vi.imports.size() == 2,
+				"PE dir count corrected from SizeOfOptionalHeader");
+		}
+		{
+			// Import directory resident in the headers
+			// (RVA == file offset, inside no section):
+			// pefile get_data header fallback.
+			std::vector<uint8_t> v = peBytes;
+			for (size_t i = 0; i < 20; ++i)
+				v[0x1C8 + i] = v[0x300 + i];
+			put32(v, 0x98 + 120, 0x1C8); // dir 1 RVA
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			check(vi.imports.size() == 2 &&
+				vi.imports[0].name == "GetLastError",
+				"PE header-resident import directory parsed");
+		}
+		{
+			// Unaligned PointerToRawData rounds down to the
+			// 0x200 sector when SectionAlignment >= 0x1000.
+			std::vector<uint8_t> v = peBytes;
+			put32(v, 0x188 + 20, 0x201);
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			auto o = xiew::addressToFileOffset(vi, 0x140001000ULL);
+			check(vi.sections.size() == 1 &&
+				vi.sections[0].fileOffset == 0x200 &&
+				o && *o == 0x200,
+				"PE raw pointer sector-adjusted");
+		}
+		{
+			// Overlapping sections: the first section's mapped
+			// span is cut where the next section starts.
+			std::vector<uint8_t> v = peBytes;
+			put16(v, 0x84 + 2, 2); // NumberOfSections
+			put32(v, 0x98 + 32, 0x200); // SectionAlignment 0x200
+			size_t s2 = 0x188 + 40;
+			putText(v, s2, ".data");
+			put32(v, s2 + 8, 0x40);
+			put32(v, s2 + 12, 0x1200);
+			put32(v, s2 + 16, 0x40);
+			put32(v, s2 + 20, 0x300);
+			put32(v, s2 + 36, 0x40000040);
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			const xiew::SectionInfo* at =
+				vi.sectionForAddress(0x140001220ULL);
+			auto o = xiew::addressToFileOffset(vi, 0x140001020ULL);
+			check(vi.sections.size() == 2 && at &&
+				at->name == ".data" && o && *o == 0x220,
+				"PE section span cut at next section VA");
+		}
+		{
+			// Delay-load imports use the delay descriptor
+			// layout (name +4, pIAT +12, pINT +16), not the
+			// standard import layout.
+			std::vector<uint8_t> v = peBytes;
+			put32(v, 0x98 + 112 + 13 * 8, 0x1080);
+			put32(v, 0x98 + 112 + 13 * 8 + 4, 32);
+			put32(v, 0x280, 1); // grAttrs
+			put32(v, 0x284, 0x10C0); // szName
+			put32(v, 0x28C, 0x10A0); // pIAT
+			put32(v, 0x290, 0x10B0); // pINT
+			put32(v, 0x2B0, 0x10D0);
+			put32(v, 0x2B4, 0);
+			put32(v, 0x2A0, 0x10D0);
+			put32(v, 0x2A4, 0);
+			put16(v, 0x2D0, 7);
+			putText(v, 0x2D2, "DelayFunc");
+			putText(v, 0x2C0, "DELAY.dll");
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			bool saw = false;
+			int dc = 0;
+			for (auto& im : vi.imports) {
+				if (!im.delay)
+					continue;
+				++dc;
+				if (im.name == "DelayFunc" &&
+					im.dll == "DELAY.dll")
+					saw = true;
+			}
+			check(saw && dc == 1,
+				"PE delay-load import parsed (delay layout)");
+		}
+		{
+			// Export forwarder: function RVA inside the export
+			// directory range points at a string.
+			std::vector<uint8_t> v = peBytes;
+			v.resize(0x480, 0);
+			put32(v, 0x188 + 8, 0x280); // grow .text mapping
+			put32(v, 0x188 + 16, 0x280);
+			put32(v, 0x98 + 116, 0xB0); // export dir size
+			put32(v, 0x3CC, 0x1244); // funcs[1] -> forwarder str
+			putText(v, 0x444, "OTHER.Func");
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			bool saw = false;
+			for (auto& ex : vi.exports) {
+				if (ex.ordinal == 2 &&
+					ex.forwarder == "OTHER.Func")
+					saw = true;
+			}
+			check(saw, "PE export forwarder detected");
+		}
+		{
+			// COFF string-table section name ("/4" -> ".text").
+			std::vector<uint8_t> v = peBytes;
+			v[0x188] = '/';
+			v[0x188 + 1] = '4';
+			v[0x188 + 2] = 0; // NUL-terminate the 2-char name
+			put32(v, 0x84 + 8, 0x1E0); // PointerToSymbolTable
+			put32(v, 0x84 + 12, 0); // NumberOfSymbols
+			put32(v, 0x1E0, 10); // string table size
+			putText(v, 0x1E4, ".text");
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			check(vi.sections.size() == 1 &&
+				vi.sections[0].name == ".text",
+				"PE COFF string-table section name resolved");
+		}
+	}
+
+	// --- PE32 (i386) ---------------------------------------------
+	{
+		const std::string pe32Path = samplePath + ".pe32.exe";
+		std::vector<uint8_t> pe32Bytes = makePe32(pe32Path);
+		xiew::ExecutableInfo info32 = xiew::parseExecutable(pe32Bytes);
+		check(info32.valid() && !info32.is64Bit &&
+			info32.arch == xiew::Arch::X86 &&
+			info32.imageBase == 0x400000 &&
+			info32.entryPoint == 0x401000,
+			"PE32 recognized with 32-bit base/entry");
+		bool sawStd = false, sawOrd = false, sawDelay = false;
+		int dc = 0;
+		for (auto& im : info32.imports) {
+			if (im.delay) {
+				++dc;
+				if (im.name == "DelayFunc" &&
+					im.dll == "DELAY.dll")
+					sawDelay = true;
+			} else if (im.byOrdinal) {
+				if (im.ordinal == 42)
+					sawOrd = true;
+			} else if (im.name == "GetLastError" &&
+				im.dll == "KERNEL32.dll" &&
+				im.ordinal == 648) {
+				sawStd = true;
+			}
+		}
+		check(sawStd, "PE32 named import parsed");
+		check(sawOrd, "PE32 by-ordinal import parsed");
+		check(sawDelay && dc == 1,
+			"PE32 delay import parsed (VA-form descriptor normalized)");
 	}
 
 	// --- Exact Hiew F-key bars and modified variants -----------------
