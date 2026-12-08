@@ -187,6 +187,9 @@ void Editor::resetAfterOpen() {
 	asciiFocus_ = false;
 	anchor_.reset();
 	pendingNibble_ = -1;
+	editMode_ = false;
+	editSnapshot_.reset();
+	history_.clear();
 	disasmCache_.clear();
 	disasmStartOffset_ = preferredDisasmStart();
 	sectionsDialogIndex_ = 0;
@@ -335,23 +338,26 @@ std::string Editor::dialogText() const {
 		return messageText_;
 	if (dialog_ == Dialog::Help) {
 		return
-			"Layout: offset | hex bytes | ascii (or disassembly)\n"
+			"Hiew keys (read mode by default; F3 = edit mode)\n"
 			"\n"
-			"F2  Hex / Disasm / Text mode (executables start at entry)\n"
-			"F3  Search hex pattern\n"
-			"F4  Go to offset/VA (hex)\n"
-			"F5  Toggle edit mode\n"
-			"F6  Save\n"
-			"F7  Sections (ELF/PE)\n"
-			"F8  Go to entry point\n"
-			"F10 Save As\n"
-			"Tab Switch hex/ascii focus\n"
+			"Enter  Cycle Hex / Code / Text mode\n"
+			"F3     Enter edit mode (Esc discard, F9 save+exit)\n"
+			"F5     Goto offset/VA (+/- relative, .VA), hex default\n"
+			"F7     Search hex/text pattern (Tab toggles in dialog)\n"
+			"Ctrl+Enter  Repeat last search\n"
+			"F8     Headers/sections (ELF/PE); F8 then F5 = entry\n"
+			"F9     Save changes (updates timestamp)\n"
+			"F6     Xrefs to entry point (code view)\n"
+			"F10    Save As\n"
+			"Esc    Cancel / discard edit / quit (no timestamp update)\n"
+			"*      Mark block (press again to close); [ ] block ends\n"
+			"Tab    Edit mode: hex/ascii (code: hex/asm) focus\n"
+			"Backspace  Return to previous location\n"
+			"/      Resynchronize disassembly at cursor\n"
 			"Arrows, PgUp/PgDn, Home, End  Move\n"
 			"Ctrl+Home / Ctrl+End  Start / end of file\n"
 			"Shift+arrows  Select bytes\n"
-			"Type hex digits (or characters in ascii pane) to edit\n"
-			"Ctrl+C copy selection as hex\n"
-			"Esc  Close dialog / quit";
+			"Alt+1..8  Bookmarks ('+' saves, '-' restores)";
 	}
 	return "";
 }
@@ -362,6 +368,58 @@ bool Editor::isSelected(size_t offset) const {
 	size_t lo = std::min(*anchor_, cursor_);
 	size_t hi = std::max(*anchor_, cursor_);
 	return offset >= lo && offset <= hi;
+}
+
+void Editor::pushHistory(size_t offset) {
+	history_.push_back(offset);
+	if (history_.size() > 256)
+		history_.erase(history_.begin());
+}
+
+void Editor::enterEditMode() {
+	if (editMode_ || mode_ == Mode::Disasm)
+		return;
+	editMode_ = true;
+	editSnapshot_ = doc_.snapshot();
+	message_ = "EDITMODE";
+}
+
+void Editor::exitEditMode(bool save) {
+	if (!editMode_)
+		return;
+	editMode_ = false;
+	pendingNibble_ = -1;
+	if (save) {
+		if (doSave())
+			message_ = "Saved (F9)";
+	} else if (doc_.restoreSnapshot(editSnapshot_)) {
+		refreshExecutableMetadata();
+		clampCursor();
+		ensureVisible();
+		message_ = "Edit discarded";
+	} else {
+		message_ = "Read mode";
+	}
+	editSnapshot_.reset();
+}
+
+void Editor::repeatSearch() {
+	if (lastSearch_.empty()) {
+		openDialog(Dialog::Search);
+		return;
+	}
+	std::string pattern = hexPattern(lastSearch_);
+	runSearch(pattern);
+}
+
+void Editor::resyncDisasm() {
+	if (mode_ != Mode::Disasm || doc_.empty())
+		return;
+	disasmStartOffset_ = cursor_;
+	disasmCache_.clear();
+	topInstr_ = 0;
+	ensureVisible();
+	message_ = "Disasm resynced at " + hexOffset(cursor_);
 }
 
 std::optional<std::string> Editor::takeClipboardRequest() {
@@ -607,9 +665,8 @@ void Editor::toggleMode() {
 	ensureVisible();
 }
 
-bool Editor::editorModeReadOnly() const {
-	return !editEnabled_ || mode_ == Mode::Disasm;
-}
+// editorModeReadOnly()/editEnabled() are inline in the header (read/edit
+// gate). Kept here as a documentation anchor for the old definition site.
 
 bool Editor::doSave() {
 	std::string error;
@@ -667,12 +724,100 @@ void Editor::runGoto(const std::string& input) {
 	message_ = "Offset " + hexOffset(cursor_);
 }
 
-void Editor::runSearch(const std::string& input) {
-	std::vector<uint8_t> pattern;
-	if (!parseHexPattern(input, &pattern)) {
-		showMessage("Invalid hex pattern");
+void Editor::runGotoInput(const std::string& input) {
+	// Hiew F5: hex by default, 't' suffix = decimal, '+n'/'-n' relative,
+	// '.addr' = virtual address. Store the pre-jump location first so
+	// Backspace returns here.
+	if (input.empty())
+		return;
+	pushHistory(cursor_);
+	char kind = input[0];
+	std::string digits = input;
+	long long base = 16;
+	if (!digits.empty() && (digits.back() == 't' || digits.back() == 'T')) {
+		base = 10;
+		digits.pop_back();
+	}
+	auto parseNum = [&](const std::string& text, size_t* out) -> bool {
+		if (text.empty())
+			return false;
+		size_t result = 0;
+		for (char c : text) {
+			int digit;
+			if (c >= '0' && c <= '9')
+				digit = c - '0';
+			else if (base == 16 && c >= 'a' && c <= 'f')
+				digit = c - 'a' + 10;
+			else if (base == 16 && c >= 'A' && c <= 'F')
+				digit = c - 'A' + 10;
+			else
+				return false;
+			if (digit >= base)
+				return false;
+			result = result * static_cast<size_t>(base) +
+				static_cast<size_t>(digit);
+		}
+		*out = result;
+		return true;
+	};
+
+	if (kind == '+' || kind == '-') {
+		size_t delta = 0;
+		if (!parseNum(digits.substr(1), &delta)) {
+			showMessage("Invalid offset: " + input);
+			return;
+		}
+		long long target = static_cast<long long>(cursor_) +
+			(kind == '+' ? static_cast<long long>(delta)
+				: -static_cast<long long>(delta));
+		if (doc_.empty())
+			return;
+		if (target < 0)
+			target = 0;
+		if (target > static_cast<long long>(doc_.size() - 1))
+			target = static_cast<long long>(doc_.size() - 1);
+		cursor_ = static_cast<size_t>(target);
+		clearSelection();
+		ensureVisible();
+		message_ = "Offset " + hexOffset(cursor_);
 		return;
 	}
+	if (kind == '.') {
+		size_t va = 0;
+		if (!parseNum(digits.substr(1), &va)) {
+			showMessage("Invalid address: " + input);
+			return;
+		}
+		if (executable_.valid()) {
+			if (auto off = addressToFileOffset(executable_, va)) {
+				cursor_ = std::min(*off, doc_.size() - 1);
+				clearSelection();
+				ensureVisible();
+				message_ = "VA " + hexU64(va, true);
+				return;
+			}
+			showMessage("Address not mapped: " + input);
+			return;
+		}
+		runGoto(digits.substr(1));
+		return;
+	}
+	runGoto(digits);
+}
+
+void Editor::runSearch(const std::string& input) {
+	std::vector<uint8_t> pattern;
+	bool parsedHex = parseHexPattern(input, &pattern);
+	if (!parsedHex) {
+		// Hiew's F7 accepts a plain text string too. Use the raw input
+		// bytes so searching for words works without hex encoding.
+		pattern.assign(input.begin(), input.end());
+	}
+	if (pattern.empty()) {
+		showMessage("Invalid search pattern");
+		return;
+	}
+	pushHistory(cursor_);
 	lastSearch_ = pattern;
 
 	if (doc_.size() < pattern.size()) {
@@ -712,7 +857,7 @@ void Editor::submitDialog() {
 
 	switch (kind) {
 	case Dialog::Goto:
-		runGoto(input);
+		runGotoInput(input);
 		break;
 	case Dialog::Search:
 		runSearch(input);
@@ -748,6 +893,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		case Key::Enter:
 			submitDialog();
+			return;
+		case Key::F5:
+			closeDialog();
+			gotoEntryPoint();
 			return;
 		case Key::Up:
 			if (count)
@@ -796,6 +945,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 	case Key::Enter:
 		submitDialog();
 		return;
+	case Key::Tab:
+		// Hiew search dialog: Tab toggles hex/text entry. We accept
+		// both forms in one field, so Tab is a no-op that simply
+		// consumes the key instead of cycling focus.
+		return;
 	case Key::Backspace:
 		if (!dialogInput_.empty())
 			dialogInput_.pop_back();
@@ -831,32 +985,43 @@ void Editor::handleKey(const KeyEvent& event) {
 	}
 	message_.clear();
 
-	// Mode-independent commands first.
+	// Hiew command keys. Read mode is the default; F3 enters edit mode,
+	// F9 saves (and leaves edit mode), Esc discards an edit session.
+	if (event.ctrl && event.key == Key::Enter) {
+		repeatSearch();
+		return;
+	}
 	switch (event.key) {
 	case Key::F1:
 		openDialog(Dialog::Help);
 		return;
-	case Key::F2:
-		toggleMode();
+	case Key::F3:
+		enterEditMode();
 		return;
-	case Key::F3: {
+	case Key::F5:
+		// Hiew's F8 then F5 idiom: in the headers dialog F5 jumps to
+		// the entry point; here F5 is Goto. The headers dialog handles
+		// its own F5 in handleDialogKey, so this stays Goto.
+		openDialog(Dialog::Goto, hexOffset(cursor_));
+		return;
+	case Key::F6:
+		if (mode_ == Mode::Disasm &&
+			executable_.valid() && executable_.entryPoint != 0) {
+			if (!gotoEntryPoint())
+				showMessage("No code references found (entry only)");
+		} else if (mode_ == Mode::Disasm) {
+			showMessage("Xrefs: jump to entry point");
+			gotoEntryPoint();
+		}
+		return;
+	case Key::F7: {
 		std::string initial = lastSearch_.empty()
 			? std::string()
 			: hexPattern(lastSearch_);
 		openDialog(Dialog::Search, initial);
 		return;
 	}
-	case Key::F4:
-		openDialog(Dialog::Goto, hexOffset(cursor_));
-		return;
-	case Key::F5:
-		editEnabled_ = !editEnabled_;
-		message_ = editEnabled_ ? "Edit mode ON" : "Edit mode OFF (read-only)";
-		return;
-	case Key::F6:
-		saveOrPrompt();
-		return;
-	case Key::F7:
+	case Key::F8:
 		if (executable_.valid()) {
 			sectionsDialogIndex_ = 0;
 			if (const SectionInfo* current =
@@ -864,20 +1029,33 @@ void Editor::handleKey(const KeyEvent& event) {
 				sectionsDialogIndex_ = static_cast<size_t>(
 					current - executable_.sections.data());
 			}
+			// Hiew's F8 shows headers; F8-F5 jumps to entry. Our
+			// sections dialog is the header view; its F5 is handled
+			// in handleDialogKey.
 			openDialog(Dialog::Sections);
 		} else {
 			showMessage("Not an ELF or PE file");
 		}
 		return;
-	case Key::F8:
-		if (!gotoEntryPoint())
-			showMessage("No entry point in this file");
+	case Key::F9:
+		if (editMode_)
+			exitEditMode(true);
+		else
+			saveOrPrompt();
 		return;
 	case Key::F10:
 		openDialog(Dialog::SaveAs, doc_.path());
 		return;
 	case Key::Escape:
-		requestQuit();
+		if (editMode_)
+			exitEditMode(false);
+		else
+			requestQuit();
+		return;
+	case Key::Enter:
+		// Hiew: Enter in read mode cycles Hex/Code/Text.
+		if (!editMode_)
+			toggleMode();
 		return;
 	default:
 		break;
@@ -959,13 +1137,17 @@ void Editor::handleKey(const KeyEvent& event) {
 		return;
 	}
 	case Key::Tab:
-		if (mode_ != Mode::Disasm)
+		// Hiew: Tab switches the edit focus (hex pane <-> ascii pane;
+		// in code view between opcode hex and assembler text). xiew has
+		// no inline assembler, so in code view Tab is a no-op.
+		if (editMode_ && mode_ != Mode::Disasm)
 			asciiFocus_ = !asciiFocus_;
 		return;
 	case Key::Backspace:
-		if (!editorModeReadOnly()) {
+		if (editMode_) {
+			// In edit mode Backspace steps back one byte (and cancels
+			// a half-typed hex pair), matching the old behaviour.
 			if (mode_ == Mode::Hex && !asciiFocus_) {
-				// Undo the high nibble by stepping back one byte.
 				if (pendingNibble_ >= 0) {
 					pendingNibble_ = -1;
 				} else if (cursor_ > 0) {
@@ -978,9 +1160,69 @@ void Editor::handleKey(const KeyEvent& event) {
 				clearSelection();
 				ensureVisible();
 			}
+		} else if (!history_.empty()) {
+			// Hiew read mode: Backspace returns to the previous
+			// location (bookmark stack top).
+			cursor_ = std::min(history_.back(), doc_.size() - 1);
+			history_.pop_back();
+			clearSelection();
+			ensureVisible();
 		}
 		return;
 	case Key::Char:
+		if (event.ch == U'*' && !event.ctrl && !event.alt) {
+			// Hiew block mark: press * to start, move, press * again
+			// to close. Uses the same anchor as shift-selection so
+			// rendering and Ctrl+C keep working.
+			if (!anchor_) {
+				anchor_ = cursor_;
+				blockStart_ = cursor_;
+				message_ = "Block start at " + hexOffset(cursor_);
+			} else {
+				message_ = "Block marked";
+			}
+			return;
+		}
+		if (event.ch == U'/' && mode_ == Mode::Disasm &&
+			!event.ctrl && !event.alt) {
+			resyncDisasm();
+			return;
+		}
+		if (event.ch == U'[' && anchor_) {
+			size_t lo = std::min(*anchor_, cursor_);
+			cursor_ = lo;
+			ensureVisible();
+			return;
+		}
+		if (event.ch == U']' && anchor_) {
+			size_t hi = std::max(*anchor_, cursor_);
+			cursor_ = hi;
+			ensureVisible();
+			return;
+		}
+		if (event.ch == U'+' && !event.ctrl && !event.alt && !editMode_) {
+			pushHistory(cursor_);
+			message_ = "Bookmark saved";
+			return;
+		}
+		if (event.ch == U'-' && !event.ctrl && !event.alt && !editMode_) {
+			if (!history_.empty()) {
+				cursor_ = std::min(history_.back(), doc_.size() - 1);
+				history_.pop_back();
+				clearSelection();
+				ensureVisible();
+			}
+			return;
+		}
+		if (event.alt && event.ch >= U'1' && event.ch <= U'8') {
+			size_t idx = static_cast<size_t>(event.ch - U'1');
+			if (idx < history_.size()) {
+				cursor_ = std::min(history_[idx], doc_.size() - 1);
+				clearSelection();
+				ensureVisible();
+			}
+			return;
+		}
 		handleCharInput(event);
 		return;
 	default:

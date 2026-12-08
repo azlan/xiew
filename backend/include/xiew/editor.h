@@ -81,8 +81,9 @@ public:
 	Mode mode() const { return mode_; }
 	const char* modeName() const;
 	bool asciiFocus() const { return asciiFocus_; }
-	bool editEnabled() const { return editEnabled_; }
-	bool editorModeReadOnly() const;
+	// Kept name for the read/edit gate: true only in F3 edit mode.
+	bool editEnabled() const { return editMode_; }
+	bool editorModeReadOnly() const { return !editMode_; }
 	size_t cursorOffset() const { return cursor_; }
 	bool isSelected(size_t offset) const;
 	bool disasm64() const { return disasm64_; }
@@ -100,7 +101,12 @@ public:
 	void setMessage(const std::string& text) { message_ = text; }
 
 	// --- input --------------------------------------------------------
+	// Hiew-style two-level editing model: read mode by default; F3 enters
+	// edit mode (F9 saves and leaves it, Esc discards back to the
+	// snapshot taken when edit mode was entered).
 	void handleKey(const KeyEvent& event);
+	bool editMode() const { return editMode_; }
+	bool blockActive() const { return anchor_.has_value(); }
 
 	// Mouse support: the frontend maps pixels to a document offset (or,
 	// in disasm mode, to a visible row) and reports it here.
@@ -129,6 +135,7 @@ private:
 	void submitDialog();
 	void runSearch(const std::string& input);
 	void runGoto(const std::string& input);
+	void runGotoInput(const std::string& input);
 	void showMessage(const std::string& text) {
 		messageText_ = text;
 		openDialog(Dialog::Message);
@@ -137,6 +144,11 @@ private:
 	void toggleMode();
 	void saveOrPrompt();
 	bool doSave();
+	void enterEditMode();
+	void exitEditMode(bool save);
+	void pushHistory(size_t offset);
+	void repeatSearch();
+	void resyncDisasm();
 	void refreshExecutableMetadata();
 	void invalidateDisasmFrom(size_t offset);
 	size_t preferredDisasmStart() const;
@@ -161,7 +173,7 @@ private:
 
 	Mode mode_ = Mode::Hex;
 	bool asciiFocus_ = false; // false: hex pane, true: ascii pane
-	bool editEnabled_ = true;
+	bool editMode_ = false; // F3 edit mode (was editEnabled_)
 	bool disasm64_ = true;
 
 	size_t cursor_ = 0;
@@ -182,8 +194,11 @@ private:
 	bool quitRequested_ = false;
 	std::optional<std::string> clipboardRequest_;
 
-	// last search (F3 reopens the dialog prefilled with it)
+	// last search (F7 reopens the dialog prefilled with it)
 	std::vector<uint8_t> lastSearch_;
+	std::vector<size_t> history_; // Backspace back-jump stack
+	std::optional<std::vector<uint8_t>> editSnapshot_;
+	size_t blockStart_ = 0; // '*' block anchor (separate from shift anchor)
 
 	std::vector<Instruction> disasmCache_;
 	size_t disasmStartOffset_ = 0; // first byte the cache decodes from

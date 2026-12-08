@@ -1,1 +1,2 @@
 - Prefers periodic git commits during ongoing work rather than waiting until the end. Confidence: 0.8
+- Prefers Hiew keyboard shortcuts for all editor controls; research Hiew's keymap rather than inventing new bindings. Confidence: 0.9

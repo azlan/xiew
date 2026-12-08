@@ -39,25 +39,31 @@ The screen echoes Hiew: a maroon top bar, an offset ruler, hex bytes
 grouped in fours with an ASCII pane (or the disassembly) on the right,
 and a cyan status line.
 
+Keys follow Hiew: you start in **read mode** (no accidental edits) and
+press `F3` for edit mode. `Esc` discards an edit session, `F9` saves it.
+
 | Key | Action |
 | --- | --- |
-| `F2` | Cycle Hex → Disasm → Text \| |
-| `F3` | Search (hex pattern, e.g. `DE AD BE EF`) |
-| `F4` | Go to offset (raw) or VA (ELF/PE) |
-| `F5` | Toggle edit mode (read-only when off) |
-| `F6` | Save |
-| `F7` | Sections dialog (ELF/PE) |
-| `F8` | Go to entry point (ELF/PE) |
+| `Enter` | Cycle Hex → Code (disasm) → Text views |
+| `F3` | Enter edit mode |
+| `F9` | Save changes (also exits edit mode; updates timestamp) |
+| `F5` | Goto offset/VA — hex (`2C`), decimal (`44t`), relative (`+64`, `-10t`), VA (`.401000`) |
+| `F7` | Search (hex pattern like `DE AD` or plain text, e.g. `xiew`) |
+| `Ctrl+Enter` | Repeat last search |
+| `F8` | ELF/PE headers & sections; `F8` then `F5` jumps to the entry point |
 | `F10` | Save As |
 | `F1` | Help |
-| `Tab` | Switch between the hex and ASCII panes |
-| Arrows, `PgUp`/`PgDn`, `Home`, `End` | Move (in disasm mode, by instruction row) |
+| `Esc` | Cancel dialog / discard edit / quit (asks to save if modified) |
+| `Tab` (edit mode) | Switch hex ↔ ASCII focus |
+| `*` | Mark block (move, then `*` again to close); `[` / `]` jump to block ends |
+| `Backspace` (read mode) | Return to previous location |
+| `/` (code view) | Resynchronize disassembly at the cursor |
+| Arrows, `PgUp`/`PgDn`, `Home`, `End` | Move (in code view, by instruction row) |
 | `Ctrl+Home` / `Ctrl+End` | Start / end of file |
 | `Shift`+arrows | Select bytes |
-| Type hex digits (or characters in the ASCII pane) | Edit byte |
+| Type hex digits (or characters in the ASCII pane, edit mode only) | Edit byte |
 | `Ctrl+C` | Copy selection as hex to the clipboard |
 | Mouse | Click to place the cursor / switch pane; wheel scrolls |
-| `Esc` | Close dialog, or quit (asks to save if modified) |
 
 ### Executables (ELF / PE)
 
@@ -68,12 +74,13 @@ extension, using a small bounds-checked parser in the backend
 
 - The title bar and status line show the format, the section under the
   cursor, and virtual addresses; disasm rows show VAs.
-- `F2` disassembly starts at the entry point (or the first executable
-  section), decoding with the file's architecture (x86 vs x86-64).
-- `F7` lists sections/segments (name, VA, sizes, R/W/X); `Up`/`Down`
-  selects, `Enter` jumps there.
-- `F8` jumps to the entry point.
-- `F4` accepts a VA (`0x140001000`) as well as a raw file offset.
+- Code-view disassembly starts at the entry point (or the first
+  executable section), decoding with the file's architecture
+  (x86 vs x86-64).
+- `F8` lists headers/sections (name, VA, sizes, R/W/X); `Up`/`Down`
+  selects, `Enter` jumps there, and `F5` inside the dialog jumps to
+  the entry point (Hiew's `F8+F5` idiom).
+- `F5` accepts a VA (`.140001000`) as well as a raw file offset.
 
 Raw files keep the original behaviour: disassembly from offset 0.
 The disassembly cache decodes linearly from its start on demand, which

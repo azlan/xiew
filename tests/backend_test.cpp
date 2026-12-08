@@ -196,26 +196,40 @@ int main(int argc, char** argv) {
 		check(editor.cursorOffset() == 49, "Ctrl+End jumps to last byte");
 	}
 
-	// Hex editing: type two hex digits to overwrite the byte at cursor.
-	editor.handleKey(key(xiew::Key::Home)); // back to offset 48? no: row start 48
+	// Hiew: read mode edits nothing; F3 enters edit mode.
+	editor.handleKey(key(xiew::Key::Home));
 	editor.setCursorOffset(0);
+	editor.handleKey(ch(U'4'));
+	editor.handleKey(ch(U'1'));
+	check(editor.byteAt(0) == 'H', "read mode does not edit");
+	editor.handleKey(key(xiew::Key::F3));
+	check(editor.editMode(), "F3 enters edit mode");
 	editor.handleKey(ch(U'4'));
 	editor.handleKey(ch(U'1')); // 0x41 == 'A'
 	check(editor.byteAt(0) == 0x41, "hex digits edit byte to 0x41");
 	check(editor.cursorOffset() == 1, "cursor advances after hex edit");
 	check(editor.modified(), "document marked modified after edit");
-
-	// Search for "xiew" (78 69 65 77) via F3 dialog.
+	// Esc in edit mode discards back to the F3 snapshot.
+	editor.handleKey(key(xiew::Key::Escape));
+	check(!editor.editMode(), "Esc leaves edit mode");
+	check(editor.byteAt(0) == 'H', "Esc discards edit session");
+	// Re-apply the edit inside edit mode so later checks see it.
 	editor.handleKey(key(xiew::Key::F3));
-	check(editor.dialog() == xiew::Dialog::Search, "F3 opens search dialog");
+	editor.setCursorOffset(0);
+	editor.handleKey(ch(U'4'));
+	editor.handleKey(ch(U'1'));
+
+	// Search for "xiew" (78 69 65 77) via F7 dialog.
+	editor.handleKey(key(xiew::Key::F7));
+	check(editor.dialog() == xiew::Dialog::Search, "F7 opens search dialog");
 	for (char c : std::string("78 69 65 77"))
 		editor.handleKey(ch(static_cast<char32_t>(c)));
 	editor.handleKey(key(xiew::Key::Enter));
 	// Text in the sample: "Hello, xiew!" -> "xiew" starts at offset 7.
 	check(editor.cursorOffset() == 7, "search finds 'xiew' at offset 7");
 
-	// Goto via F4.
-	editor.handleKey(key(xiew::Key::F4));
+	// Goto via F5 (Hiew). Relative '+t' decimal is also exercised on PE.
+	editor.handleKey(key(xiew::Key::F5));
 	for (int i = 0; i < 8; ++i)
 		editor.handleKey(key(xiew::Key::Backspace));
 	for (char c : std::string("2C"))
@@ -223,15 +237,16 @@ int main(int argc, char** argv) {
 	editor.handleKey(key(xiew::Key::Enter));
 	check(editor.cursorOffset() == 44, "goto 0x2C lands at offset 44");
 
-	// F2 cycles Hex -> Disasm -> Text -> Hex.
-	editor.handleKey(key(xiew::Key::F2));
-	check(editor.mode() == xiew::Mode::Disasm, "F2 to disasm mode");
+	// Enter cycles Hex -> Disasm -> Text -> Hex (Hiew read mode).
+	editor.handleKey(key(xiew::Key::F9)); // save + leave edit mode (Esc would discard)
+	editor.handleKey(key(xiew::Key::Enter));
+	check(editor.mode() == xiew::Mode::Disasm, "Enter to disasm mode");
 	auto disasmLines = editor.visibleLines();
 	check(!disasmLines.empty(), "disasm lines produced");
-	editor.handleKey(key(xiew::Key::F2));
-	check(editor.mode() == xiew::Mode::Text, "F2 to text mode");
-	editor.handleKey(key(xiew::Key::F2));
-	check(editor.mode() == xiew::Mode::Hex, "F2 back to hex mode");
+	editor.handleKey(key(xiew::Key::Enter));
+	check(editor.mode() == xiew::Mode::Text, "Enter to text mode");
+	editor.handleKey(key(xiew::Key::Enter));
+	check(editor.mode() == xiew::Mode::Hex, "Enter back to hex mode");
 
 	// Selection + copy.
 	editor.setCursorOffset(0);
@@ -250,10 +265,10 @@ int main(int argc, char** argv) {
 			"Ctrl+C copies 3 bytes as hex");
 	}
 
-	// Save and reload (F6 = save).
-	editor.handleKey(key(xiew::Key::F6));
-	check(editor.dialog() == xiew::Dialog::None, "F6 shows no dialog");
-	check(!editor.modified(), "F6 saves (modified cleared)");
+	// Save and reload (Hiew F9 = save; in edit mode it also exits).
+	editor.handleKey(key(xiew::Key::F9));
+	check(editor.dialog() == xiew::Dialog::None, "F9 shows no dialog");
+	check(!editor.modified(), "F9 saves (modified cleared)");
 	{
 		xiew::Editor reopened;
 		check(reopened.openFile(samplePath), "reopen saved file");
@@ -287,18 +302,17 @@ int main(int argc, char** argv) {
 		check(elf.openFile(elfPath), "open ELF");
 		check(elf.hasExecutable(), "editor parses ELF");
 		check(elf.disasm64(), "ELF selects x86-64 disasm");
-		elf.handleKey(key(xiew::Key::F8));
-		check(elf.cursorOffset() == 0x1000, "F8 jumps to ELF entry");
 		check(elf.gotoEntryPoint(), "gotoEntryPoint on ELF");
-		elf.handleKey(key(xiew::Key::F2));
+		check(elf.cursorOffset() == 0x1000, "entry file offset");
+		elf.handleKey(key(xiew::Key::Enter));
 		check(elf.mode() == xiew::Mode::Disasm, "ELF disasm mode");
 		auto lines = elf.visibleLines();
 		check(!lines.empty() && lines[0].offset == 0x1000 &&
 			lines[0].isEntryPoint, "ELF disasm starts at entry");
 		check(lines[0].address == 0x401000, "ELF disasm shows VA");
-		elf.handleKey(key(xiew::Key::F7));
+		elf.handleKey(key(xiew::Key::F8));
 		check(elf.dialog() == xiew::Dialog::Sections,
-			"F7 opens sections dialog");
+			"F8 opens headers/sections dialog");
 		check(elf.dialogText().find("LOAD0") != std::string::npos,
 			"sections dialog lists segment");
 		elf.handleKey(key(xiew::Key::Escape));
@@ -329,7 +343,7 @@ int main(int argc, char** argv) {
 		check(pe.hasExecutable(), "editor parses PE");
 		check(pe.gotoEntryPoint(), "gotoEntryPoint on PE");
 		check(pe.cursorOffset() == 0x200, "PE entry file offset");
-		pe.handleKey(key(xiew::Key::F2));
+		pe.handleKey(key(xiew::Key::Enter));
 		auto lines = pe.visibleLines();
 		check(!lines.empty() && lines[0].offset == 0x200 &&
 			lines[0].isEntryPoint, "PE disasm starts at entry");
@@ -337,14 +351,14 @@ int main(int argc, char** argv) {
 			"PE disasm shows VA");
 		check(lines[0].sectionName == ".text",
 			"PE disasm knows section");
-		// F4 with a VA jumps by address, not by offset.
-		pe.handleKey(key(xiew::Key::F4));
+		// F5 with a VA jumps by address, not by offset.
+		pe.handleKey(key(xiew::Key::F5));
 		for (int i = 0; i < 16; ++i)
 			pe.handleKey(key(xiew::Key::Backspace));
 		for (char c : std::string("140001000"))
 			pe.handleKey(ch(static_cast<char32_t>(c)));
 		pe.handleKey(key(xiew::Key::Enter));
-		check(pe.cursorOffset() == 0x200, "F4 VA goto on PE");
+		check(pe.cursorOffset() == 0x200, "F5 VA goto on PE");
 	}
 
 	if (failures) {

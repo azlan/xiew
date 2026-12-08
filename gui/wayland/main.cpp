@@ -140,16 +140,24 @@ Layout computeLayout(const App& app) {
 	int editBottom = app.height - kStatusH;
 	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
 
-	layout.offsetX = static_cast<float>(kMarginX);
+	// Layout column positions are in cells; kMarginX is in pixels, so
+	// convert once here instead of letting the pixel margin be
+	// multiplied by cellW again at every draw call.
+	float cellW = app.cellW > 0 ? app.cellW : static_cast<float>(kCellW);
+	layout.offsetX = static_cast<float>(kMarginX) / cellW;
 	int offsetCells = offsetColumnWidth(app);
 	layout.hexX = layout.offsetX + offsetCells + 2;
 
-	// Bytes per row: fit "offset + hex + ascii" into the width using the
-	// classic 16 with wide windows, fewer when narrow.
-	float availableCells = (app.width - kMarginX * 2) / app.cellW;
+	// Bytes per row must fit the whole row inside the window. hexX and
+	// the ASCII pane are in cells from the window's left edge, so
+	// compare cumulative cell positions against (width - right margin)
+	// converted to cells; counting the left margin twice (once in
+	// hexX, once via 2*kMarginX) over-selects and clips the ASCII pane.
+	float availableCells =
+		std::max(0.0f, (app.width - kMarginX) / cellW);
 	int best = 8;
 	for (int candidate = 8; candidate <= 48; candidate += 4) {
-		float needed = (layout.hexX / app.cellW) +
+		float needed = layout.hexX +
 			candidate * 3 + (candidate - 1) / 4 + 2 + candidate;
 		if (needed <= availableCells)
 			best = candidate;
