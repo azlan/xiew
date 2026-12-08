@@ -600,6 +600,17 @@ void wgui_window_set_poll_timeout(wgui_window* window, int timeout_ms) {
 		window->pollTimeoutMs = timeout_ms;
 }
 
+bool wgui_window_key_repeat(wgui_window* window, int* ratePerSec,
+	int* delayMs) {
+	if (!window || window->repeatRate < 0)
+		return false;
+	if (ratePerSec)
+		*ratePerSec = window->repeatRate;
+	if (delayMs)
+		*delayMs = window->repeatDelay;
+	return true;
+}
+
 void wgui_window_request_redraw(wgui_window* window) {
 	if (window)
 		requestRedraw(window);

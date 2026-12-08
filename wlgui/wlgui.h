@@ -136,6 +136,14 @@ bool wgui_window_dispatch(wgui_window* window);
 // dispatch return periodically so apps can run timers (e.g. key
 // repeat) even with no compositor events pending.
 void wgui_window_set_poll_timeout(wgui_window* window, int timeout_ms);
+// Last wl_keyboard.repeat_info from the compositor: repeat rate
+// (characters/second) and delay (ms). This reflects the user's
+// desktop keyboard settings (e.g. KDE Plasma's Keyboard KCM delay/
+// rate); a rate of 0 means repeating is disabled. Returns false
+// until the compositor sends repeat_info. Either out-pointer may
+// be NULL.
+bool wgui_window_key_repeat(wgui_window* window, int* ratePerSec,
+	int* delayMs);
 void wgui_window_request_redraw(wgui_window* window);
 
 void wgui_window_set_title(wgui_window* window, const char* title);

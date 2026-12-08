@@ -335,4 +335,12 @@ double-buffered painting, held-key repeat taken from the OS's own
 `WM_KEYDOWN` repeats (the user's Windows repeat delay/rate settings;
 the frontend never synthesizes repeats), and Ctrl-modified character
 synthesis from `WM_KEYDOWN` (Alt characters arrive via `WM_SYSCHAR`
-and are not synthesized, to avoid duplicates).
+and are not synthesized, to avoid duplicates). The Wayland frontend
+likewise follows the desktop's keyboard settings: it reads the
+compositor's `wl_keyboard.repeat_info` (e.g. KWin forwarding KDE
+Plasma's Keyboard KCM delay/rate — 300 ms / 40 repeats/s in the
+screenshot that motivated this) via wlgui's
+`wgui_window_key_repeat()` and programs the backend repeat timer
+with `setRepeatTiming(delay, 1000/rate)`; a rate of 0 disables
+repeat. Compositor-generated repeated key events, when a compositor
+sends them, still pass through and take over from the timer.

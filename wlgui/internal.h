@@ -51,6 +51,10 @@ struct wgui_window {
 	xdg_toplevel* toplevel = nullptr;
 	wl_keyboard* keyboard = nullptr;
 	wl_pointer* pointer = nullptr;
+	// Last wl_keyboard.repeat_info event (rate chars/sec, delay ms);
+	// -1 until the compositor sends one. Rate 0 = repeat disabled.
+	int repeatRate = -1;
+	int repeatDelay = -1;
 
 	wl_data_device_manager* dataManager = nullptr;
 	wl_data_device* dataDevice = nullptr;

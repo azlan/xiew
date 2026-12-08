@@ -846,8 +846,10 @@ void onKey(const wgui_key_event* event, void* userdata) {
 	}
 	// Compositor repeats arrive flagged (event->repeated); the
 	// backend passes them through and stops its own timer. Without
-	// compositor repeats, tickRepeat() in main() replays the held
-	// navigation key. Releases clear the held state.
+	// them (the classic Wayland model, e.g. KWin), tickRepeat() in
+	// main() replays the held navigation key at the timing from
+	// wl_keyboard.repeat_info — the user's KDE/desktop settings.
+	// Releases clear the held state.
 	app.editor.handleKey(translated);
 	finishEvent(app);
 }
@@ -1082,10 +1084,31 @@ int main(int argc, char** argv) {
 	wgui_window_set_poll_timeout(app.window, 16);
 
 	int result = 0;
+	int appliedRepeatRate = -2; // != any real rate, forces first apply
+	int appliedRepeatDelay = -1;
 	while (!app.editor.quitRequested()) {
 		if (!wgui_window_dispatch(app.window)) {
 			result = 1;
 			break;
+		}
+		// Adopt the compositor's repeat_info (sent once at keyboard
+		// creation, guaranteed before any key event, and again if
+		// the user changes settings): KDE's 300ms/40-per-sec becomes
+		// a 300ms delay / 25ms interval in the backend's timer.
+		// Rate 0 (repeat disabled in settings) turns repeat off.
+		int ratePerSec = -1, delayMs = -1;
+		if (wgui_window_key_repeat(app.window, &ratePerSec, &delayMs) &&
+			(ratePerSec != appliedRepeatRate ||
+				delayMs != appliedRepeatDelay)) {
+			appliedRepeatRate = ratePerSec;
+			appliedRepeatDelay = delayMs;
+			uint64_t intervalMs = ratePerSec > 0
+				? static_cast<uint64_t>(
+					(1000 + ratePerSec / 2) / ratePerSec)
+				: 0;
+			app.editor.setRepeatTiming(
+				delayMs > 0 ? static_cast<uint64_t>(delayMs) : 0,
+				intervalMs);
 		}
 		if (app.editor.tickRepeat(nowMsMono()))
 			finishEvent(app);

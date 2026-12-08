@@ -428,7 +428,10 @@ void keyboardModifiers(void* data, wl_keyboard*, unsigned int,
 	}
 }
 
-void keyboardRepeatInfo(void*, wl_keyboard*, int, int) {
+void keyboardRepeatInfo(void* data, wl_keyboard*, int rate, int delay) {
+	wgui_window* window = static_cast<wgui_window*>(data);
+	window->repeatRate = rate;
+	window->repeatDelay = delay;
 }
 
 wl_keyboard_listener keyboardListener = {

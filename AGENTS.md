@@ -67,7 +67,17 @@ timeout 8 wine64 build-win/xiew.exe build/xiew_backend_test_sample.bin         #
   set a short poll timeout (~16 ms), call `tickRepeat(nowMs)` in the
   dispatch loop, forward key releases to `keyReleased()`, and pass
   compositor repeats through flagged `repeat=true` (the backend then
-  disables its own 400 ms/55 ms timer). Win32 specifics: never call
+  disables its own timer). Wayland repeat specifics: KWin does not
+  generate repeated-key events for classic clients — it sends
+  `wl_keyboard.repeat_info(rate, delay)` reflecting the Plasma KCM
+  settings (verified live: `repeat_info(40, 300)`). wlgui stores it
+  (`wgui_window.repeatRate/repeatDelay`, public getter
+  `wgui_window_key_repeat()` — implement it in wlgui.cpp's
+  `extern "C"` block, not input.cpp's anonymous namespace); the
+  frontend applies changes via `Editor::setRepeatTiming(delay,
+  1000/rate rounded)`, rate 0 → interval 0 = repeat disabled.
+  Defaults stay 400/55 for frontends/compositors without repeat_info.
+  Win32 specifics: never call
   `tickRepeat()` — Windows supplies repeats itself at the user's OS
   delay/rate as `WM_KEYDOWN` with `repeat=true`, and a local timer
   would pre-empt that setting for the first ~500 ms; Ctrl+char combos
