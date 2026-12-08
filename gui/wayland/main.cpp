@@ -128,9 +128,17 @@ float hexCellX(const Layout& layout, int column) {
 }
 
 int offsetColumnWidth(const App& app) {
-	// Offset field shows 8 hex digits (DOS style).
-	(void)app;
-	return 8;
+	// Offset field shows at least 8 hex digits (DOS style); wide
+	// image bases (PE32+ 0x140000000) need one more.
+	if (!app.editor.hasExecutable())
+		return 8;
+	uint64_t maxVa = app.editor.executable().imageBase +
+		static_cast<uint64_t>(app.editor.size());
+	maxVa = std::max(maxVa, app.editor.executable().entryPoint);
+	int digits = 1;
+	for (uint64_t v = maxVa; v; v >>= 4)
+		++digits;
+	return std::max(8, digits);
 }
 
 Layout computeLayout(const App& app) {
@@ -138,7 +146,10 @@ Layout computeLayout(const App& app) {
 	int top = kTitleH + kTopBarH;
 	layout.editTop = top;
 	layout.rulerY = top;
-	layout.firstRowY = top + kRulerH;
+	// Hiew's default Hex screen has no ruler row: data starts right
+	// under the grey top bar. Code/Text keep a thin hint row.
+	int rulerH = app.editor.mode() == Mode::Hex ? 0 : kRulerH;
+	layout.firstRowY = top + rulerH;
 	int editBottom = app.height - kStatusH;
 	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
 
@@ -197,48 +208,41 @@ void syncViewport(App& app) {
 
 void drawTopBar(App& app, cairo_t* cr, const Layout& layout) {
 	int y = kTitleH;
-	fillRect(cr, 0, y, app.width, kTopBarH, kBarR, kBarG, kBarB);
-	std::string left = " xiew  Hex Editor";
-	std::string modeText = app.editor.modeName();
-	if (app.editor.mode() == Mode::Disasm)
-		modeText += std::string(" (") + app.editor.archName() + ")";
-	std::string right = modeText + " ";
-	drawText(cr, 0, y + kTopBarH - 6, left, 1, 1, 1);
+	// Hiew default: grey top bar, black text (filename/flags left,
+	// format + VA right). Falls back to maroon only with no file.
+	bool hasFile = app.editor.size() > 0;
+	double bgR = hasFile ? 0.75 : kBarR;
+	double bgG = hasFile ? 0.75 : kBarG;
+	double bgB = hasFile ? 0.75 : kBarB;
+	double fgR = hasFile ? 0.0 : 1.0;
+	double fgG = hasFile ? 0.0 : 1.0;
+	double fgB = hasFile ? 0.0 : 1.0;
+	fillRect(cr, 0, y, app.width, kTopBarH, bgR, bgG, bgB);
+	std::string left = app.editor.topBarLeft();
+	std::string right = app.editor.topBarRight();
+	if (app.editor.mode() == Mode::Disasm && !app.editor.hasExecutable())
+		right += std::string(" (") + app.editor.archName() + ")";
+	right += " ";
+	drawText(cr, 0, y + kTopBarH - 6, left, fgR, fgG, fgB);
 	cairo_text_extents_t extents;
 	cairo_text_extents(cr, right.c_str(), &extents);
 	drawText(cr, app.width - extents.x_advance - 8, y + kTopBarH - 6,
-		right, 1, 1, 1);
+		right, fgR, fgG, fgB);
 	(void)layout;
 }
 
 void drawRuler(App& app, cairo_t* cr, const Layout& layout) {
+	if (app.editor.mode() == Mode::Hex)
+		return; // Hiew default: no ruler row in Hex view
 	int y = layout.rulerY;
 	fillRect(cr, 0, y, app.width, kRulerH, 0.0, 0.45, 0.55);
-	std::string label = "Offset";
-	drawText(cr, layout.offsetX * app.cellW, y + kRulerH - 6, label,
-		kOffR, kOffG, kOffB);
-
 	if (app.editor.mode() == Mode::Disasm) {
 		drawText(cr, layout.disasmX * app.cellW, y + kRulerH - 6,
 			"Disassembly", kOffR, kOffG, kOffB);
 		return;
 	}
-	if (app.editor.mode() == Mode::Text) {
-		drawText(cr, layout.textX * app.cellW, y + kRulerH - 6,
-			"Text", kOffR, kOffG, kOffB);
-		return;
-	}
-
-	// Column numbers over each hex byte (units digit), DOS style.
-	for (int i = 0; i < layout.bytesPerRow; ++i) {
-		float x = hexCellX(layout, i) * app.cellW;
-		char digit = hexDigitChar(static_cast<unsigned int>(i) & 0xF);
-		std::string s(1, digit);
-		drawText(cr, x, y + kRulerH - 6, s, kOffR, kOffG, kOffB);
-	}
-	std::string asciiLabel = "ASCII";
-	drawText(cr, layout.asciiX * app.cellW, y + kRulerH - 6, asciiLabel,
-		kOffR, kOffG, kOffB);
+	drawText(cr, layout.textX * app.cellW, y + kRulerH - 6,
+		"Text", kOffR, kOffG, kOffB);
 }
 
 void drawRows(App& app, cairo_t* cr, const Layout& layout) {
@@ -258,11 +262,16 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				kSelR, kSelG, kSelB);
 		};
 
-		// Offset gutter shows file offset; executables also surface VA
-		// and section in the status line (backend view-model).
-		char offsetText[16];
-		std::snprintf(offsetText, sizeof(offsetText), "%08llX",
-			static_cast<unsigned long long>(line.offset));
+		// Offset gutter: Hiew shows ".VA:" for executables (dot =
+		// virtual address), plain offset otherwise.
+		char offsetText[24];
+		if (app.editor.hasExecutable()) {
+			std::snprintf(offsetText, sizeof(offsetText), ".%08llX:",
+				static_cast<unsigned long long>(line.address));
+		} else {
+			std::snprintf(offsetText, sizeof(offsetText), "%08llX:",
+				static_cast<unsigned long long>(line.offset));
+		}
 		drawText(cr, layout.offsetX * app.cellW, rowBottom - 5,
 			offsetText, kOffR, kOffG, kOffB);
 
@@ -312,7 +321,9 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			continue;
 		}
 
-		// Hex pane.
+		// Hex pane. Hiew groups bytes in fours separated by '-':
+		// "00 00 00 00-56 48 8B F4-48 83 …". hexCellX already leaves
+		// the separator cell; draw the dash in it.
 		for (size_t i = 0; i < line.length; ++i) {
 			size_t offset = static_cast<size_t>(line.offset) + i;
 			float cellX = hexCellX(layout, static_cast<int>(i));
@@ -329,6 +340,11 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				hexDigitChar(byte & 0xF), '\0' };
 			drawText(cr, cellX * app.cellW, rowBottom - 5, text,
 				kFgR, kFgG, kFgB);
+			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
+				float dashX = (cellX + 2) * app.cellW;
+				drawText(cr, dashX, rowBottom - 5, "-",
+					kFgR, kFgG, kFgB);
+			}
 		}
 
 		// ASCII pane.
@@ -357,14 +373,38 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 		drawText(cr, layout.offsetX * app.cellW,
 			layout.firstRowY + kRowH - 5, message, kFgR, kFgG, kFgB);
 	}
+
+	// Scrollbar arrows on the right edge (Hiew-style): up triangle at
+	// the top of the data area, down triangle at the bottom.
+	{
+		int x0 = app.width - 14;
+		int yTop = layout.firstRowY + 2;
+		int yBot = layout.firstRowY + layout.visibleRows * kRowH - 10;
+		if (yBot > yTop) {
+			auto arrow = [&](int cx, int cy, bool up) {
+				cairo_set_source_rgb(cr, kOffR, kOffG, kOffB);
+				cairo_move_to(cr, cx - 5, up ? cy + 5 : cy - 5);
+				cairo_line_to(cr, cx + 5, up ? cy + 5 : cy - 5);
+				cairo_line_to(cr, cx, up ? cy - 5 : cy + 5);
+				cairo_close_path(cr);
+				cairo_fill(cr);
+			};
+			arrow(x0 + 5, yTop, true);
+			arrow(x0 + 5, yBot, false);
+		}
+	}
 }
 
 void drawStatus(App& app, cairo_t* cr) {
 	int y = app.height - kStatusH;
 	fillRect(cr, 0, y, app.width, kStatusH, 0.0, 0.45, 0.55);
-	// In the F8 header dialog Hiew replaces the status line with the
-	// dialog's F-key bar (number in black, label in cyan).
+	// Hiew's main screen bottom line is an F-key bar. Transient
+	// messages (search found, block written, ...) still win for one
+	// keypress; otherwise show the main bar. The F8 header dialog
+	// swaps in its own bar via dialogKeyBar().
 	auto bar = app.editor.dialogKeyBar();
+	if (bar.empty() && app.editor.message().empty())
+		bar = app.editor.mainKeyBar();
 	if (!bar.empty()) {
 		float x = 2;
 		for (const auto& item : bar) {
@@ -402,7 +442,8 @@ void drawDialog(App& app, cairo_t* cr) {
 	std::string title = app.editor.dialogTitle();
 	std::string body = app.editor.dialogText();
 	bool isTextDialog = dialog == Dialog::Message ||
-		dialog == Dialog::Help || dialog == Dialog::Sections;
+		dialog == Dialog::Help || dialog == Dialog::Sections ||
+		dialog == Dialog::ModeMenu;
 
 	bool isHeader = dialog == Dialog::Sections;
 	int boxW, boxH;

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <fstream>
 
 namespace xiew {
 
@@ -99,7 +100,9 @@ void Editor::refreshExecutableMetadata() {
 	disasm64_ = executable_.is64Bit ||
 		(!executable_.valid() && disasm64_);
 	disasmCache_.clear();
-	disasmStartOffset_ = preferredDisasmStart();
+	// No entry-point anchoring here: code view anchors at the
+	// viewport top when entered (see setMode). Keep 0 until then.
+	disasmStartOffset_ = 0;
 	topInstr_ = 0;
 }
 
@@ -112,6 +115,11 @@ std::optional<uint64_t> Editor::addressForOffset(size_t offset) const {
 uint64_t Editor::displayAddressForOffset(size_t offset) const {
 	if (auto va = addressForOffset(offset))
 		return *va;
+	// Outside any section (PE/ELF headers): Hiew still shows VAs
+	// (imageBase + offset). Fall back to that so the gutter reads
+	// .00400000: instead of .00000000: for typical PE files.
+	if (executable_.valid() && executable_.imageBase != 0)
+		return executable_.imageBase + static_cast<uint64_t>(offset);
 	return static_cast<uint64_t>(offset);
 }
 
@@ -138,11 +146,12 @@ bool Editor::gotoEntryPoint() {
 		return false;
 	cursor_ = std::min(*entry, doc_.size() - 1);
 	clearSelection();
-	if (mode_ == Mode::Disasm) {
-		disasmStartOffset_ = *entry;
-		disasmCache_.clear();
-		topInstr_ = 0;
-	}
+	// Always re-anchor the disassembly at the entry point so the next
+	// code-view entry (or a visible code view) starts there. Plain
+	// mode switching anchors at the viewport top instead (setMode).
+	disasmStartOffset_ = *entry;
+	disasmCache_.clear();
+	topInstr_ = 0;
 	ensureVisible();
 	message_ = "Entry " + hexU64(executable_.entryPoint, true);
 	return true;
@@ -156,11 +165,9 @@ bool Editor::gotoSection(size_t sectionIndex) {
 		return false;
 	cursor_ = static_cast<size_t>(sec.fileOffset);
 	clearSelection();
-	if (mode_ == Mode::Disasm) {
-		disasmStartOffset_ = cursor_;
-		disasmCache_.clear();
-		topInstr_ = 0;
-	}
+	disasmStartOffset_ = cursor_;
+	disasmCache_.clear();
+	topInstr_ = 0;
 	ensureVisible();
 	message_ = "Section " + sec.name;
 	return true;
@@ -191,7 +198,8 @@ void Editor::resetAfterOpen() {
 	editSnapshot_.reset();
 	history_.clear();
 	disasmCache_.clear();
-	disasmStartOffset_ = preferredDisasmStart();
+	disasmStartOffset_ = 0;
+	headerPage_ = 0;
 	sectionsDialogIndex_ = 0;
 	lastSearch_.clear();
 	message_.clear();
@@ -218,15 +226,74 @@ const char* Editor::modeName() const {
 }
 
 std::string Editor::titleText() const {
+	if (executable_.valid()) {
+		// Hiewix top bar: "PE .00400000" style format + VA marker.
+		std::string fmt = executable_.format ==
+				ExecutableFormat::Elf ? "ELF" : "PE";
+		char buf[64];
+		uint64_t va = displayAddressForOffset(cursor_);
+		std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
+			static_cast<unsigned long long>(va));
+		std::string title = buf;
+		if (doc_.modified())
+			title += " [+modified]";
+		return title;
+	}
 	std::string name = doc_.path().empty() ? "[noname]" : doc_.path();
-	std::string title = "xiew - Hex Editor";
-	if (!doc_.path().empty())
-		title += " - " + name;
-	if (executable_.valid())
-		title += " [" + executable_.description + "]";
+	std::string title = name;
 	if (doc_.modified())
 		title += " [+modified]";
 	return title;
+}
+
+// Filename (basename) and flag letters for the Hiew-style top bar.
+namespace {
+std::string baseName(const std::string& path) {
+	size_t slash = path.find_last_of("/\\");
+	return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+} // namespace
+
+std::string Editor::topBarLeft() const {
+	std::string name = doc_.path().empty() ? "[noname]"
+		: baseName(doc_.path());
+	std::string out = " " + name;
+	// Hiew flags: F = edit mode, R = read-only, O/W in insert/overwrite
+	// (xiew is overwrite-only), '+' = modified.
+	if (editMode_)
+		out += " F";
+	if (!editMode_)
+		out += " R";
+	if (anchor_)
+		out += " *";
+	if (doc_.modified())
+		out += " [+]";
+	// Bookmark stack dashes, one per saved location (max 8 shown).
+	if (!history_.empty()) {
+		out += "  ";
+		size_t n = std::min<size_t>(history_.size(), 8);
+		for (size_t i = 0; i < n; ++i)
+			out += "-";
+	}
+	return out;
+}
+
+std::string Editor::topBarRight() const {
+	if (!executable_.valid())
+		return modeName();
+	std::string fmt = executable_.format == ExecutableFormat::Elf
+		? "ELF" : "PE";
+	char buf[96];
+	uint64_t va = displayAddressForOffset(cursor_);
+	std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
+		static_cast<unsigned long long>(va));
+	std::string out = buf;
+	if (const SectionInfo* sec =
+		executable_.sectionForOffset(cursor_)) {
+		out += " | ";
+		out += sec->name;
+	}
+	return out;
 }
 
 std::string Editor::statusLine() const {
@@ -284,6 +351,9 @@ std::string Editor::dialogTitle() const {
 	case Dialog::SaveAs: return "Save As";
 	case Dialog::Sections: return executable_.description.empty()
 		? "Headers" : executable_.description;
+	case Dialog::WriteBlock: return "Write block";
+	case Dialog::ModeMenu: return "Mode";
+	case Dialog::OpenFile: return "Open file";
 	case Dialog::Message: return "xiew";
 	case Dialog::Help: return "Help";
 	case Dialog::Quit: return "Quit";
@@ -300,6 +370,10 @@ std::string Editor::dialogPrompt() const {
 		return "Hex pattern (e.g. DE AD BE EF), Enter=search next: ";
 	case Dialog::SaveAs:
 		return "File name (Enter=save, Esc=cancel): ";
+	case Dialog::WriteBlock:
+		return "Write block to file (Enter=write, Esc=cancel): ";
+	case Dialog::OpenFile:
+		return "Open file (Enter=open, Esc=cancel): ";
 	default:
 		return "";
 	}
@@ -309,6 +383,23 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 	if (dialog_ != Dialog::Sections)
 		return {};
 	bool pe = executable_.format == ExecutableFormat::Pecoff;
+	if (headerPage_ == 1) {
+		// Section/object table page (Hiewix F6 inside F8).
+		return {
+			{ 1, "Help", pe },
+			{ 2, "Flags", false },
+			{ 3, "Edit", true },
+			{ 4, "GoHdr", false },
+			{ 5, "Entry", true },
+			{ 6, "ObjTbl", true },
+			{ 7, "Import", pe },
+			{ 8, "OldHdr", pe },
+			{ 9, "Export", pe },
+			{ 10, "Dir", true },
+			{ 11, "Tls", pe },
+			{ 12, "Resour", pe },
+		};
+	}
 	return {
 		{ 1, "Help", pe },
 		{ 2, "Flags", false },
@@ -326,6 +417,7 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 }
 
 void Editor::openHeaderDialog() {
+	headerPage_ = 0;
 	sectionsDialogIndex_ = 0;
 	if (const SectionInfo* current =
 		executable_.sectionForOffset(cursor_)) {
@@ -336,6 +428,33 @@ void Editor::openHeaderDialog() {
 }
 
 std::string Editor::dialogText() const {
+	if (dialog_ == Dialog::Sections && headerPage_ == 1) {
+		if (!executable_.valid())
+			return "Not an ELF or PE file.";
+		// Section/object table page (Hiewix F8 then F6): one row per
+		// section, selected row marked '>'. Full list (frontend
+		// scrolls/clips); fields mirror section headers / segments.
+		std::string out = executable_.description + "\n\n";
+		out += "Name         VA           VirtSize     FileOff      FileSize   Attrs\n";
+		char buf[256];
+		for (size_t i = 0; i < executable_.sections.size(); ++i) {
+			const SectionInfo& sec = executable_.sections[i];
+			char marker = i == sectionsDialogIndex_ ? '>' : ' ';
+			std::snprintf(buf, sizeof(buf),
+				"%c %-12s %08llX     %08llX     %08llX     %08llX   %s%s%s\n",
+				marker, sec.name.c_str(),
+				static_cast<unsigned long long>(sec.virtualAddress),
+				static_cast<unsigned long long>(sec.virtualSize),
+				static_cast<unsigned long long>(sec.fileOffset),
+				static_cast<unsigned long long>(sec.fileSize),
+				sec.executable ? "X" : "-",
+				sec.writable ? "W" : "-",
+				sec.readable ? "R" : "-");
+			out += buf;
+		}
+		out += "\nUp/Down/PgUp/PgDn select, Enter jump, F8 fields, Esc close";
+		return out;
+	}
 	if (dialog_ == Dialog::Sections) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
@@ -386,6 +505,15 @@ std::string Editor::dialogText() const {
 		}
 		out += "\nUp/Down select, Enter jump, Esc close";
 		return out;
+	}
+	if (dialog_ == Dialog::ModeMenu) {
+		auto mark = [&](Mode m) {
+			return mode_ == m ? "> " : "  ";
+		};
+		return std::string(mark(Mode::Hex)) + "Hex\n" +
+			mark(Mode::Disasm) + "Code (disassembly)\n" +
+			mark(Mode::Text) + "Text\n\n" +
+			"Up/Down + Enter to select, Esc close";
 	}
 	if (dialog_ == Dialog::Message)
 		return messageText_;
@@ -574,7 +702,7 @@ void Editor::moveInstrBy(long long delta, const KeyEvent& event) {
 	if (doc_.empty())
 		return;
 	if (!event.shift)
-		clearSelection();
+		clearSelectionUnlessBlock();
 	else if (!anchor_)
 		anchor_ = cursor_;
 	size_t index = instrIndexForOffset(cursor_);
@@ -628,12 +756,19 @@ void Editor::ensureDisasmVisible() {
 	if (mode_ != Mode::Disasm || visibleRows_ <= 0)
 		return;
 	size_t index = instrIndexForOffset(cursor_);
+	// The first visible instruction is always instruction 0 of the
+	// current anchor: decoding is anchored at disasmStartOffset_
+	// (viewport top on entering code view, entry point only via
+	// explicit gotoEntryPoint/F8+F5). Cursor movement scrolls by
+	// adjusting which instruction is at the top only when the cursor
+	// would leave the page; in practice topInstr_ stays 0 until the
+	// cursor walks past one page, then follows it.
 	if (index < topInstr_)
 		topInstr_ = index;
 	if (index >= topInstr_ + static_cast<size_t>(visibleRows_))
 		topInstr_ = index - static_cast<size_t>(visibleRows_) + 1;
-	// Decode a full page past the cursor so the view is never blank
-	// below the cursor instruction.
+	// Decode a full page past the top visible instruction so the view
+	// is never blank below the first row.
 	ensureDisasmCount(topInstr_ + static_cast<size_t>(visibleRows_));
 }
 
@@ -672,7 +807,7 @@ void Editor::moveBy(long long delta, const KeyEvent& event) {
 	if (doc_.empty())
 		return;
 	if (!event.shift)
-		clearSelection();
+		clearSelectionUnlessBlock();
 	if (event.shift && !anchor_)
 		anchor_ = cursor_;
 
@@ -756,21 +891,83 @@ void Editor::scrollLines(int delta) {
 }
 
 void Editor::toggleMode() {
-	if (mode_ == Mode::Hex) {
-		mode_ = Mode::Disasm;
-		if (executable_.valid()) {
-			disasmStartOffset_ = preferredDisasmStart();
-			disasmCache_.clear();
-			topInstr_ = 0;
+	if (mode_ == Mode::Hex)
+		setMode(Mode::Disasm);
+	else if (mode_ == Mode::Disasm)
+		setMode(Mode::Text);
+	else
+		setMode(Mode::Hex);
+}
+
+void Editor::setMode(Mode mode) {
+	Mode previous = mode_;
+	mode_ = mode;
+	if (mode_ == Mode::Disasm && previous != Mode::Disasm) {
+		// Hiew decodes code view starting from the first offset shown
+		// in the current viewport (top of the hex/text screen). The
+		// one exception is an explicit gotoEntryPoint() (F8+F5),
+		// which pre-anchors disasmStartOffset_ at the entry point
+		// while still in hex view; respect that anchor.
+		size_t entryAnchor = 0;
+		bool haveEntryAnchor = false;
+		if (auto entry = entryFileOffset()) {
+			entryAnchor = *entry;
+			haveEntryAnchor = (disasmStartOffset_ == entryAnchor &&
+				disasmCache_.empty() && cursor_ == entryAnchor);
 		}
-	} else if (mode_ == Mode::Disasm) {
-		mode_ = Mode::Text;
-		asciiFocus_ = true;
-	} else {
-		mode_ = Mode::Hex;
+		if (!haveEntryAnchor)
+			disasmStartOffset_ = topOffset_;
+		disasmCache_.clear();
+		topInstr_ = 0;
+		if (cursor_ < disasmStartOffset_)
+			cursor_ = disasmStartOffset_;
 	}
+	if (mode_ == Mode::Text)
+		asciiFocus_ = true;
+	// Hiew switch: keep block anchor across mode changes is wrong;
+	// selection clears, cursor stays.
 	clearSelection();
 	ensureVisible();
+}
+
+bool Editor::writeBlockTo(const std::string& path) {
+	if (path.empty() || doc_.empty())
+		return false;
+	size_t lo = cursor_, hi = cursor_;
+	if (anchor_) {
+		lo = std::min(*anchor_, cursor_);
+		hi = std::max(*anchor_, cursor_);
+	}
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	if (!out)
+		return false;
+	out.write(reinterpret_cast<const char*>(
+		doc_.data().data() + lo),
+		static_cast<std::streamsize>(hi - lo + 1));
+	out.flush();
+	return static_cast<bool>(out);
+}
+
+std::vector<Editor::KeyBarItem> Editor::mainKeyBar() const {
+	if (editMode_) {
+		// Hiew edit-mode bar (Save on F9). Labels are short forms.
+		return {
+			{ 1, "Help", true }, { 2, "PutBlk", true },
+			{ 3, "Edit", true }, { 4, "Mode", true },
+			{ 5, "Goto", true }, { 6, "Refer", true },
+			{ 7, "Search", true }, { 8, "Header", true },
+			{ 9, "Save", true }, { 10, "Quit", true },
+			{ 11, "Hem", false }, { 12, "Names", false },
+		};
+	}
+	return {
+		{ 1, "Help", true }, { 2, "PutBlk", true },
+		{ 3, "Edit", true }, { 4, "Mode", true },
+		{ 5, "Goto", true }, { 6, "Refer", true },
+		{ 7, "Search", true }, { 8, "Header", true },
+		{ 9, "Files", true }, { 10, "Quit", true },
+		{ 11, "Hem", false }, { 12, "Names", false },
+	};
 }
 
 // editorModeReadOnly()/editEnabled() are inline in the header (read/edit
@@ -984,6 +1181,20 @@ void Editor::submitDialog() {
 		if (!gotoSection(sectionsDialogIndex_))
 			message_ = "Section has no file bytes";
 		break;
+	case Dialog::WriteBlock:
+		if (writeBlockTo(input))
+			message_ = "Block written to " + input;
+		else
+			showMessage("Cannot write block to: " + input);
+		break;
+	case Dialog::OpenFile:
+		if (!input.empty() && openFile(input))
+			message_ = "Opened " + input;
+		else
+			showMessage("Cannot open: " + input);
+		break;
+	case Dialog::ModeMenu:
+		break;
 	case Dialog::Quit:
 		quitRequested_ = true;
 		break;
@@ -1023,8 +1234,20 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			closeDialog();
 			gotoEntryPoint();
 			return;
+		case Key::F2:
+			if (headerPage_ == 1) {
+				headerPage_ = 0;
+				return;
+			}
+			openDialog(Dialog::WriteBlock,
+				doc_.path().empty() ? std::string()
+					: doc_.path() + ".blk");
+			return;
 		case Key::F6:
-			message_ = "Sections listed below";
+			if (headerPage_ == 0)
+				headerPage_ = 1;
+			else
+				message_ = "Section table";
 			return;
 		case Key::F7:
 			if (!executable_.dataDirectories.empty() &&
@@ -1036,6 +1259,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				showMessage("No import directory");
 			return;
 		case Key::F8:
+			if (headerPage_ == 1) {
+				headerPage_ = 0;
+				return;
+			}
 			showMessage("Original header view");
 			return;
 		case Key::F9:
@@ -1051,10 +1278,28 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			requestQuit();
 			return;
 		case Key::F11:
-			showMessage("HEM plugins are not supported yet");
+			showMessage(headerPage_ == 1
+				? "TLS directory not available yet"
+				: "HEM plugins are not supported yet");
 			return;
 		case Key::F12:
 			showMessage("Resource directory not available yet");
+			return;
+		case Key::PageUp:
+			if (count) {
+				size_t page = std::max<size_t>(
+					1, static_cast<size_t>(visibleRows_));
+				sectionsDialogIndex_ = sectionsDialogIndex_ > page
+					? sectionsDialogIndex_ - page : 0;
+			}
+			return;
+		case Key::PageDown:
+			if (count) {
+				size_t page = std::max<size_t>(
+					1, static_cast<size_t>(visibleRows_));
+				sectionsDialogIndex_ = std::min(
+					sectionsDialogIndex_ + page, count - 1);
+			}
 			return;
 		case Key::Up:
 			if (count)
@@ -1072,6 +1317,42 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				if (idx < count)
 					sectionsDialogIndex_ = idx;
 			}
+			return;
+		default:
+			return;
+		}
+	}
+	if (dialog_ == Dialog::ModeMenu) {
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter:
+			closeDialog();
+			setMode(sectionsDialogIndex_ == 0 ? Mode::Hex
+				: sectionsDialogIndex_ == 1 ? Mode::Disasm
+				: Mode::Text);
+			return;
+		case Key::Up:
+			sectionsDialogIndex_ =
+				(sectionsDialogIndex_ + 2) % 3;
+			return;
+		case Key::Down:
+		case Key::Char:
+			if (event.key == Key::Char &&
+				(event.ch == U'1' || event.ch == U'2' ||
+				 event.ch == U'3')) {
+				sectionsDialogIndex_ =
+					static_cast<size_t>(event.ch - U'1');
+				closeDialog();
+				setMode(sectionsDialogIndex_ == 0 ? Mode::Hex
+					: sectionsDialogIndex_ == 1
+						? Mode::Disasm
+						: Mode::Text);
+				return;
+			}
+			sectionsDialogIndex_ =
+				(sectionsDialogIndex_ + 1) % 3;
 			return;
 		default:
 			return;
@@ -1153,8 +1434,17 @@ void Editor::handleKey(const KeyEvent& event) {
 	case Key::F1:
 		openDialog(Dialog::Help);
 		return;
+	case Key::F2:
+		openDialog(Dialog::WriteBlock,
+			doc_.path().empty() ? std::string() : doc_.path() + ".blk");
+		return;
 	case Key::F3:
 		enterEditMode();
+		return;
+	case Key::F4:
+		sectionsDialogIndex_ = mode_ == Mode::Hex ? 0
+			: mode_ == Mode::Disasm ? 1 : 2;
+		openDialog(Dialog::ModeMenu);
 		return;
 	case Key::F5:
 		// Hiew's F8 then F5 idiom: in the headers dialog F5 jumps to
@@ -1189,10 +1479,19 @@ void Editor::handleKey(const KeyEvent& event) {
 		if (editMode_)
 			exitEditMode(true);
 		else
-			saveOrPrompt();
+			openDialog(Dialog::OpenFile, doc_.path());
 		return;
 	case Key::F10:
-		openDialog(Dialog::SaveAs, doc_.path());
+		if (editMode_)
+			openDialog(Dialog::SaveAs, doc_.path());
+		else
+			requestQuit();
+		return;
+	case Key::F11:
+		showMessage("HEM plugins are not supported yet");
+		return;
+	case Key::F12:
+		showMessage("Names window is not supported yet");
 		return;
 	case Key::Escape:
 		if (editMode_)
@@ -1214,7 +1513,7 @@ void Editor::handleKey(const KeyEvent& event) {
 
 	if (event.ctrl && event.key == Key::Home) {
 		if (!event.shift)
-			clearSelection();
+			clearSelectionUnlessBlock();
 		else if (!anchor_)
 			anchor_ = cursor_;
 		cursor_ = 0;
@@ -1223,7 +1522,7 @@ void Editor::handleKey(const KeyEvent& event) {
 	}
 	if (event.ctrl && event.key == Key::End) {
 		if (!event.shift)
-			clearSelection();
+			clearSelectionUnlessBlock();
 		else if (!anchor_)
 			anchor_ = cursor_;
 		cursor_ = doc_.size() - 1;
@@ -1321,7 +1620,7 @@ void Editor::handleKey(const KeyEvent& event) {
 		cursor_ = (cursor_ / static_cast<size_t>(bpr)) *
 			static_cast<size_t>(bpr);
 		if (!event.shift)
-			clearSelection();
+			clearSelectionUnlessBlock();
 		ensureVisible();
 		return;
 	case Key::End: {
@@ -1332,7 +1631,7 @@ void Editor::handleKey(const KeyEvent& event) {
 		cursor_ = std::min(rowStart + static_cast<size_t>(bpr) - 1,
 			doc_.size() - 1);
 		if (!event.shift)
-			clearSelection();
+			clearSelectionUnlessBlock();
 		ensureVisible();
 		return;
 	}
@@ -1380,6 +1679,10 @@ void Editor::handleKey(const KeyEvent& event) {
 				message_ = "Block start at " + hexOffset(cursor_);
 			} else {
 				message_ = "Block marked";
+				// Second '*' closes in Hiew; keep the selection
+				// visible but remember it is closed so the next
+				// '*' starts a new block.
+				blockStart_ = cursor_;
 			}
 			return;
 		}

@@ -30,6 +30,9 @@ enum class Dialog {
 	Search,
 	SaveAs,
 	Sections,
+	WriteBlock,
+	ModeMenu,
+	OpenFile,
 	Message,
 	Help,
 	Quit
@@ -71,6 +74,11 @@ public:
 	bool gotoEntryPoint();
 	bool gotoSection(size_t sectionIndex);
 	size_t sectionsDialogIndex() const { return sectionsDialogIndex_; }
+	// F8 dialog page: 0 = header fields, 1 = section/object table (F6).
+	int headerPage() const { return headerPage_; }
+	bool inSectionTable() const {
+		return dialog_ == Dialog::Sections && headerPage_ == 1;
+	}
 
 	// --- viewport (frontend reports its cell geometry) --------------
 	void setViewport(int bytesPerRow, int visibleRows);
@@ -104,8 +112,16 @@ public:
 	};
 	std::vector<KeyBarItem> dialogKeyBar() const;
 	bool inHeaderDialog() const { return dialog_ == Dialog::Sections; }
+	// Main-screen (no dialog) F-key bar, Hiew read/edit variants.
+	std::vector<KeyBarItem> mainKeyBar() const;
+	// Top-bar flag letters for the frontend: F=edit, R=read-only,
+	// O=overwrite... kept short; offset display mode follows VA.
+	char addressingMode() const { return 'F'; }
 
 	std::string titleText() const;
+	// Hiew-style top bar pieces (frontend renders them grey-on-grey):
+	std::string topBarLeft() const; // filename/flags/bookmarks
+	std::string topBarRight() const; // format + current VA / section
 	std::string statusLine() const;
 	const std::string& message() const { return message_; }
 	void setMessage(const std::string& text) { message_ = text; }
@@ -136,6 +152,13 @@ private:
 	void moveBy(long long delta, const KeyEvent& event);
 	void ensureVisible();
 	void clearSelection() { anchor_.reset(); pendingNibble_ = -1; }
+	// Shift-clear helper: plain moves keep a '*' block (Hiew: '*',
+	// move, '*' again). Only an explicit '*' press or mode/search
+	// jumps clear it; ordinary arrows leave the block in place.
+	void clearSelectionUnlessBlock() {
+		if (!anchor_)
+			pendingNibble_ = -1;
+	}
 	void requestQuit();
 
 	// dialogs
@@ -152,6 +175,8 @@ private:
 	}
 
 	void toggleMode();
+	void setMode(Mode mode);
+	bool writeBlockTo(const std::string& path);
 	void saveOrPrompt();
 	bool doSave();
 	void enterEditMode();
@@ -201,6 +226,7 @@ private:
 	Dialog dialog_ = Dialog::None;
 	std::string dialogInput_;
 	size_t sectionsDialogIndex_ = 0; // selection in the Sections dialog
+	int headerPage_ = 0; // F8 dialog: 0 fields, 1 section table (F6)
 	std::string messageText_; // body of Message/Help dialogs
 
 	std::string message_; // transient status-bar message

@@ -271,7 +271,51 @@ int main(int argc, char** argv) {
 			"Ctrl+C copies 3 bytes as hex");
 	}
 
-	// Save and reload (Hiew F9 = save; in edit mode it also exits).
+	// Hiew default-view keys.
+	{
+		auto bar = editor.mainKeyBar();
+		check(bar.size() == 12 && bar[1].label == "PutBlk" &&
+			bar[3].label == "Mode" && bar[7].label == "Header",
+			"main key bar labels");
+		// '*' block survives plain arrow navigation.
+		editor.setCursorOffset(2);
+		editor.handleKey(ch(U'*'));
+		check(editor.blockActive(), "'*' starts block");
+		editor.handleKey(key(xiew::Key::Right));
+		editor.handleKey(key(xiew::Key::Right));
+		check(editor.isSelected(2) && editor.isSelected(4),
+			"block survives arrow moves");
+		// F2 writes the block.
+		editor.handleKey(key(xiew::Key::F2));
+		check(editor.dialog() == xiew::Dialog::WriteBlock,
+			"F2 opens WriteBlock");
+		for (int i = 0; i < 256; ++i)
+			editor.handleKey(key(xiew::Key::Backspace));
+		for (char c : std::string(samplePath + ".blk"))
+			editor.handleKey(ch(static_cast<char32_t>(c)));
+		editor.handleKey(key(xiew::Key::Enter));
+		check(editor.dialog() == xiew::Dialog::None,
+			"F2 writes block and closes");
+		// F4 mode menu jumps straight to a view.
+		editor.handleKey(key(xiew::Key::F4));
+		check(editor.dialog() == xiew::Dialog::ModeMenu,
+			"F4 opens mode menu");
+		editor.handleKey(key(xiew::Key::Down));
+		editor.handleKey(key(xiew::Key::Enter));
+		check(editor.mode() == xiew::Mode::Disasm,
+			"F4 menu selects Code view");
+		editor.handleKey(key(xiew::Key::Enter));
+		editor.handleKey(key(xiew::Key::Enter));
+		check(editor.mode() == xiew::Mode::Hex, "back to Hex view");
+		// F10 in read mode quits; F9 in read mode opens Files.
+		editor.handleKey(key(xiew::Key::F10));
+		check(editor.quitRequested() || editor.dialog() ==
+			xiew::Dialog::Quit, "F10 read mode quits");
+		editor.handleKey(key(xiew::Key::Escape));
+	}
+
+	// Save and reload (Hiew F9 in edit mode = save + exit).
+	editor.handleKey(key(xiew::Key::F3));
 	editor.handleKey(key(xiew::Key::F9));
 	check(editor.dialog() == xiew::Dialog::None, "F9 shows no dialog");
 	check(!editor.modified(), "F9 saves (modified cleared)");
@@ -308,20 +352,30 @@ int main(int argc, char** argv) {
 		check(elf.openFile(elfPath), "open ELF");
 		check(elf.hasExecutable(), "editor parses ELF");
 		check(elf.disasm64(), "ELF selects x86-64 disasm");
-		check(elf.gotoEntryPoint(), "gotoEntryPoint on ELF");
-		check(elf.cursorOffset() == 0x1000, "entry file offset");
+		// Code view anchors at the viewport top (Hiew); an explicit
+		// gotoEntryPoint() pre-anchors at the entry point instead.
 		elf.handleKey(key(xiew::Key::Enter));
 		check(elf.mode() == xiew::Mode::Disasm, "ELF disasm mode");
 		auto lines = elf.visibleLines();
-		check(!lines.empty() && lines[0].offset == 0x1000 &&
-			lines[0].isEntryPoint, "ELF disasm starts at entry");
-		check(lines[0].address == 0x401000, "ELF disasm shows VA");
+		check(!lines.empty() && lines[0].offset == 0,
+			"ELF disasm starts at viewport top");
+		elf.handleKey(key(xiew::Key::Enter)); // Text
+		elf.handleKey(key(xiew::Key::Enter)); // Hex
+		check(elf.gotoEntryPoint(), "gotoEntryPoint on ELF");
+		check(elf.cursorOffset() == 0x1000, "entry file offset");
+		// F8+F5 re-anchors disassembly at the entry point.
 		elf.handleKey(key(xiew::Key::F8));
 		check(elf.dialog() == xiew::Dialog::Sections,
 			"F8 opens headers/sections dialog");
 		check(elf.dialogText().find("LOAD0") != std::string::npos,
 			"sections dialog lists segment");
-		elf.handleKey(key(xiew::Key::Escape));
+		elf.handleKey(key(xiew::Key::F5));
+		check(elf.cursorOffset() == 0x1000, "F8+F5 jumps to ELF entry");
+		elf.handleKey(key(xiew::Key::Enter));
+		lines = elf.visibleLines();
+		check(!lines.empty() && lines[0].offset == 0x1000 &&
+			lines[0].isEntryPoint, "ELF disasm re-anchors at entry");
+		check(lines[0].address == 0x401000, "ELF disasm shows VA");
 	}
 
 	// --- PE32+ -------------------------------------------------------
@@ -357,16 +411,29 @@ int main(int argc, char** argv) {
 		pe.setViewport(16, 24);
 		check(pe.openFile(pePath), "open PE");
 		check(pe.hasExecutable(), "editor parses PE");
-		check(pe.gotoEntryPoint(), "gotoEntryPoint on PE");
-		check(pe.cursorOffset() == 0x200, "PE entry file offset");
+		// Code view anchors at the viewport top (Hiew).
 		pe.handleKey(key(xiew::Key::Enter));
 		auto lines = pe.visibleLines();
+		check(!lines.empty() && lines[0].offset == 0,
+			"PE disasm starts at viewport top");
+		pe.handleKey(key(xiew::Key::Enter)); // Text
+		pe.handleKey(key(xiew::Key::Enter)); // Hex
+		check(pe.gotoEntryPoint(), "gotoEntryPoint on PE");
+		check(pe.cursorOffset() == 0x200, "PE entry file offset");
+		// F8+F5 re-anchors at the entry point with VA + section.
+		pe.handleKey(key(xiew::Key::F8));
+		pe.handleKey(key(xiew::Key::F5));
+		check(pe.cursorOffset() == 0x200, "F8+F5 jumps to PE entry");
+		pe.handleKey(key(xiew::Key::Enter)); // Hex -> Disasm
+		lines = pe.visibleLines();
 		check(!lines.empty() && lines[0].offset == 0x200 &&
-			lines[0].isEntryPoint, "PE disasm starts at entry");
+			lines[0].isEntryPoint, "PE disasm re-anchors at entry");
 		check(lines[0].address == 0x140001000ULL,
 			"PE disasm shows VA");
 		check(lines[0].sectionName == ".text",
 			"PE disasm knows section");
+		pe.handleKey(key(xiew::Key::Enter)); // Text
+		pe.handleKey(key(xiew::Key::Enter)); // Hex
 		// F5 with a VA jumps by address, not by offset.
 		pe.handleKey(key(xiew::Key::F5));
 		for (int i = 0; i < 16; ++i)
@@ -394,6 +461,22 @@ int main(int argc, char** argv) {
 		check(pe.dialog() == xiew::Dialog::Quit ||
 			pe.quitRequested(), "F10 in header requests quit");
 		pe.handleKey(key(xiew::Key::Escape)); // cancel quit
+		// F6 inside F8: section/object table page (Hiewix).
+		pe.handleKey(key(xiew::Key::F8));
+		check(pe.dialog() == xiew::Dialog::Sections && !pe.inSectionTable(),
+			"F8 opens on header fields page");
+		pe.handleKey(key(xiew::Key::F6));
+		check(pe.inSectionTable(), "F6 opens section table");
+		check(pe.dialogText().find(".text") != std::string::npos,
+			"section table lists .text");
+		auto tableBar = pe.dialogKeyBar();
+		check(tableBar.size() == 12 && tableBar[9].label == "Dir" &&
+			tableBar[5].label == "ObjTbl",
+			"section table key bar");
+		pe.handleKey(key(xiew::Key::Enter)); // jump to selected section
+		check(pe.dialog() == xiew::Dialog::None &&
+			pe.cursorOffset() == 0x200,
+			"Enter in section table jumps to section");
 	}
 
 	if (failures) {
