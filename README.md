@@ -218,7 +218,7 @@ extension, using a small bounds-checked parser in the backend
   screen to the target), decoding with the file's architecture
   (x86 vs x86-64; `Ctrl+F1` cycles 16/32/64). Consecutive `90` bytes
   pack into a single `nop` row.
-- `F8` opens the header dialog with Hiewix's bottom F-key bar:
+- `F8` opens the header dialog with Hiew's bottom F-key bar:
   `F1` Help, `F3` Edit header, `F5` Entry, `F6` Sections/ObjTbl,
   `F7` Imports, `F10` Quit. `F6` shows the section table and `F7`
   the PE import table (`ordinal Name | DLL`, `F3`/`F4`/`F5` sort

@@ -586,7 +586,7 @@ void drawDialog(App& app, cairo_t* cr) {
 	}
 
 	if (isImport || isFiles) {
-		// Import table (Hiewix F8 -> F7): teal panel, double border,
+		// Import table (Hiew F8 -> F7): teal panel, double border,
 		// dark-blue text; selected row black-on-white (handled in the
 		// text loop below via the '>' marker).
 		fillRect(cr, boxX, boxY, boxW, boxH, 0.0, 0.55, 0.55);
@@ -611,7 +611,7 @@ void drawDialog(App& app, cairo_t* cr) {
 			drawText(cr, boxX + 16, boxY + 12, shown, 0.0, 0.0, 0.35);
 		}
 	} else if (isHeader) {
-		// Hiewix header dialog: light grey panel, double border,
+		// Hiew header dialog: light grey panel, double border,
 		// no title strip. The hex/code view stays visible around it.
 		fillRect(cr, boxX, boxY, boxW, boxH, 0.75, 0.75, 0.75);
 		cairo_set_source_rgb(cr, 0, 0, 0);
@@ -641,7 +641,7 @@ void drawDialog(App& app, cairo_t* cr) {
 	if (isTextDialog) {
 		// Lines with optional leading '>' selection marker (used by
 		// the section/import tables): draw the row, highlighting the
-		// selected import/header row black-on-white like Hiewix.
+		// selected import/header row black-on-white like Hiew.
 		// Compute the visible window so the selection stays on screen.
 		std::vector<std::string> allLines;
 		{

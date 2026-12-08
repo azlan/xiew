@@ -1574,7 +1574,7 @@ const char* formatName(ExecutableFormat f) {
 
 std::string Editor::titleText() const {
 	if (executable_.valid()) {
-		// Hiewix top bar: "PE .00400000" style format + VA marker.
+		// Hiew top bar: "PE .00400000" style format + VA marker.
 		std::string fmt = formatName(executable_.format);
 		char buf[64];
 		uint64_t va = displayAddressForOffset(cursor_);
@@ -2043,7 +2043,7 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 		};
 	}
 	if (headerPage_ == 2) {
-		// Import table page (Hiewix F8 -> F7).
+		// Import table page (Hiew F8 -> F7).
 		return {
 			{ 1, "Help", pe },
 			{ 2, "", false },
@@ -2060,7 +2060,7 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 		};
 	}
 	if (headerPage_ == 1) {
-		// Section/object table page (Hiewix F6 inside F8).
+		// Section/object table page (Hiew F6 inside F8).
 		return {
 			{ 1, "Help", pe },
 			{ 2, "Flags", false },
@@ -2473,7 +2473,7 @@ std::string Editor::dialogText() const {
 	if (dialog_ == Dialog::Sections && headerPage_ == 2) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
-		// Import table (Hiewix F8 -> F7): "ordinal Name | DLL" in
+		// Import table (Hiew F8 -> F7): "ordinal Name | DLL" in
 		// the active sort/filter order (see importOrder()).
 		std::vector<size_t> order = importOrder();
 		auto& imps = executable_.imports;
@@ -2516,7 +2516,7 @@ std::string Editor::dialogText() const {
 	if (dialog_ == Dialog::Sections && headerPage_ == 1) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
-		// Section/object table page (Hiewix F8 then F6): one row per
+		// Section/object table page (Hiew F8 then F6): one row per
 		// section, selected row marked '>'. Full list (frontend
 		// scrolls/clips); fields mirror section headers / segments.
 		std::string out = executable_.description + "\n\n";
@@ -2543,7 +2543,7 @@ std::string Editor::dialogText() const {
 	if (dialog_ == Dialog::Sections) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
-		// Header fields (two columns), like the Hiewix F8 dialog.
+		// Header fields (two columns), like the Hiew F8 dialog.
 		std::string out;
 		auto pad = [](const std::string& s, size_t width) {
 			return s.size() < width
@@ -6048,7 +6048,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		}
 	}
 	if (dialog_ == Dialog::Sections) {
-		// Hiewix F8 dialog keys (bottom bar): F1 Help, F3 Edit header,
+		// Hiew F8 dialog keys (bottom bar): F1 Help, F3 Edit header,
 		// F5 Entry, F6 Sections, F7 Import, F8 OldHdr, F9 Export,
 		// F10 Quit, F11 Hem, F12 Resour. Esc returns to the editor;
 		// Enter jumps to the selected section.

@@ -672,7 +672,7 @@ int main(int argc, char** argv) {
 			pe.handleKey(ch(static_cast<char32_t>(c)));
 		pe.handleKey(key(xiew::Key::Enter));
 		check(pe.cursorOffset() == 0x200, "F5 VA goto on PE");
-		// F8 header dialog + F-key bar (Hiewix-style).
+		// F8 header dialog + F-key bar (Hiew-style).
 		pe.handleKey(key(xiew::Key::F8));
 		check(pe.dialog() == xiew::Dialog::Sections,
 			"F8 opens header dialog");
@@ -691,7 +691,7 @@ int main(int argc, char** argv) {
 		check(pe.dialog() == xiew::Dialog::Quit ||
 			pe.quitRequested(), "F10 in header requests quit");
 		pe.handleKey(key(xiew::Key::Escape)); // cancel quit
-		// F6 inside F8: section/object table page (Hiewix).
+		// F6 inside F8: section/object table page (Hiew).
 		pe.handleKey(key(xiew::Key::F8));
 		check(pe.dialog() == xiew::Dialog::Sections && !pe.inSectionTable(),
 			"F8 opens on header fields page");
