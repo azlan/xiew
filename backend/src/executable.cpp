@@ -55,6 +55,35 @@ bool rangeOk(const std::vector<uint8_t>& d, size_t off, size_t len) {
 	return off <= d.size() && len <= d.size() - off;
 }
 
+std::string hexU(uint64_t value, int width) {
+	char buf[32];
+	std::snprintf(buf, sizeof(buf), "%0*llX", width,
+		static_cast<unsigned long long>(value));
+	return buf;
+}
+
+std::string subsystemName(uint16_t subsystem) {
+	switch (subsystem) {
+	case 1: return "Native";
+	case 2: return "GUI";
+	case 3: return "Console";
+	case 5: return "OS/2 CUI";
+	case 7: return "POSIX CUI";
+	case 9: return "Windows CE GUI";
+	case 10: return "EFI application";
+	case 11: return "EFI boot service";
+	case 12: return "EFI runtime";
+	case 13: return "EFI ROM";
+	case 14: return "Xbox";
+	case 16: return "Windows boot application";
+	default: {
+		char buf[24];
+		std::snprintf(buf, sizeof(buf), "%u", subsystem);
+		return buf;
+	}
+	}
+}
+
 std::string fixedString(const std::vector<uint8_t>& d, size_t off,
 	size_t maxLen) {
 	std::string out;
@@ -120,6 +149,35 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 		shnum = read16(d, 48, little);
 	}
 	info.entryPoint = entry;
+	info.headerOffset = 0;
+	{
+		uint16_t version = read32(d, 20, little);
+		auto add = [](std::vector<HeaderField>& cols,
+			const char* label, const std::string& value) {
+			cols.push_back({ label, value });
+		};
+		std::vector<HeaderField>& L = info.headerLeft;
+		std::vector<HeaderField>& R = info.headerRight;
+		add(L, "Type", type == 2 ? "EXEC" : type == 3 ? "DYN"
+			: type == 1 ? "REL" : "NONE");
+		add(R, "Machine",
+			machine == 62 ? "X86-64" : machine == 3 ? "386"
+			: hexU(machine, 4));
+		add(L, "Version", hexU(version, 8));
+		add(R, "Entry point", hexU(entry, is64 ? 16 : 8));
+		add(L, "Program hdr off", hexU(phoff, is64 ? 16 : 8));
+		add(R, "Section hdr off", hexU(shoff, is64 ? 16 : 8));
+		add(L, "Flags", hexU(is64 ? read32(d, 48, little)
+			: read32(d, 36, little), 8));
+		add(R, "Header size", hexU(is64 ? read16(d, 52, little)
+			: read16(d, 40, little), 4));
+		add(L, "Phdr size/count",
+			hexU(phentsize, 4) + "/" + hexU(phnum, 4));
+		add(R, "Shdr size/count",
+			hexU(shentsize, 4) + "/" + hexU(shnum, 4));
+		add(L, "Endianness", little ? "Little" : "Big");
+		add(R, "Class", is64 ? "ELF64" : "ELF32");
+	}
 
 	// ET_NONE=0, ET_REL=1, ET_EXEC=2, ET_DYN=3 (PIE / shared object).
 	const char* typeName = type == 0 ? "relocatable"
@@ -284,7 +342,11 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 	// NumSym(4) OptHdrSize(2) Characteristics(2)
 	if (!rangeOk(d, coffOff, 20))
 		return info;
+	info.headerOffset = coffOff;
 	uint16_t machine = read16(d, coffOff, true);
+	uint32_t timeDate = read32(d, coffOff + 4, true);
+	uint32_t symTab = read32(d, coffOff + 8, true);
+	uint32_t numSym = read32(d, coffOff + 12, true);
 	uint16_t numSections = read16(d, coffOff + 2, true);
 	uint16_t optSize = read16(d, coffOff + 16, true);
 	uint16_t characteristics = read16(d, coffOff + 18, true);
@@ -302,20 +364,133 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 	if (!hasOptional) {
 		info.description = "COFF object";
 		info.entryPoint = 0;
+		info.headerLeft = {
+			{ "Machine", machine == 0x8664 ? "AMD64"
+				: machine == 0x014c ? "I386" : hexU(machine, 4) },
+			{ "Count of sections", std::to_string(numSections) },
+			{ "Symbol table", hexU(symTab, 8) + "[" + hexU(numSym, 8) + "]" },
+			{ "Size of optional header", hexU(optSize, 4) },
+			{ "Characteristics", hexU(characteristics, 4) },
+		};
+		info.headerRight = {
+			{ "Time/Date stamp", hexU(timeDate, 8) },
+		};
 	} else {
 		uint16_t magic = read16(d, optOff, true);
 		bool plus = magic == 0x20b;
 		info.is64Bit = plus;
+		uint32_t entryRva = read32(d, optOff + 16, true);
+		uint32_t baseCode = read32(d, optOff + 20, true);
+		uint64_t imageBase = 0;
+		uint32_t sectAlign = 0, fileAlign = 0;
+		uint16_t osMaj = 0, osMin = 0, imgMaj = 0, imgMin = 0;
+		uint16_t subMaj = 0, subMin = 0;
+		uint32_t win32Ver = 0, sizeImage = 0, sizeHeaders = 0, checksum = 0;
+		uint16_t subsystem = 0, dllChars = 0;
+		uint64_t stackReserve = 0, stackCommit = 0, heapReserve = 0, heapCommit = 0;
+		uint32_t numRva = 0;
+		uint32_t sizeCode = 0, sizeInit = 0, sizeUninit = 0, baseData = 0;
 		if (plus) {
-			info.entryPoint = read32(d, optOff + 16, true);
-			info.imageBase = read64(d, optOff + 24, true);
+			imageBase = read64(d, optOff + 24, true);
+			sectAlign = read32(d, optOff + 32, true);
+			fileAlign = read32(d, optOff + 36, true);
+			osMaj = read16(d, optOff + 40, true);
+			osMin = read16(d, optOff + 42, true);
+			imgMaj = read16(d, optOff + 44, true);
+			imgMin = read16(d, optOff + 46, true);
+			subMaj = read16(d, optOff + 48, true);
+			subMin = read16(d, optOff + 50, true);
+			win32Ver = read32(d, optOff + 52, true);
+			sizeImage = read32(d, optOff + 56, true);
+			sizeHeaders = read32(d, optOff + 60, true);
+			checksum = read32(d, optOff + 64, true);
+			subsystem = read16(d, optOff + 68, true);
+			dllChars = read16(d, optOff + 70, true);
+			stackReserve = read64(d, optOff + 72, true);
+			stackCommit = read64(d, optOff + 80, true);
+			heapReserve = read64(d, optOff + 88, true);
+			heapCommit = read64(d, optOff + 96, true);
+			numRva = read32(d, optOff + 108, true);
+			sizeCode = read32(d, optOff + 4, true);
+			sizeInit = read32(d, optOff + 8, true);
+			sizeUninit = read32(d, optOff + 12, true);
 		} else {
-			info.entryPoint = read32(d, optOff + 16, true);
-			info.imageBase = read32(d, optOff + 28, true);
+			imageBase = read32(d, optOff + 28, true);
+			sectAlign = read32(d, optOff + 32, true);
+			fileAlign = read32(d, optOff + 36, true);
+			osMaj = read16(d, optOff + 40, true);
+			osMin = read16(d, optOff + 42, true);
+			imgMaj = read16(d, optOff + 44, true);
+			imgMin = read16(d, optOff + 46, true);
+			subMaj = read16(d, optOff + 48, true);
+			subMin = read16(d, optOff + 50, true);
+			win32Ver = read32(d, optOff + 52, true);
+			sizeImage = read32(d, optOff + 56, true);
+			sizeHeaders = read32(d, optOff + 60, true);
+			checksum = read32(d, optOff + 64, true);
+			subsystem = read16(d, optOff + 68, true);
+			dllChars = read16(d, optOff + 70, true);
+			stackReserve = read32(d, optOff + 72, true);
+			stackCommit = read32(d, optOff + 76, true);
+			heapReserve = read32(d, optOff + 80, true);
+			heapCommit = read32(d, optOff + 84, true);
+			numRva = read32(d, optOff + 92, true);
+			sizeCode = read32(d, optOff + 4, true);
+			sizeInit = read32(d, optOff + 8, true);
+			sizeUninit = read32(d, optOff + 12, true);
+			baseData = read32(d, optOff + 24, true);
 		}
-		// Entry point RVA is relative to the image base.
-		if (info.entryPoint)
-			info.entryPoint += info.imageBase;
+		info.imageBase = imageBase;
+		info.entryPoint = entryRva ? entryRva + imageBase : 0;
+		// Data directories follow the fixed part of the optional header.
+		size_t dirOff = optOff + (plus ? 112 : 96);
+		uint32_t dirCount = std::min<uint32_t>(numRva, 16);
+		for (uint32_t i = 0; i < dirCount; ++i) {
+			size_t off = dirOff + static_cast<size_t>(i) * 8;
+			if (!rangeOk(d, off, 8))
+				break;
+			info.dataDirectories.push_back(read32(d, off, true));
+		}
+		while (info.dataDirectories.size() < 16)
+			info.dataDirectories.push_back(0);
+		auto ver = [](uint16_t maj, uint16_t min) {
+			return std::to_string(maj) + "." +
+				(min < 10 ? "0" : "") + std::to_string(min);
+		};
+		(void)win32Ver; (void)dllChars;
+		info.headerLeft = {
+			{ "Count of sections", std::to_string(numSections) },
+			{ "Symbol table", hexU(symTab, 8) + "[" + hexU(numSym, 8) + "]" },
+			{ "Size of optional header", hexU(optSize, 4) },
+			{ "Linker version",
+				hexU(read16(d, optOff + 2, true), 2) + "." +
+				hexU(read16(d, optOff + 3, true), 2) },
+			{ "Image version", ver(imgMaj, imgMin) },
+			{ "Entry point", hexU(entryRva, 8) },
+			{ "Size of init data", hexU(sizeInit, 8) },
+			{ "Size of image", hexU(sizeImage, 8) },
+			{ "Base of code", hexU(baseCode, 8) },
+			{ "Image base", hexU(imageBase, plus ? 16 : 8) },
+			{ "Section alignment", hexU(sectAlign, 8) },
+			{ "Stack", hexU(stackReserve, 8) + "/" + hexU(stackCommit, 8) },
+			{ "Checksum", hexU(checksum, 8) },
+		};
+		info.headerRight = {
+			{ "Machine", machine == 0x8664 ? "AMD64"
+				: machine == 0x014c ? "I386" : hexU(machine, 4) },
+			{ "Time/Date stamp", hexU(timeDate, 8) },
+			{ "Magic optional header", hexU(magic, 4) },
+			{ "OS version", ver(osMaj, osMin) },
+			{ "Subsystem version", ver(subMaj, subMin) },
+			{ "Size of code", hexU(sizeCode, 8) },
+			{ "Size of uninit data", hexU(sizeUninit, 8) },
+			{ "Size of header", hexU(sizeHeaders, 8) },
+			{ "Base of data", hexU(baseData, 8) },
+			{ "Subsystem", subsystemName(subsystem) },
+			{ "File alignment", hexU(fileAlign, 8) },
+			{ "Heap", hexU(heapReserve, 8) + "/" + hexU(heapCommit, 8) },
+			{ "Number of dirs", std::to_string(numRva) },
+		};
 		info.description = plus ? "PE32+ executable" : "PE32 executable";
 		if (info.isDynamic)
 			info.description += " (DLL)";

@@ -47,6 +47,13 @@ struct SectionInfo {
 	bool readable = true;
 };
 
+// One "label  value" row of the F8 header dialog, formatted by the
+// parser (e.g. PE: "Entry point", "00001000").
+struct HeaderField {
+	std::string label;
+	std::string value;
+};
+
 struct ExecutableInfo {
 	ExecutableFormat format = ExecutableFormat::None;
 	Arch arch = Arch::Unknown;
@@ -58,6 +65,15 @@ struct ExecutableInfo {
 	uint64_t imageBase = 0; // preferred load base (0 for ELF)
 	std::string description; // short human-readable summary for the UI
 	std::vector<SectionInfo> sections;
+	// F8 header-dialog fields, left/right columns in Hiew order.
+	// Empty for raw files; the editor falls back to "Not an executable".
+	std::vector<HeaderField> headerLeft;
+	std::vector<HeaderField> headerRight;
+	size_t headerOffset = 0; // file offset of the header structure (F3 edit target)
+	// Data directories (PE): [export, import, resource, exception, cert,
+	// reloc, debug, arch, globalptr, TLS, loadcfg, boundimp, IAT, delay,
+	// CLR, reserved]; ELF leaves these empty.
+	std::vector<uint64_t> dataDirectories;
 
 	bool valid() const { return format != ExecutableFormat::None; }
 	// Sections with code the disassembler can start from, in file order.

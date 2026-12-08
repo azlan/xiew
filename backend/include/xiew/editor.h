@@ -95,6 +95,15 @@ public:
 	std::string dialogPrompt() const;
 	const std::string& dialogInput() const { return dialogInput_; }
 	std::string dialogText() const; // body for Message/Help dialogs
+	// F-key bar labels for the current dialog (empty outside F8).
+	// Index 0..11 maps to F1..F12; empty string = unused key.
+	struct KeyBarItem {
+		int number = 0;
+		std::string label;
+		bool active = false;
+	};
+	std::vector<KeyBarItem> dialogKeyBar() const;
+	bool inHeaderDialog() const { return dialog_ == Dialog::Sections; }
 
 	std::string titleText() const;
 	std::string statusLine() const;
@@ -147,6 +156,7 @@ private:
 	bool doSave();
 	void enterEditMode();
 	void exitEditMode(bool save);
+	void openHeaderDialog();
 	void pushHistory(size_t offset);
 	void repeatSearch();
 	void resyncDisasm();

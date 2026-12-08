@@ -282,7 +282,8 @@ std::string Editor::dialogTitle() const {
 	case Dialog::Goto: return "Go to offset";
 	case Dialog::Search: return "Search";
 	case Dialog::SaveAs: return "Save As";
-	case Dialog::Sections: return "Sections";
+	case Dialog::Sections: return executable_.description.empty()
+		? "Headers" : executable_.description;
 	case Dialog::Message: return "xiew";
 	case Dialog::Help: return "Help";
 	case Dialog::Quit: return "Quit";
@@ -304,17 +305,69 @@ std::string Editor::dialogPrompt() const {
 	}
 }
 
+std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
+	if (dialog_ != Dialog::Sections)
+		return {};
+	bool pe = executable_.format == ExecutableFormat::Pecoff;
+	return {
+		{ 1, "Help", pe },
+		{ 2, "Flags", false },
+		{ 3, "Edit", true },
+		{ 4, "GoHdr", false },
+		{ 5, "Entry", true },
+		{ 6, "ObjTbl", pe },
+		{ 7, "Import", pe },
+		{ 8, "OldHdr", pe },
+		{ 9, "Export", pe },
+		{ 10, "Quit", true },
+		{ 11, "Hem", false },
+		{ 12, "Resour", pe },
+	};
+}
+
+void Editor::openHeaderDialog() {
+	sectionsDialogIndex_ = 0;
+	if (const SectionInfo* current =
+		executable_.sectionForOffset(cursor_)) {
+		sectionsDialogIndex_ = static_cast<size_t>(
+			current - executable_.sections.data());
+	}
+	openDialog(Dialog::Sections);
+}
+
 std::string Editor::dialogText() const {
 	if (dialog_ == Dialog::Sections) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
-		std::string out = executable_.description + "\n";
+		// Header fields (two columns), like the Hiewix F8 dialog.
+		std::string out;
+		auto pad = [](const std::string& s, size_t width) {
+			return s.size() < width
+				? s + std::string(width - s.size(), ' ') : s;
+		};
+		size_t rows = std::max(executable_.headerLeft.size(),
+			executable_.headerRight.size());
+		for (size_t i = 0; i < rows; ++i) {
+			std::string left, right;
+			if (i < executable_.headerLeft.size()) {
+				auto& f = executable_.headerLeft[i];
+				left = pad(f.label, 26) + f.value;
+			}
+			if (i < executable_.headerRight.size()) {
+				auto& f = executable_.headerRight[i];
+				right = pad(f.label, 24) + f.value;
+			}
+			out += pad(left, 44);
+			out += "| ";
+			out += right;
+			out += "\n";
+		}
 		char buf[192];
-		std::snprintf(buf, sizeof(buf), "Entry: %s  ImageBase: %s\n",
+		std::snprintf(buf, sizeof(buf),
+			"Entry: %s  ImageBase: %s\n\n",
 			hexU64(executable_.entryPoint, true).c_str(),
 			hexU64(executable_.imageBase, true).c_str());
 		out += buf;
-		out += "\n";
 		out += "Name       VA           VirtSize     FileOff      FileSize   Attrs\n";
 		for (size_t i = 0; i < executable_.sections.size(); ++i) {
 			const SectionInfo& sec = executable_.sections[i];
@@ -941,6 +994,10 @@ void Editor::submitDialog() {
 
 void Editor::handleDialogKey(const KeyEvent& event) {
 	if (dialog_ == Dialog::Sections) {
+		// Hiewix F8 dialog keys (bottom bar): F1 Help, F3 Edit header,
+		// F5 Entry, F6 Sections, F7 Import, F8 OldHdr, F9 Export,
+		// F10 Quit, F11 Hem, F12 Resour. Esc returns to the editor;
+		// Enter jumps to the selected section.
 		size_t count = executable_.sections.size();
 		switch (event.key) {
 		case Key::Escape:
@@ -949,9 +1006,55 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		case Key::Enter:
 			submitDialog();
 			return;
+		case Key::F1:
+			openDialog(Dialog::Help);
+			return;
+		case Key::F3:
+			closeDialog();
+			if (!doc_.empty()) {
+				cursor_ = std::min(executable_.headerOffset,
+					doc_.size() - 1);
+				mode_ = Mode::Hex;
+				ensureVisible();
+			}
+			enterEditMode();
+			return;
 		case Key::F5:
 			closeDialog();
 			gotoEntryPoint();
+			return;
+		case Key::F6:
+			message_ = "Sections listed below";
+			return;
+		case Key::F7:
+			if (!executable_.dataDirectories.empty() &&
+				executable_.dataDirectories.size() > 1 &&
+				executable_.dataDirectories[1] != 0)
+				showMessage("Import table present (RVA " +
+					hexU64(executable_.dataDirectories[1], true) + ")");
+			else
+				showMessage("No import directory");
+			return;
+		case Key::F8:
+			showMessage("Original header view");
+			return;
+		case Key::F9:
+			if (!executable_.dataDirectories.empty() &&
+				executable_.dataDirectories[0] != 0)
+				showMessage("Export table present (RVA " +
+					hexU64(executable_.dataDirectories[0], true) + ")");
+			else
+				showMessage("No export directory");
+			return;
+		case Key::F10:
+			closeDialog();
+			requestQuit();
+			return;
+		case Key::F11:
+			showMessage("HEM plugins are not supported yet");
+			return;
+		case Key::F12:
+			showMessage("Resource directory not available yet");
 			return;
 		case Key::Up:
 			if (count)
@@ -1077,20 +1180,10 @@ void Editor::handleKey(const KeyEvent& event) {
 		return;
 	}
 	case Key::F8:
-		if (executable_.valid()) {
-			sectionsDialogIndex_ = 0;
-			if (const SectionInfo* current =
-				executable_.sectionForOffset(cursor_)) {
-				sectionsDialogIndex_ = static_cast<size_t>(
-					current - executable_.sections.data());
-			}
-			// Hiew's F8 shows headers; F8-F5 jumps to entry. Our
-			// sections dialog is the header view; its F5 is handled
-			// in handleDialogKey.
-			openDialog(Dialog::Sections);
-		} else {
+		if (executable_.valid())
+			openHeaderDialog();
+		else
 			showMessage("Not an ELF or PE file");
-		}
 		return;
 	case Key::F9:
 		if (editMode_)

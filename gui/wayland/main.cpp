@@ -362,6 +362,31 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 void drawStatus(App& app, cairo_t* cr) {
 	int y = app.height - kStatusH;
 	fillRect(cr, 0, y, app.width, kStatusH, 0.0, 0.45, 0.55);
+	// In the F8 header dialog Hiew replaces the status line with the
+	// dialog's F-key bar (number in black, label in cyan).
+	auto bar = app.editor.dialogKeyBar();
+	if (!bar.empty()) {
+		float x = 2;
+		for (const auto& item : bar) {
+			std::string num = std::to_string(item.number);
+			std::string label = item.label;
+			if (label.empty())
+				continue;
+			double nw = app.cellW * static_cast<double>(num.size());
+			double lw = app.cellW * static_cast<double>(label.size());
+			if (item.active) {
+				fillRect(cr, x, y + 2, nw + lw + 6, kStatusH - 4,
+					0.0, 0.6, 0.6);
+			}
+			drawText(cr, x + 3, y + kStatusH - 7, num, 0, 0, 0);
+			drawText(cr, x + 3 + nw + 2, y + kStatusH - 7, label,
+				kOffR, kOffG, kOffB);
+			x += static_cast<float>(nw + lw + 10);
+			if (x > app.width - 40)
+				break;
+		}
+		return;
+	}
 	std::string text = app.editor.message().empty()
 		? app.editor.statusLine()
 		: app.editor.message();
@@ -379,8 +404,12 @@ void drawDialog(App& app, cairo_t* cr) {
 	bool isTextDialog = dialog == Dialog::Message ||
 		dialog == Dialog::Help || dialog == Dialog::Sections;
 
+	bool isHeader = dialog == Dialog::Sections;
 	int boxW, boxH;
-	if (isTextDialog) {
+	if (isHeader) {
+		boxW = std::min(app.width - 40, 860);
+		boxH = std::min(app.height - 110, 520);
+	} else if (isTextDialog) {
 		boxW = std::min(app.width - 40, 640);
 		boxH = std::min(app.height - 80, 420);
 	} else {
@@ -390,19 +419,34 @@ void drawDialog(App& app, cairo_t* cr) {
 	int boxX = std::max(0, (app.width - boxW) / 2);
 	int boxY = std::max(0, (app.height - boxH) / 2);
 
-	// Dim the editor behind the dialog.
-	fillRect(cr, 0, 0, app.width, app.height, 0, 0, 0);
+	if (!isHeader) {
+		// Dim the editor behind ordinary dialogs.
+		fillRect(cr, 0, 0, app.width, app.height, 0, 0, 0);
+	}
 
-	// Box with a maroon title strip, DOS style.
-	fillRect(cr, boxX, boxY, boxW, boxH, 0.0, 0.0, 0.72);
-	cairo_set_source_rgb(cr, 1, 1, 1);
-	cairo_set_line_width(cr, 1);
-	cairo_rectangle(cr, boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
-	cairo_stroke(cr);
-	fillRect(cr, boxX + 1, boxY + 1, boxW - 2, 24, kBarR, kBarG, kBarB);
-	drawText(cr, boxX + 8, boxY + 19, title, 1, 1, 1);
+	if (isHeader) {
+		// Hiewix header dialog: light grey panel, double border,
+		// no title strip. The hex/code view stays visible around it.
+		fillRect(cr, boxX, boxY, boxW, boxH, 0.75, 0.75, 0.75);
+		cairo_set_source_rgb(cr, 0, 0, 0);
+		cairo_set_line_width(cr, 1);
+		cairo_rectangle(cr, boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+		cairo_stroke(cr);
+		cairo_rectangle(cr, boxX + 6.5, boxY + 6.5, boxW - 13, boxH - 13);
+		cairo_stroke(cr);
+		(void)title;
+	} else {
+		// Box with a maroon title strip, DOS style.
+		fillRect(cr, boxX, boxY, boxW, boxH, 0.0, 0.0, 0.72);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		cairo_set_line_width(cr, 1);
+		cairo_rectangle(cr, boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+		cairo_stroke(cr);
+		fillRect(cr, boxX + 1, boxY + 1, boxW - 2, 24, kBarR, kBarG, kBarB);
+		drawText(cr, boxX + 8, boxY + 19, title, 1, 1, 1);
+	}
 
-	int textY = boxY + 48;
+	int textY = isHeader ? boxY + 34 : boxY + 48;
 	if (dialog == Dialog::Quit) {
 		std::string text = "Save changes before quitting? (Y/N)";
 		drawText(cr, boxX + 10, textY, text, kFgR, kFgG, kFgB);
@@ -412,23 +456,27 @@ void drawDialog(App& app, cairo_t* cr) {
 		// body holds '\n'-separated lines.
 		size_t start = 0;
 		int lineY = textY;
-		while (start <= body.size() && lineY < boxY + boxH - 8) {
+		int bottomLimit = boxY + boxH - (isHeader ? 16 : 24);
+		while (start <= body.size() && lineY < bottomLimit) {
 			size_t nl = body.find('\n', start);
 			std::string lineText = body.substr(start,
 				nl == std::string::npos ? std::string::npos : nl - start);
-			double r = kFgR, g = kFgG, b = kFgB;
+			double r = isHeader ? 0.0 : kFgR;
+			double g = isHeader ? 0.0 : kFgG;
+			double b = isHeader ? 0.0 : kFgB;
 			if (!lineText.empty() && lineText[0] == '>')
 				r = 1.0, g = 1.0, b = 0.0;
-			drawText(cr, boxX + 10, lineY, lineText, r, g, b);
+			drawText(cr, boxX + 14, lineY, lineText, r, g, b);
 			lineY += kRowH;
 			if (nl == std::string::npos)
 				break;
 			start = nl + 1;
 		}
-		drawText(cr, boxX + 10, boxY + boxH - 10,
-			dialog == Dialog::Sections ? "Up/Down + Enter to jump"
-				: "Press any key to close",
-			kOffR, kOffG, kOffB);
+		if (!isHeader) {
+			drawText(cr, boxX + 10, boxY + boxH - 10,
+				"Press any key to close",
+				kOffR, kOffG, kOffB);
+		}
 		return;
 	}
 

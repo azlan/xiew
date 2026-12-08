@@ -342,6 +342,16 @@ int main(int argc, char** argv) {
 		check(va && *va == 0x140001000ULL, "PE offset->VA");
 		auto off = xiew::addressToFileOffset(info, 0x140001000ULL);
 		check(off && *off == 0x200, "PE VA->offset");
+		check(!info.headerLeft.empty() && !info.headerRight.empty(),
+			"PE header fields captured");
+		check(info.headerLeft[0].label == "Count of sections" &&
+			info.headerLeft[0].value == "1",
+			"PE count of sections field");
+		bool hasEntry = false;
+		for (auto& f : info.headerLeft)
+			if (f.label == "Entry point" && f.value == "00001000")
+				hasEntry = true;
+		check(hasEntry, "PE entry point field");
 
 		xiew::Editor pe;
 		pe.setViewport(16, 24);
@@ -365,6 +375,25 @@ int main(int argc, char** argv) {
 			pe.handleKey(ch(static_cast<char32_t>(c)));
 		pe.handleKey(key(xiew::Key::Enter));
 		check(pe.cursorOffset() == 0x200, "F5 VA goto on PE");
+		// F8 header dialog + F-key bar (Hiewix-style).
+		pe.handleKey(key(xiew::Key::F8));
+		check(pe.dialog() == xiew::Dialog::Sections,
+			"F8 opens header dialog");
+		check(pe.dialogText().find("Entry point") != std::string::npos,
+			"header dialog shows entry point");
+		auto bar = pe.dialogKeyBar();
+		check(bar.size() == 12 && bar[4].label == "Entry" &&
+			bar[4].active, "F-key bar has active Entry");
+		check(bar[0].label == "Help" && bar[9].label == "Quit",
+			"F-key bar Help/Quit labels");
+		pe.handleKey(key(xiew::Key::F5)); // F8 -> F5 idiom: entry point
+		check(pe.dialog() == xiew::Dialog::None, "F5 closes header");
+		check(pe.cursorOffset() == 0x200, "F8+F5 jumps to PE entry");
+		pe.handleKey(key(xiew::Key::F8));
+		pe.handleKey(key(xiew::Key::F10)); // Quit from header dialog
+		check(pe.dialog() == xiew::Dialog::Quit ||
+			pe.quitRequested(), "F10 in header requests quit");
+		pe.handleKey(key(xiew::Key::Escape)); // cancel quit
 	}
 
 	if (failures) {
