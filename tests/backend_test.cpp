@@ -267,6 +267,61 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	return d;
 }
 
+// Minimal DOS MZ executable: 32-byte header (2 paras), code at 32,
+// one 512-byte page image with an overlay at offset 64.
+std::vector<uint8_t> makeMz(const std::string& path) {
+	std::vector<uint8_t> d(0x80, 0);
+	d[0] = 'M';
+	d[1] = 'Z';
+	put16(d, 2, 64); // bytes in last page
+	put16(d, 4, 1); // pages
+	put16(d, 8, 2); // header paragraphs (32 bytes)
+	put16(d, 10, 0x10);
+	put16(d, 12, 0xFFFF);
+	put16(d, 14, 0x0200);
+	put16(d, 16, 0x0400);
+	put16(d, 18, 0x1234);
+	put16(d, 20, 0); // IP
+	put16(d, 22, 0); // CS -> entry at file offset 32
+	put16(d, 24, 0x1C);
+	const uint8_t code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3 };
+	for (size_t i = 0; i < sizeof(code); ++i)
+		d[32 + i] = code[i];
+	putText(d, 64, "OVERLAY!");
+	writeBytes(path, d);
+	return d;
+}
+
+// Minimal Mach-O 64: __TEXT segment (whole file) + LC_MAIN entry at 0x60.
+std::vector<uint8_t> makeMachO64(const std::string& path) {
+	std::vector<uint8_t> d(0x200, 0);
+	put32(d, 0, 0xFEEDFACF);
+	put32(d, 4, 0x01000007); // CPU_TYPE_X86_64
+	put32(d, 8, 3);
+	put32(d, 12, 2); // MH_EXECUTE
+	put32(d, 16, 2); // ncmds
+	put32(d, 20, 72 + 24);
+	size_t seg = 32;
+	put32(d, seg, 0x19); // LC_SEGMENT_64
+	put32(d, seg + 4, 72);
+	putText(d, seg + 8, "__TEXT");
+	put64(d, seg + 24, 0x100000000ULL);
+	put64(d, seg + 32, 0x1000);
+	put64(d, seg + 40, 0);
+	put64(d, seg + 48, 0x200);
+	put32(d, seg + 56, 7);
+	put32(d, seg + 60, 5); // initprot R+X
+	size_t main = seg + 72;
+	put32(d, main, 0x80000028); // LC_MAIN
+	put32(d, main + 4, 24);
+	put64(d, main + 8, 0x60); // entryoff
+	const uint8_t code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3 };
+	for (size_t i = 0; i < sizeof(code); ++i)
+		d[0x60 + i] = code[i];
+	writeBytes(path, d);
+	return d;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1716,6 +1771,200 @@ int main(int argc, char** argv) {
 		check(q3.dialog() == xiew::Dialog::None && !q3.quitRequested(),
 			"Quit dialog Esc cancels");
 		fs::remove(quitPath, ec);
+	}
+
+	// Text wrap + line-feed modes and Xlat tables.
+	{
+		xiew::Editor t;
+		t.setViewport(8, 24);
+		check(t.openFile(samplePath), "open file for text wrap");
+		t.handleKey(key(xiew::Key::Enter)); // Code
+		t.handleKey(key(xiew::Key::Enter)); // Text
+		t.handleKey(key(xiew::Key::F2)); // Wrap on
+		check(t.textWrap(), "Text F2 enables wrap");
+		auto wlines = t.visibleLines();
+		check(!wlines.empty() && wlines[0].text.find("Aello") != std::string::npos,
+			"wrap first row shows the line start");
+		t.setCursorOffset(20);
+		t.handleKey(key(xiew::Key::Home));
+		check(t.cursorOffset() == 16, "wrap Home goes to wrapped row start");
+		t.handleKey(key(xiew::Key::End));
+		check(t.cursorOffset() == 21, "wrap End goes to content end");
+		t.handleKey(key(xiew::Key::F6)); // LnFeed -> CRLF
+		check(t.textLineFeedMode() == 1, "Text F6 cycles line-feed mode");
+		t.handleKey(key(xiew::Key::F6)); // -> CR
+		t.handleKey(key(xiew::Key::F6)); // -> LF
+		t.handleKey(key(xiew::Key::F2)); // Wrap off
+		check(!t.textWrap(), "Text F2 unwraps");
+		// Xlat: Alt+F8 select CP437; byte 0x82 renders as é (UTF-8).
+		xiew::KeyEvent af8 = key(xiew::Key::F8);
+		af8.alt = true;
+		t.handleKey(af8);
+		check(t.dialog() == xiew::Dialog::Xlat, "Alt+F8 opens Xlat dialog");
+		t.handleKey(key(xiew::Key::Down)); // CP437
+		t.handleKey(key(xiew::Key::Enter));
+		check(t.xlatIndex() == 1, "Xlat CP437 selected");
+		check(t.xlatGlyph(0x82) == std::string("\xC3\xA9"),
+			"CP437 glyph for 0x82 is é");
+		// Text view renders CP437 glyphs for bytes >= 0x80.
+		writeBytes(samplePath + ".xlat", { 0x41, 0x82, 0x81, 0x0A });
+		check(t.openFile(samplePath + ".xlat"), "open xlat probe file");
+		auto xlines = t.visibleLines();
+		bool sawGlyph = false;
+		for (const auto& l : xlines)
+			if (l.text.find("\xC3\xA9") != std::string::npos
+				&& l.text.find("\xC3\xBC") != std::string::npos)
+				sawGlyph = true;
+		check(sawGlyph, "Text view renders CP437 glyphs");
+	}
+
+	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,
+	// .cmarkers persistence, cleared by a resizing block op.
+	{
+		namespace fs = std::filesystem;
+		const std::string sidecar = samplePath + ".cmarkers";
+		std::error_code ec;
+		fs::remove(sidecar, ec);
+		xiew::Editor bc;
+		bc.setViewport(16, 24);
+		check(bc.openFile(samplePath), "open file for block colors");
+		bc.setCursorOffset(0);
+		bc.handleKey(ch(U'*'));
+		for (int i = 0; i < 3; ++i)
+			bc.handleKey(key(xiew::Key::Right));
+		xiew::KeyEvent altM = ch(U'm');
+		altM.alt = true;
+		bc.handleKey(altM);
+		check(bc.dialog() == xiew::Dialog::BlockColor,
+			"Alt+M opens the colour dialog");
+		bc.handleKey(key(xiew::Key::Down));
+		bc.handleKey(key(xiew::Key::Down)); // Green (2)
+		bc.handleKey(key(xiew::Key::Enter));
+		check(bc.dialog() == xiew::Dialog::None && bc.blockColorAt(1) == 2,
+			"Alt+M assigns the chosen colour");
+		check(fs::exists(sidecar, ec), "cmarkers sidecar stored");
+		bc.setCursorOffset(10);
+		xiew::KeyEvent altN = ch(U'n');
+		altN.alt = true;
+		bc.handleKey(altN);
+		check(bc.cursorOffset() == 0, "Alt+N jumps to the coloured block");
+		bc.setCursorOffset(5);
+		bc.handleKey(ch(U'*'));
+		for (int i = 0; i < 3; ++i)
+			bc.handleKey(key(xiew::Key::Right));
+		xiew::KeyEvent shiftAltM = ch(U'M');
+		shiftAltM.alt = true;
+		shiftAltM.shift = true;
+		bc.handleKey(shiftAltM);
+		check(bc.blockColorAt(6) >= 0, "Shift+Alt+M assigns a random colour");
+		xiew::KeyEvent sf2 = key(xiew::Key::F2);
+		sf2.shift = true;
+		bc.handleKey(sf2); // delete block (resizing op clears colours)
+		check(bc.blockColorAt(1) == -1, "resizing op clears block colours");
+		fs::remove(sidecar, ec);
+	}
+
+	// MZ + Mach-O headers.
+	{
+		std::vector<uint8_t> mzBytes = makeMz(samplePath + ".mz");
+		xiew::ExecutableInfo mzInfo = xiew::parseExecutable(mzBytes);
+		check(mzInfo.format == xiew::ExecutableFormat::Mz &&
+			mzInfo.entryPoint == 32 && mzInfo.overlayOffset == 64,
+			"MZ header parsed (entry + overlay)");
+		xiew::Editor mz;
+		mz.setViewport(16, 24);
+		check(mz.openFile(samplePath + ".mz"), "open MZ for header");
+		mz.handleKey(key(xiew::Key::F8));
+		check(mz.dialog() == xiew::Dialog::Sections &&
+			mz.dialogText().find("Bytes in last page")
+				!= std::string::npos,
+			"MZ F8 shows the DOS header fields");
+		mz.handleKey(key(xiew::Key::F5)); // Entry
+		check(mz.dialog() == xiew::Dialog::None && mz.cursorOffset() == 32,
+			"MZ F8 F5 jumps to the entry point");
+		mz.handleKey(key(xiew::Key::F8));
+		mz.handleKey(key(xiew::Key::F2)); // GoOvr
+		check(mz.cursorOffset() == 64, "MZ F2 jumps to the overlay");
+
+		std::vector<uint8_t> moBytes = makeMachO64(samplePath + ".macho");
+		xiew::ExecutableInfo moInfo = xiew::parseExecutable(moBytes);
+		check(moInfo.format == xiew::ExecutableFormat::MachO &&
+			moInfo.entryPoint == 0x100000060ULL &&
+			moInfo.sections.size() == 1 &&
+			moInfo.sections[0].name == "__TEXT" &&
+			moInfo.sections[0].executable,
+			"Mach-O parsed (__TEXT + LC_MAIN entry)");
+		xiew::Editor mo;
+		mo.setViewport(16, 24);
+		check(mo.openFile(samplePath + ".macho"), "open Mach-O");
+		check(mo.gotoEntryPoint() && mo.cursorOffset() == 0x60,
+			"Mach-O gotoEntryPoint lands on LC_MAIN offset");
+	}
+
+	// FileList extras: stored paths, root/home/parent, Insert-new,
+	// Delete, Alt+F3 device prompt, Alt+F4 reread.
+	{
+		namespace fs = std::filesystem;
+		const std::string dirPath = samplePath + "_files2";
+		std::error_code ec;
+		fs::remove_all(dirPath, ec);
+		fs::create_directories(dirPath, ec);
+		writeBytes(dirPath + "/b.txt", { 'B', 'B' });
+		xiew::Editor fl;
+		fl.setViewport(16, 24);
+		check(fl.openFile(dirPath + "/b.txt"), "open file for list extras");
+		fl.handleKey(key(xiew::Key::F9));
+		check(fl.dialog() == xiew::Dialog::Files, "Files opens for extras");
+		xiew::KeyEvent cf1 = key(xiew::Key::F1);
+		cf1.ctrl = true;
+		fl.handleKey(cf1); // store path slot 1
+		fl.handleKey(key(xiew::Key::Home)); // select ".."
+		fl.handleKey(key(xiew::Key::Enter)); // -> parent (build/)
+		check(fl.filesDirectory().find("_files2") == std::string::npos,
+			"Files .. goes to parent");
+		xiew::KeyEvent cf2 = key(xiew::Key::F2);
+		cf2.ctrl = true;
+		fl.handleKey(cf2); // retrieve slot 1
+		check(fl.filesDirectory().find("_files2") != std::string::npos,
+			"Ctrl+F2 retrieves the stored path");
+		xiew::KeyEvent cBs = ch(U'\\');
+		cBs.ctrl = true;
+		fl.handleKey(cBs);
+		check(fl.filesDirectory() == "/", "Ctrl+\\ goes to root");
+		xiew::KeyEvent cPgUp = key(xiew::Key::PageUp);
+		cPgUp.ctrl = true;
+		fl.handleKey(cPgUp);
+		check(fl.filesDirectory() == "/", "Ctrl+PgUp at root stays");
+		const char* homeEnv = std::getenv("HOME");
+		if (homeEnv && *homeEnv) {
+			xiew::KeyEvent cf10 = key(xiew::Key::F10);
+			cf10.ctrl = true;
+			fl.handleKey(cf10);
+			check(fl.filesDirectory() == homeEnv, "Ctrl+F10 goes home");
+		}
+		// Back in the doc directory for Insert/Delete.
+		fl.handleKey(key(xiew::Key::Escape));
+		fl.handleKey(key(xiew::Key::F9));
+		fl.handleKey(key(xiew::Key::Insert));
+		check(fl.dialog() == xiew::Dialog::NewFile,
+			"Files Insert opens the new-file prompt");
+		for (int i = 0; i < 128; ++i)
+			fl.handleKey(key(xiew::Key::Backspace));
+		for (char c2 : (dirPath + "/created.txt"))
+			fl.handleKey(ch(static_cast<char32_t>(c2)));
+		fl.handleKey(key(xiew::Key::Enter));
+		check(fl.dialog() == xiew::Dialog::None &&
+			fs::exists(dirPath + "/created.txt", ec),
+			"Insert creates and opens the new file");
+		fl.handleKey(key(xiew::Key::F9));
+		fl.handleKey(ch(U'c')); // type-ahead cycles b.txt -> created.txt area
+		fl.handleKey(ch(U'c'));
+		fl.handleKey(key(xiew::Key::Delete));
+		check(!fs::exists(dirPath + "/created.txt", ec) &&
+			fl.dialog() == xiew::Dialog::Files,
+			"Files Delete removes the file and rescans");
+		fl.handleKey(key(xiew::Key::Escape));
+		fs::remove_all(dirPath, ec);
 	}
 
 	// --- F9 Files dialog (Hiew-style explorer) -----------------------

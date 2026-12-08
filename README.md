@@ -2,18 +2,24 @@
 
 A Hiew clone — hex editor and x86/x86-64 disassembler with the look and
 feel of the DOS original — built as a native Wayland GUI on top of the
-bundled [wlgui](wlgui/) library. A Windows frontend is planned; the
-editor core is deliberately platform-independent so it can be reused
-unchanged.
+bundled [wlgui](wlgui/) library. The editor core is deliberately
+platform-independent so a Windows frontend can reuse it unchanged.
 
-## Layout
+**Highlights**
 
-| Path | What it is |
-| --- | --- |
-| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Executable` parser (ELF + PE/COFF, VA↔offset mapping), `Disassembler` (Capstone via dlopen), `Editor` controller (modes, cursor, selection, dialogs), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — this is the part the future Windows port reuses. |
-| `gui/wayland/main.cpp` | The Linux Wayland frontend. Translates wlgui events into backend `KeyEvent`s, derives the viewport geometry, and draws the DOS-style screen with Cairo. |
-| `wlgui/` | Local copy of the custom Wayland widget library (window, input, widgets). |
-| `tests/backend_test.cpp` | Headless backend smoke test. |
+- Three views (Hex / Code disassembly / Text) with Hiew's read-mode
+  safety model, exact Hiew F-key bars, and syntax-colored disassembly
+  (cyan mnemonics, white registers, magenta immediates, green memory
+  operands, yellow import names).
+- ELF and PE/COFF header browser: sections, imports (with filters and
+  reference search), exports, TLS callbacks, ELF symbols and needed
+  libraries — imports resolve to names in code view, including through
+  import thunks.
+- Working set of Hiew power tools: block operations, per-view
+  bookmarks, search with wildcards + replace, a subset assembler,
+  the Crypt interpreter, keyboard macros, names/comments, a strings
+  browser, and a 64-bit calculator.
+- Multi-file buffers (`Tab` to cycle, `Ctrl+BkSp` history manager).
 
 ## Build
 
@@ -21,64 +27,186 @@ Requirements: CMake ≥ 3.16, a C++17 compiler, and pkg-config packages
 `cairo`, `wayland-client`, `xkbcommon`, plus `wayland-scanner` and the
 `wayland-protocols` XML files. Capstone 5 is loaded at runtime
 (`libcapstone.so.5`); if it is unavailable the disassembler view falls
-back to `.byte` rows.
+back to `.byte` rows (consecutive `90` NOPs still pack into one row).
 
 ```sh
 cmake -S . -B build
 cmake --build build -j
 ctest --test-dir build        # backend logic test (no display needed)
-./build/xiew path/to/binary   # run
+./build/xiew path/to/binary   # run (several files may be given)
 ```
 
-Running with no argument opens an empty editor (use F10 / Save As after
-editing — or just pass a file).
+Running with no argument opens an empty editor; pass one or more file
+paths to open them as buffers (`Ctrl+F11`/`Ctrl+F12` cycle the
+command-line files).
 
 ## Usage
 
-The screen echoes Hiew: a maroon top bar, an offset ruler, hex bytes
-grouped in fours with an ASCII pane (or the disassembly) on the right,
-and a cyan status line.
+The screen echoes Hiew: a grey top bar (filename/flags left, format +
+virtual address right), offset gutter, hex bytes grouped in fours with
+an ASCII pane — or, in Code view, opcode hex plus syntax-colored
+disassembly with branch annotations (`--↓3`), destination markers
+(the number at the left of a mnemonic), and resolved import names —
+and a bottom F-key bar.
 
-Keys follow Hiew: you start in **read mode** (no accidental edits) and
-press `F3` for edit mode. `Esc` discards an edit session, `F9` saves it.
+You start in **read mode** (stray keystrokes never edit the file).
+Press `F3` to enter edit mode: `Esc` discards the edit session,
+`F9` (Update) saves it and leaves edit mode.
+
+### Views and navigation
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Cycle Hex → Code (disasm) → Text views |
-| `F3` | Enter edit mode |
-| `F9` | Files dialog (read mode) / Save changes (edit mode; also exits edit mode, updates timestamp) |
-| `F5` | Goto offset/VA — hex (`2C`), decimal (`44t`), relative (`+64`, `-10t`), VA (`.401000`) |
-| `F7` | Search (hex pattern like `DE AD` or plain text, e.g. `xiew`; wildcards `? * {ABC}` work) |
-| `Ctrl+F3` | Search & replace |
-| `Alt+=` | Calculator (`@D` reads the DWORD under the cursor; `…h/…t/…o/…i` bases) |
-| `;` / `Shift+F12` / `F12` | Comment / name / Names window for the current location |
-| `Alt+F6` | Strings dialog (ASCII/Unicode strings; Enter jumps or finds references in Code view) |
-| `Enter`/`F2` (Code edit) | Assembler line (subset: common integer instructions, reg/imm/mem operands) |
-| `Alt+F3` / edit `F7` | Crypt dialog (tiny interpreter over the marked block) |
-| `Ctrl+.` / `Ctrl+0..8` / `Ctrl+-` | Record macro0 / play macro / macro manager |
-| `Ctrl+Enter` / `Shift+F7` | Repeat last search (`Alt+F7` toggles direction) |
-| `F6` | DatRef (Hex/Text: find cursor address stored as data) / Refer (Code: find call/jmp to cursor); `Ctrl+F6` = next |
-| Edit-mode F-keys | `F3` Undo, `F4`/`F5`/`F6` Byte/Word/Dword entry unit, `F8` Xor, `F9` Update (save+exit), `F10` Trunc; `Ctrl+F1` cycles opcode size 16/32/64, `Alt+F1` VA/offset display, `Shift+F9` offsets-under-cursor table, `Shift+F10` follow offset at cursor; in Code view `1`–`9`/`A`–`Z` follow the annotated branch, `0` returns; `Tab` cycles open files, `Ctrl+BkSp` file-history manager, `Alt+F10` closes the current buffer |
-| `F8` | ELF/PE header dialog (`F5` entry, `F6` sections, `F7` imports, `F10` quit) |
-| `F10` | Save As (edit mode) / Quit (read mode) |
-| `F1` | Help |
-| `Esc` | Cancel dialog / discard edit / quit (asks to save if modified) |
-| `Tab` (edit mode) | Switch hex ↔ ASCII focus |
-| `*` | Mark block (move, then `*` again to close); `[` / `]` jump to block ends |
-| `Backspace` (read mode) | Return to previous location |
-| `/` (code view) | Resynchronize disassembly at the cursor |
-| Arrows, `PgUp`/`PgDn`, `Home`, `End` | Move (in code view, by instruction row) |
-| `Ctrl+Home` / `Ctrl+End` | Start / end of file |
-| `Shift`+arrows | Select bytes |
-| Type hex digits (or characters in the ASCII pane, edit mode only) | Edit byte |
-| `Ctrl+C` | Copy selection as hex to the clipboard |
-| `F9` Files dialog | Hiew-style explorer over the current file's directory: `Enter` opens a file / enters a directory (`..` row goes up), `F2` show hidden (dot)files, `F3`–`F7` sort by name/ext/time/size/unsorted, `F8` reverse, `F9` recent-files list, `F10` name filter (`*.txt`) |
-| Mouse | Click to place the cursor / switch pane; wheel scrolls |
+| `Enter` (read mode) | Cycle Hex → Code → Text |
+| `F4` | Mode menu (jump directly to a view) |
+| Arrows, `PgUp`/`PgDn`, `Home`/`End` | Move (in Code view, by instruction) |
+| `Ctrl+Home` / `Ctrl+End` | Start / end of file (every view) |
+| `Ctrl+PgUp` / `Ctrl+PgDn` | Shift the screen by one line |
+| `Ctrl+Left` / `Ctrl+Right` | Shift the Hex/Text screen horizontally; in Code view, shrink/grow the opcode column |
+| `1`–`9`, `A`–`Z` (Code view) | Follow the annotated branch; `0` returns |
+| `Backspace` (read mode) | Return to the previous location |
+| `/` (Code view) | Resynchronize disassembly at the cursor |
+| `F5` | Goto — hex (`2C`), decimal (`44t`), octal (`17o`), binary (`1010i`), `0x` prefix, leading-zero octal, relative (`+64`, `-10t`), virtual address (`.140001000`); `PgDn` in the dialog shows entry history |
+| `+` / `-` / `Alt+1..8` | Bookmarks (per view, max 8): save / restore current / jump by number (`Alt+-` delete, `Alt+0` clear) |
+| Mouse | Click to place the cursor / switch pane; wheel scrolls; PercentBar click jumps by percent, wheel on it pages, wheel-click returns, double-click marks a block |
+
+### Read-mode F-keys
+
+`F1` Help · `F2` PutBlk (write block) · `F3` Edit · `F4` Mode ·
+`F5` Goto · `F6` DatRef/Refer · `F7` Search · `F8` Header ·
+`F9` Files · `F10` Quit · `F11` Hem · `F12` Names
+
+| Key | Action |
+| --- | --- |
+| `F6` | DatRef (Hex/Text: find the cursor address stored as data) / Refer (Code: find call/jmp to cursor); `Ctrl+F6` next match; `Shift+F6` move block |
+| `F8` | Header dialog for ELF/PE files (see *Executables* below) |
+| `F9` | Files dialog (see *Files and buffers* below) |
+| `F10` | Quit (asks to save first when modified: `Y` saves+quits, `N` quits discarding, `Esc` cancels) |
+| `Shift+F9` / `Shift+F10` | Offsets-under-cursor table / follow the offset under the cursor |
+| `Ctrl+F1` | Cycle opcode size 16/32/64 |
+| `Alt+F1` | Toggle VA / file-offset display |
+| `Alt+F6` | Strings dialog (see below) |
+| `Tab` | Next open file buffer |
+| `Ctrl+BkSp` | File-history manager |
+
+Modified variants of block keys: `Ctrl+F2` read block from a file,
+`Alt+F2` fill block with a pattern (or NOP the current instruction in
+Code view), `Shift+F2` delete block, `Shift+F5` copy block,
+`Shift+F3` insert N zero bytes at the cursor.
+
+### Edit mode
+
+The edit-mode F-key bar is different, as in Hiew:
+`F1` Help · `F2` Asm (Code only) · `F3` Undo · `F4` Byte · `F5` Word ·
+`F6` Dword · `F7` Crypt · `F8` Xor · `F9` Update · `F10` Trunc
+
+| Key | Action |
+| --- | --- |
+| `Tab` | Switch hex ↔ ASCII focus (Code: hex opcodes ↔ assembler) |
+| Type hex digits / characters | Edit byte(s) (ASCII pane in Text view and in Hex with ASCII focus) |
+| `F3` | Undo the last edit |
+| `F4`/`F5`/`F6` | Bit-edit byte/word/dword (Left/Right move bit, `F2` invert, `F3` restore original bit, `F9` leave bit mode) |
+| `F7` | Crypt dialog (see below) |
+| `F8` | Xor the block (or byte at cursor) with a hex pattern |
+| `F9` | Update: save changes and leave edit mode |
+| `F10` | Trunc: shorten the file at the cursor |
+| `Esc` | Discard the edit session |
+| `Ins` | Toggle insert/overwrite typing |
+
+In Code edit mode, `Enter`/`F2` (or typing with assembler focus
+active) opens the assembler line for the instruction at the cursor —
+a subset assembler supporting common integer instructions with
+register/immediate/memory operands (including RIP-relative) in
+16/32/64-bit modes. `F2` in that dialog toggles opcode size,
+`F4` cycles mnemonics sharing the typed prefix.
+
+### Blocks
+
+`*` marks a block (move to extend, `*` again to close; the block is
+the same selection Shift+arrows makes). `Ctrl+*` extends to the whole
+file, `Alt+*` resizes the block start to the cursor, `[`/`]` jump to
+its ends. `F2` writes it to a file, `Ctrl+F2` reads a file into it,
+`Alt+F2` fills it with a repeating pattern (in Code view without a
+block it NOPs the current instruction), `Shift+F2` deletes it,
+`Shift+F5` copies it at the cursor, `Shift+F6` moves it.
+`Ctrl+C` copies the selection as hex to the clipboard.
+`Alt+M` colours the block (DOS palette; persisted in a
+`<path>.cmarkers` sidecar), `Shift+Alt+M` colours it randomly,
+`Alt+N`/`Shift+Alt+N` jump between coloured blocks.
+
+### Search and replace
+
+`F7` searches a hex pattern (`DE AD`, `?` = nibble wildcard) or plain
+text with wildcards (`?` any char, `*` any run, `{ABC}`/`{A-C}`/
+`{!ABC}` classes). In the dialog: `F2` direction, `F4` scope
+(file/block), `F5` go to last found, `F6` UTF-16 even/odd offset,
+`F7` assembler instruction search. `Ctrl+Enter`/`Shift+F7` repeats,
+`Alt+F7` toggles direction. `Ctrl+F3` is search & replace
+(fixed-length patterns; honors the same scope/parity settings).
+
+### Files and buffers
+
+`F9` opens the Hiew-style file explorer over the current file's
+directory (cwd when none loaded): `..` pinned first, directories
+before files, columns *Name | Size | Attr | Date | Time* with the
+directory path on the top border. `Enter` opens a file (preserving
+other open buffers), enters a directory, or goes up on `..`;
+`F2` toggles hidden (dot)files, `F3`–`F7` sort by
+name/ext/time/size/unsorted, `F8` reverse, `F9` recent-files list,
+`F10` name filter (`*.txt`, `prefix*`, or substring).
+`Insert` creates a new file, `Delete` deletes the file under the
+cursor, `Alt+F4` re-reads the directory, `Alt+F1`/`Alt+F2` go to
+the root, `Ctrl+\` root, `Ctrl+PgUp` parent, `Ctrl+F10` home,
+`Ctrl+F1`/`F3`/`F5`/`F7` store the current path in a slot and
+`Ctrl+F2`/`F4`/`F6`/`F8` retrieve it, `Alt+F3` opens a device/path.
+
+Every opened file is a buffer with its own cursor/view state:
+`Tab` cycles buffers, `Ctrl+BkSp` opens the file-history manager
+(F2 path toggle, F5 mark, F8 delete entry, Ctrl+F8 clear),
+`Alt+F10` closes the current buffer back to the previous one,
+`Alt+F4`/`Ctrl+F4` reloads the current file from disk.
+
+### Names, comments, strings, calculator
+
+- `;` adds/edits a comment at the cursor (shown in Code view and the
+  status line); `Shift+F12` names the location; `F12` opens the
+  Names window (sort by local/global/name, filter, clear,
+  load/store/import/export as text lines). Names persist per file
+  in a `<path>.names` sidecar, autoloaded on open.
+- `Alt+F6` lists strings (ASCII or UTF-16 even/odd; `+`/`-` min
+  length, `F2` offsets, `F6` type, `F9` filter, `F10` store);
+  `Enter` jumps to a string, or finds its references in Code view.
+- `Alt+=` is the 64-bit calculator: C-style operators, multi-base
+  numbers (`…h/…t/…o/…i`, `0x`, leading-0 octal), packed strings
+  (`"A"+1`), and `@B/@W/@D/@Q/@o/@O` reads of the value at the cursor.
+  Its value persists between openings.
+
+### Crypt and macros
+
+- `Alt+F3` (or `F7` in edit mode) opens Crypt: a tiny interpreter
+  over the marked block (or the unit at the cursor) with commands
+  `mov/xor/add/sub/rol/ror/and/or/xchg/neg/mul/div/loop` over
+  registers. `Enter` an edit command, `Ins` insert, `Del` delete,
+  `+/−` move the instruction pointer, `F2` unit size,
+  `F3` direction, `F4` clear, `F5` clear registers, `F6` next error,
+  `F7` apply, `F9`/`F10` store/load program, `F11` trace one command.
+- `Ctrl+.` records/releases Macro0, `Ctrl+0`–`Ctrl+8` play macros,
+  `Ctrl+-` opens the macro manager (rename, delay, loop
+  `Alt+F1`, abort-on-search-failure `Alt+F2`, store/load, reorder).
+
+### Text view extras
+
+`F2` toggles line wrapping, `F6` cycles the line-feed convention
+(LF/CRLF/CR) used for wrapping, `F8`/`Alt+F8` (any view) selects a
+translation table — As Is, CP437, Latin1, CP1251, Unicode
+even/odd, or UTF-8 — affecting Text view and the Hex ASCII pane.
+In wrap mode `Ctrl+Left`/`Ctrl+Right` move by 20 characters.
 
 ### Executables (ELF / PE)
 
-xiew detects Linux ELF (32/64-bit, either endianness) and Windows
-PE/COFF (PE32/PE32+, plus plain `.obj` files) by content, not by
+xiew detects Linux ELF (32/64-bit, either endianness), Windows
+PE/COFF (PE32/PE32+, plus plain `.obj` files), DOS MZ executables,
+and Mach-O (32/64-bit segments + `LC_MAIN` entry) by content, not by
 extension, using a small bounds-checked parser in the backend
 (`backend/src/executable.cpp`). For recognized files:
 
@@ -86,31 +214,64 @@ extension, using a small bounds-checked parser in the backend
   cursor, and virtual addresses; disasm rows show VAs.
 - Code-view disassembly anchors at the first offset visible in the
   viewport when entered (`F8` then `F5` jumps to/re-anchors at the
-  entry point), decoding with the file's architecture (x86 vs x86-64;
-  `Ctrl+F1` cycles 16/32/64).
-- `F8` opens the header dialog (PE COFF/optional fields or ELF header
-  fields) with Hiewix's bottom F-key bar: `F1` Help, `F3` Edit header,
-  `F5` Entry, `F6` Sections, `F7` Imports, `F10` Quit. `F6` shows the
-  section table and `F7` the PE import table (`ordinal Name | DLL`,
-  `F3`/`F4`/`F5` sort modes, `F7` DLLs-only toggle, `F8` delay-only,
-  `F9`/`F10` name/DLL filters, `F11`/`F12` find references); `Enter`
-  jumps to the selected section start / import lookup-table entry.
-  `F9` shows PE exports,
-  `F11` TLS callbacks; for ELF, `F8` shows the symbol table and `F7`
-  the needed libraries.
+  entry point, as do section-table jumps — such jumps align the
+  screen to the target), decoding with the file's architecture
+  (x86 vs x86-64; `Ctrl+F1` cycles 16/32/64). Consecutive `90` bytes
+  pack into a single `nop` row.
+- `F8` opens the header dialog with Hiewix's bottom F-key bar:
+  `F1` Help, `F3` Edit header, `F5` Entry, `F6` Sections/ObjTbl,
+  `F7` Imports, `F10` Quit. `F6` shows the section table and `F7`
+  the PE import table (`ordinal Name | DLL`, `F3`/`F4`/`F5` sort
+  modes, `F7` DLLs-only, `F8` delay-only, `F9`/`F10` name/DLL
+  filters, `F11`/`F12` find references); `Enter` jumps to the
+  selected section start or import lookup-table entry. `F9` shows
+  PE exports, `F11` TLS callbacks; for ELF, `F8` shows the symbol
+  table and `F7` the needed libraries. MZ files get their DOS header
+  page (`F2` overlay, `F4` image top, `F5` entry, `F6`/`F8`
+  new-executable header if present, `F10` header offset); Mach-O
+  segments appear in the section table and `F5` jumps to the
+  `LC_MAIN` entry.
+- Import names are resolved in disassembly operands — including
+  through import thunks (`jmp atexit`) and RIP-relative references.
 - `F5` accepts a VA (`.140001000`) as well as a raw file offset.
 
-Raw files keep the original behaviour: disassembly from offset 0.
-The disassembly cache decodes linearly from its start on demand, which
-is fine for typical binaries but not yet a streaming decoder. Parsing
-is refreshed after every save, so edits that break an executable are
-reflected immediately. Editing is disabled in disasm mode.
+Raw files keep the original behaviour: disassembly from offset 0,
+anchored at the viewport top. The disassembly cache decodes linearly
+from its anchor on demand, which is fine for typical binaries but not
+yet a streaming decoder. Parsing is refreshed after every save, so
+edits that break an executable are reflected immediately.
+
+### Mouse
+
+Click to place the cursor / switch pane, wheel scrolls one screen at
+a time (three lines per notch). The right-edge PercentBar: click
+jumps to that percent of the file, wheel on it pages, wheel-click
+returns to the previous position, double-click marks a block.
+
+### Known limitations
+
+No inline assembler beyond the subset described above (assembler
+focus in Code edit opens the assembler line on typing), no PE
+resources view, no NE/LE/LX/NLM header support, no Xlat
+*chart* dialog, macro playback delay is stored but not timed (and
+looping playback stops after 100 iterations), and Text-view
+wrap/line-feed interaction with Unicode tables is approximate.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Executable` parser (ELF + PE/COFF, VA↔offset mapping), `Disassembler` (Capstone via dlopen), `Editor` controller (modes, cursor, selection, dialogs, macros, names), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — this is the part a future Windows port reuses. |
+| `gui/wayland/main.cpp` | The Linux Wayland frontend. Translates wlgui events into backend `KeyEvent`s, derives the viewport geometry, and draws the DOS-style screen with Cairo. |
+| `wlgui/` | Local copy of the custom Wayland widget library (window, input, widgets). |
+| `tests/backend_test.cpp` | Headless backend test suite (synthetic ELF/PE fixtures built in code). |
 
 ## Porting notes (Windows frontend)
 
 The seam is `backend/include/xiew/editor.h`: a frontend feeds the
 controller `KeyEvent`s and mouse offsets, reports its cell geometry via
-`setViewport(bytesPerRow, visibleRows)`, and renders `visibleLines()`,
+`setViewport(bytesPerRow, visibleRows)`, drives held-key repeat with
+`tickRepeat(nowMs)`/`keyReleased()`, and renders `visibleLines()`,
 `statusLine()`, `titleText()`, and the dialog view-model. `backend/`
 uses only the C++ standard library plus dlopen for Capstone, so a Win32
 frontend only needs to translate `WM_KEYDOWN`/`WM_CHAR` into `KeyEvent`

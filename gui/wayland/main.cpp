@@ -54,6 +54,15 @@ constexpr double kCursorR = 0.00, kCursorG = 0.66, kCursorB = 0.66;
 constexpr double kFgR = 1.00, kFgG = 1.00, kFgB = 1.00;
 constexpr double kOffR = 0.55, kOffG = 0.85, kOffB = 1.00;
 constexpr double kSelR = 0.00, kSelG = 0.45, kSelB = 0.85;
+// DOS 16-colour palette for Alt+M block colours.
+constexpr double kBlockPalette[16][3] = {
+	{ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.66 }, { 0.0, 0.66, 0.0 },
+	{ 0.0, 0.66, 0.66 }, { 0.66, 0.0, 0.0 }, { 0.66, 0.0, 0.66 },
+	{ 0.66, 0.33, 0.0 }, { 0.75, 0.75, 0.75 }, { 0.33, 0.33, 0.33 },
+	{ 0.0, 0.0, 1.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 1.0, 1.0 },
+	{ 1.0, 0.0, 0.0 }, { 1.0, 0.0, 1.0 }, { 1.0, 1.0, 0.0 },
+	{ 1.0, 1.0, 1.0 },
+};
 constexpr double kBarR = 0.66, kBarG = 0.00, kBarB = 0.00;
 
 struct App {
@@ -302,7 +311,13 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				static_cast<size_t>(line.offset));
 			bool isCursor = static_cast<size_t>(line.offset) == cursor;
 			float hexW = static_cast<float>(hexColCells);
-			if (selected || isCursor) {
+			int bc = !line.colors.empty() ? line.colors[0] : -1;
+			if (bc >= 0 && !isCursor) {
+				fillRect(cr, (layout.disasmX - 1) * app.cellW, rowY + 1,
+					(hexW + 31) * app.cellW, kRowH - 2,
+					kBlockPalette[bc][0], kBlockPalette[bc][1],
+					kBlockPalette[bc][2]);
+			} else if (selected || isCursor) {
 				paintSelection(layout.disasmX - 1,
 					layout.disasmX + hexW + 30);
 			}
@@ -385,10 +400,16 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				size_t offset = static_cast<size_t>(line.offset) + i;
 				float cellX = layout.textX + static_cast<float>(i);
 				bool isCursor = offset == cursor;
+				int bc = i < line.colors.size() ? line.colors[i] : -1;
 				if (isCursor) {
 					fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 						app.cellW + 1, kRowH - 2,
 						kCursorR, kCursorG, kCursorB);
+				} else if (bc >= 0) {
+					fillRect(cr, cellX * app.cellW - 1, rowY + 1,
+						app.cellW + 1, kRowH - 2,
+						kBlockPalette[bc][0], kBlockPalette[bc][1],
+						kBlockPalette[bc][2]);
 				} else if (app.editor.isSelected(offset)) {
 					paintSelection(cellX, cellX + 1);
 				}
@@ -405,10 +426,16 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			size_t offset = static_cast<size_t>(line.offset) + i;
 			float cellX = hexCellX(layout, static_cast<int>(i));
 			bool isCursor = offset == cursor;
+			int bc = i < line.colors.size() ? line.colors[i] : -1;
 			if (isCursor) {
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 					app.cellW * 3 - 1, kRowH - 2,
 					kCursorR, kCursorG, kCursorB);
+			} else if (bc >= 0) {
+				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
+					app.cellW * 3 - 1, kRowH - 2,
+					kBlockPalette[bc][0], kBlockPalette[bc][1],
+					kBlockPalette[bc][2]);
 			} else if (app.editor.isSelected(offset)) {
 				paintSelection(cellX, cellX + 3);
 			}
@@ -429,10 +456,16 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			size_t offset = static_cast<size_t>(line.offset) + i;
 			float cellX = layout.asciiX + static_cast<float>(i);
 			bool isCursor = offset == cursor;
+			int bc = i < line.colors.size() ? line.colors[i] : -1;
 			if (isCursor && mode != Mode::Disasm) {
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 					app.cellW + 1, kRowH - 2,
 					kCursorR, kCursorG, kCursorB);
+			} else if (bc >= 0) {
+				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
+					app.cellW + 1, kRowH - 2,
+					kBlockPalette[bc][0], kBlockPalette[bc][1],
+					kBlockPalette[bc][2]);
 			} else if (app.editor.isSelected(offset)) {
 				paintSelection(cellX, cellX + 1);
 			}

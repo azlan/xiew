@@ -1162,6 +1162,13 @@ const char* const kXlatNames[] = { "As Is", "CP437", "Latin1", "CP1251",
 	"Unicode OEM/Even", "Unicode OEM/Odd", "Utf-8" };
 constexpr int kXlatCount = 7;
 
+const char* const kBlockColorNames[16] = {
+	"Black", "Blue", "Green", "Cyan", "Red", "Magenta", "Brown",
+	"LightGray", "DarkGray", "BrightBlue", "BrightGreen", "BrightCyan",
+	"BrightRed", "BrightMagenta", "Yellow", "White",
+};
+
+
 std::string lowerAscii(const std::string& s) {
 	std::string out = s;
 	for (char& c : out)
@@ -1265,7 +1272,7 @@ void Editor::saveBufferState(const std::string& key) {
 	if (key.empty())
 		return;
 	buffers_[key] = BufferState{ doc_, cursor_, mode_, topOffset_, asciiFocus_,
-		names_ };
+		names_, blockColors_ };
 	if (std::find(bufferOrder_.begin(), bufferOrder_.end(), key)
 		== bufferOrder_.end())
 		bufferOrder_.push_back(key);
@@ -1285,11 +1292,15 @@ bool Editor::openFile(const std::string& path) {
 	// Names/comments: fresh set for this file, autoloading the
 	// "<path>.names" text sidecar when one exists.
 	names_.clear();
+	blockColors_.clear();
 	{
 		std::string sidecar = doc_.path() + ".names";
 		std::error_code ec;
 		if (fs::exists(sidecar, ec))
 			loadNamesFromText(sidecar);
+		std::string colorSidecar = doc_.path() + ".cmarkers";
+		if (fs::exists(colorSidecar, ec))
+			loadBlockColorsFromText(colorSidecar);
 	}
 	// Register as the current open buffer (Tab cycling / Leave).
 	currentBufferKey_ = newKey;
@@ -1314,6 +1325,7 @@ bool Editor::switchToBuffer(const std::string& key) {
 		saveBufferState(currentBufferKey_);
 	doc_ = it->second.doc;
 	names_ = it->second.names;
+	blockColors_ = it->second.colors;
 	cursor_ = it->second.cursor;
 	mode_ = it->second.mode;
 	topOffset_ = it->second.topOffset;
@@ -1549,11 +1561,21 @@ const char* Editor::modeName() const {
 	return "Hex";
 }
 
+namespace {
+const char* formatName(ExecutableFormat f) {
+	switch (f) {
+	case ExecutableFormat::Elf: return "ELF";
+	case ExecutableFormat::Mz: return "MZ";
+	case ExecutableFormat::MachO: return "Mach-O";
+	default: return "PE";
+	}
+}
+} // namespace
+
 std::string Editor::titleText() const {
 	if (executable_.valid()) {
 		// Hiewix top bar: "PE .00400000" style format + VA marker.
-		std::string fmt = executable_.format ==
-				ExecutableFormat::Elf ? "ELF" : "PE";
+		std::string fmt = formatName(executable_.format);
 		char buf[64];
 		uint64_t va = displayAddressForOffset(cursor_);
 		std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
@@ -1610,8 +1632,7 @@ std::string Editor::topBarLeft() const {
 std::string Editor::topBarRight() const {
 	if (!executable_.valid())
 		return modeName();
-	std::string fmt = executable_.format == ExecutableFormat::Elf
-		? "ELF" : "PE";
+	std::string fmt = formatName(executable_.format);
 	char buf[96];
 	uint64_t va = displayAddressForOffset(cursor_);
 	std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
@@ -1896,6 +1917,14 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 12, "", false },
 		};
 	}
+	if (dialog_ == Dialog::BlockColor) {
+		return {
+			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
+			{ 4, "", false }, { 5, "", false }, { 6, "", false },
+			{ 7, "", false }, { 8, "", false }, { 9, "", false },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
+		};
+	}
 	if (dialog_ == Dialog::Xlat) {
 		return {
 			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
@@ -2045,6 +2074,16 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 10, "Dir", true },
 			{ 11, "Tls", pe },
 			{ 12, "Resour", pe },
+		};
+	}
+	if (executable_.format == ExecutableFormat::Mz) {
+		return {
+			{ 1, "Help", true }, { 2, "GoOvr", true },
+			{ 3, "Edit", true }, { 4, "Image", true },
+			{ 5, "Entry", true }, { 6, "NewExe", true },
+			{ 7, "", false }, { 8, "NewHdr", true },
+			{ 9, "", false }, { 10, "GoHdr", true },
+			{ 11, "Prev", true }, { 12, "Next", true },
 		};
 	}
 	return {
@@ -2296,6 +2335,18 @@ std::string Editor::dialogText() const {
 			out += buf;
 		}
 		out += "\nEnter select, F6 even/odd unicode, F8 next, Esc close";
+		return out;
+	}
+	if (dialog_ == Dialog::BlockColor) {
+		std::string out;
+		for (int i = 0; i < 16; ++i) {
+			char buf[64];
+			std::snprintf(buf, sizeof(buf), "%c %s\n",
+				i == blockColorDialogIndex_ ? '>' : ' ',
+				kBlockColorNames[i]);
+			out += buf;
+		}
+		out += "\nEnter assign colour, Esc close";
 		return out;
 	}
 	if (dialog_ == Dialog::Files) {
@@ -3230,6 +3281,71 @@ size_t Editor::prevWrappedRowStart(size_t rowStart) const {
 	return pls + ((pce - pls - 1) / bpr) * bpr;
 }
 
+
+int Editor::blockColorAt(size_t offset) const {
+	for (const BlockColor& b : blockColors_)
+		if (offset >= b.lo && offset <= b.hi)
+			return b.color;
+	return -1;
+}
+
+bool Editor::saveBlockColorsToText(const std::string& path) const {
+	std::ofstream out(path, std::ios::trunc);
+	if (!out)
+		return false;
+	for (const BlockColor& b : blockColors_)
+		out << hexOffset(b.lo) << " " << hexOffset(b.hi) << " "
+			<< b.color << "\n";
+	out.flush();
+	return static_cast<bool>(out);
+}
+
+bool Editor::loadBlockColorsFromText(const std::string& path) {
+	std::ifstream in(path);
+	if (!in)
+		return false;
+	blockColors_.clear();
+	std::string line;
+	while (std::getline(in, line)) {
+		unsigned long long lo = 0, hi = 0;
+		int color = -1;
+		if (std::sscanf(line.c_str(), "%llX %llX %d", &lo, &hi, &color) == 3
+			&& color >= 0 && color < 16 && hi >= lo
+			&& hi < doc_.size())
+			blockColors_.push_back(
+				{ static_cast<size_t>(lo), static_cast<size_t>(hi), color });
+	}
+	std::sort(blockColors_.begin(), blockColors_.end(),
+		[](const BlockColor& a, const BlockColor& b) { return a.lo < b.lo; });
+	return true;
+}
+
+void Editor::applyBlockColor(int color) {
+	if (!anchor_) {
+		message_ = "Mark a block first";
+		return;
+	}
+	size_t lo = std::min(*anchor_, cursor_);
+	size_t hi = std::max(*anchor_, cursor_);
+	blockColors_.erase(std::remove_if(blockColors_.begin(),
+		blockColors_.end(), [&](const BlockColor& b) {
+			return b.lo <= hi && b.hi >= lo;
+		}), blockColors_.end());
+	blockColors_.push_back({ lo, hi, color });
+	std::sort(blockColors_.begin(), blockColors_.end(),
+		[](const BlockColor& a, const BlockColor& b) { return a.lo < b.lo; });
+	if (!doc_.path().empty())
+		saveBlockColorsToText(doc_.path() + ".cmarkers");
+	message_ = std::string("Block color: ")
+		+ kBlockColorNames[std::max(0, std::min(15, color))];
+}
+
+void Editor::clearBlockColors() {
+	blockColors_.clear();
+	if (!doc_.path().empty())
+		saveBlockColorsToText(doc_.path() + ".cmarkers");
+}
+
 std::vector<std::pair<std::string, size_t>> Editor::offsetTableRows() const {
 	std::vector<std::pair<std::string, size_t>> rows;
 	if (doc_.empty())
@@ -3269,6 +3385,7 @@ void Editor::deleteBlock() {
 		return;
 	}
 	doc_.eraseRange(lo, hi - lo + 1);
+	clearBlockColors();
 	refreshExecutableMetadata();
 	clearSelection();
 	cursor_ = doc_.empty() ? 0
@@ -3317,6 +3434,7 @@ void Editor::moveBlock() {
 	if (dest > lo)
 		dest -= len;
 	doc_.insertBytesAt(dest, bytes);
+	clearBlockColors();
 	refreshExecutableMetadata();
 	clearSelection();
 	cursor_ = dest;
@@ -3468,6 +3586,7 @@ void Editor::applyInsertBytes(const std::string& input) {
 		recordUndo(std::move(undo));
 	}
 	doc_.insertBytesAt(cursor_, std::vector<uint8_t>(count, 0));
+	clearBlockColors();
 	refreshExecutableMetadata();
 	invalidateDisasmFrom(cursor_);
 	ensureVisible();
@@ -4140,6 +4259,10 @@ std::vector<LineView> Editor::visibleLines() {
 			if (const SectionInfo* sec =
 				executable_.sectionForOffset(instruction.offset))
 				line.sectionName = sec->name;
+			line.colors.assign(instruction.size, -1);
+			for (size_t i = 0; i < line.colors.size()
+				&& instruction.offset + i < doc_.size(); ++i)
+				line.colors[i] = blockColorAt(instruction.offset + i);
 			line.isEntryPoint = entry && *entry == instruction.offset;
 			lines.push_back(std::move(line));
 		}
@@ -4227,6 +4350,9 @@ std::vector<LineView> Editor::visibleLines() {
 			line.offset = cur;
 			line.address = displayAddressForOffset(cur);
 			line.length = len;
+			line.colors.assign(len, -1);
+			for (size_t i = 0; i < len; ++i)
+				line.colors[i] = blockColorAt(cur + i);
 			if (const SectionInfo* sec =
 				executable_.sectionForOffset(cur))
 				line.sectionName = sec->name;
@@ -4256,6 +4382,9 @@ std::vector<LineView> Editor::visibleLines() {
 		line.address = displayAddressForOffset(offset);
 		line.length = std::min(static_cast<size_t>(bytesPerRow_) - colShift_,
 			doc_.size() - offset);
+		line.colors.assign(line.length, -1);
+		for (size_t i = 0; i < line.length; ++i)
+			line.colors[i] = blockColorAt(offset + i);
 		if (const SectionInfo* sec =
 			executable_.sectionForOffset(offset))
 			line.sectionName = sec->name;
@@ -5523,6 +5652,7 @@ void Editor::applyReplaceAll(const std::string& replacementText) {
 		recordUndo(std::move(undo));
 	}
 	doc_.setData(out);
+	clearBlockColors();
 	refreshExecutableMetadata();
 	clampCursor();
 	ensureVisible();
@@ -5680,6 +5810,23 @@ void Editor::submitDialog() {
 			loadMacroFromText(macroFileIndex_, input);
 		openDialog(Dialog::MacroManager);
 		break;
+	case Dialog::DeviceInput:
+		if (!openOrSwitchToFile(input))
+			showMessage("Cannot open: " + input);
+		break;
+	case Dialog::NewFile: {
+		std::error_code ec;
+		if (!fs::exists(input, ec)) {
+			std::ofstream create(input, std::ios::app);
+			if (!create) {
+				showMessage("Cannot create: " + input);
+				break;
+			}
+		}
+		if (!openOrSwitchToFile(input))
+			showMessage("Cannot open: " + input);
+		break;
+	}
 	case Dialog::ImportFilter:
 		importFilter_ = input;
 		openDialog(Dialog::Sections);
@@ -5906,6 +6053,31 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		// F10 Quit, F11 Hem, F12 Resour. Esc returns to the editor;
 		// Enter jumps to the selected section.
 		size_t count = executable_.sections.size();
+		bool isMz = executable_.format == ExecutableFormat::Mz;
+		auto mzJump = [&](size_t target) {
+			closeDialog();
+			pushHistory(cursor_);
+			cursor_ = std::min(target, doc_.size() - 1);
+			topOffset_ = cursor_;
+			colShift_ = 0;
+			clearSelection();
+			ensureVisible();
+		};
+		auto mzNewExeOff = [&]() -> std::optional<size_t> {
+			if (doc_.size() < 64)
+				return std::nullopt;
+			uint32_t neo = static_cast<uint32_t>(doc_.byteAt(0x3C))
+				| (static_cast<uint32_t>(doc_.byteAt(0x3D)) << 8)
+				| (static_cast<uint32_t>(doc_.byteAt(0x3E)) << 16)
+				| (static_cast<uint32_t>(doc_.byteAt(0x3F)) << 24);
+			if (neo + 2 > doc_.size())
+				return std::nullopt;
+			bool ne = doc_.byteAt(neo) == 'N' && doc_.byteAt(neo + 1) == 'E';
+			bool pe = doc_.byteAt(neo) == 'P' && doc_.byteAt(neo + 1) == 'E';
+			if (ne || pe)
+				return static_cast<size_t>(neo);
+			return std::nullopt;
+		};
 		switch (event.key) {
 		case Key::Escape:
 			closeDialog();
@@ -5941,6 +6113,13 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			gotoEntryPoint();
 			return;
 		case Key::F2:
+			if (isMz && headerPage_ == 0) {
+				if (executable_.overlayOffset)
+					mzJump(executable_.overlayOffset);
+				else
+					message_ = "No overlay";
+				return;
+			}
 			if (headerPage_ == 1 || headerPage_ == 2) {
 				headerPage_ = 0;
 				return;
@@ -5950,6 +6129,14 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 					: doc_.path() + ".blk");
 			return;
 		case Key::F4:
+			if (isMz && headerPage_ == 0) {
+				size_t paras = doc_.size() >= 10
+					? (static_cast<size_t>(doc_.byteAt(8))
+						| (static_cast<size_t>(doc_.byteAt(9)) << 8))
+					: 0;
+				mzJump(paras * 16);
+				return;
+			}
 			if (headerPage_ == 2) {
 				importSort_ = 1;
 				importDialogIndex_ = 0;
@@ -5957,6 +6144,13 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			break;
 		case Key::F6:
+			if (isMz && headerPage_ == 0) {
+				if (auto neo = mzNewExeOff())
+					mzJump(*neo);
+				else
+					message_ = "No new executable header";
+				return;
+			}
 			if (headerPage_ == 0)
 				headerPage_ = 1;
 			else if (headerPage_ == 1)
@@ -5993,6 +6187,13 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				sectionsDialogIndex_ = 0;
 				return;
 			}
+			if (isMz && headerPage_ == 0) {
+				if (auto neo = mzNewExeOff())
+					mzJump(*neo);
+				else
+					message_ = "No new executable header";
+				return;
+			}
 			showMessage("Original header view");
 			return;
 		case Key::F9:
@@ -6014,6 +6215,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				openDialog(Dialog::ImportFilter, importFilter_);
 				return;
 			}
+			if (isMz && headerPage_ == 0) {
+				mzJump(0); // GoHdr
+				return;
+			}
 			closeDialog();
 			requestQuit();
 			return;
@@ -6033,6 +6238,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			if (executable_.format == ExecutableFormat::Pecoff) {
 				headerPage_ = 4; // Tls callbacks
 				sectionsDialogIndex_ = 0;
+				return;
+			}
+			if (isMz) {
+				message_ = "No previous MZ header";
 				return;
 			}
 			showMessage("HEM plugins are not supported yet");
@@ -6060,7 +6269,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 					message_ = "No matching import reference";
 				return;
 			}
-			showMessage("Resource directory not available yet");
+			if (isMz)
+				message_ = "No next MZ header";
+			else
+				showMessage("Resource directory not available yet");
 			return;
 		case Key::PageUp:
 			if (headerPage_ == 2) {
@@ -6149,6 +6361,59 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		// enters a directory, or follows ".." up.
 		std::vector<FileEntry> list = fileList();
 		size_t n = list.size();
+		if (!filesHistoryMode_) {
+			auto goDir = [&](const std::string& d) {
+				loadFilesDir(d);
+				filesIndex_ = 0;
+			};
+			// Ctrl+F1/F3/F5/F7 store path, Ctrl+F2/F4/F6/F8 retrieve.
+			if (event.ctrl && (event.key == Key::F1 || event.key == Key::F3
+				|| event.key == Key::F5 || event.key == Key::F7)) {
+				int slot = event.key == Key::F1 ? 0 : event.key == Key::F3 ? 1
+					: event.key == Key::F5 ? 2 : 3;
+				storedDirs_[slot] = filesDir_;
+				message_ = "Path stored: " + filesDir_;
+				return;
+			}
+			if (event.ctrl && (event.key == Key::F2 || event.key == Key::F4
+				|| event.key == Key::F6 || event.key == Key::F8)) {
+				int slot = event.key == Key::F2 ? 0 : event.key == Key::F4 ? 1
+					: event.key == Key::F6 ? 2 : 3;
+				if (storedDirs_[slot].empty())
+					message_ = "Path slot is empty";
+				else
+					goDir(storedDirs_[slot]);
+				return;
+			}
+			if (event.ctrl && event.key == Key::F9) {
+				filesKeepState_ = !filesKeepState_;
+				message_ = filesKeepState_ ? "Keep state: on" : "Keep state: off";
+				return;
+			}
+			if (event.ctrl && event.key == Key::F10) {
+				const char* home = std::getenv("HOME");
+				goDir(home && *home ? home : "/");
+				return;
+			}
+			if (event.alt && (event.key == Key::F1 || event.key == Key::F2)) {
+				goDir("/"); // Drive (Linux root)
+				return;
+			}
+			if (event.alt && event.key == Key::F3) {
+				openDialog(Dialog::DeviceInput, "/dev/");
+				return;
+			}
+			if (event.alt && event.key == Key::F4) {
+				goDir(filesDir_); // ReRead
+				return;
+			}
+			if (event.ctrl && event.key == Key::PageUp) {
+				fs::path parent = fs::path(filesDir_).parent_path();
+				if (!parent.empty())
+					goDir(parent.string());
+				return;
+			}
+		}
 		// Capture the selected row so view changes (sort/hidden/
 		// reverse) can restore the selection onto the same entry.
 		std::string selName = n
@@ -6307,7 +6572,39 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		case Key::F12:
 			showMessage("Not wired yet");
 			return;
+		case Key::Insert:
+			if (!filesHistoryMode_) {
+				std::string initial = filesDir_;
+				if (!initial.empty() && initial.back() != '/')
+					initial += "/";
+				initial += "newfile";
+				openDialog(Dialog::NewFile, initial);
+			}
+			return;
+		case Key::Delete: {
+			if (!filesHistoryMode_ && n) {
+				const FileEntry& e = list[std::min(filesIndex_, n - 1)];
+				if (e.isDirectory || e.isUp) {
+					message_ = "Cannot delete a directory";
+				} else {
+					std::error_code ec;
+					fs::path target = fs::path(filesDir_) / e.name;
+					if (fs::remove(target, ec)) {
+						loadFilesDir(filesDir_);
+						message_ = "Deleted " + e.name;
+					} else {
+						message_ = "Cannot delete " + e.name;
+					}
+				}
+			}
+			return;
+		}
 		case Key::Char: {
+			if (event.ctrl && event.ch == U'\\' && !filesHistoryMode_) {
+				loadFilesDir("/");
+				filesIndex_ = 0;
+				return;
+			}
 			// Type-ahead: jump to the next entry starting with
 			// the typed character (wrapping, so repeats cycle).
 			if (event.ctrl || event.alt || n == 0)
@@ -6972,6 +7269,32 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
+	if (dialog_ == Dialog::BlockColor) {
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter:
+			closeDialog();
+			applyBlockColor(blockColorDialogIndex_);
+			return;
+		case Key::Up:
+			blockColorDialogIndex_ =
+				(blockColorDialogIndex_ + 15) % 16;
+			return;
+		case Key::Down:
+			blockColorDialogIndex_ = (blockColorDialogIndex_ + 1) % 16;
+			return;
+		case Key::Home:
+			blockColorDialogIndex_ = 0;
+			return;
+		case Key::End:
+			blockColorDialogIndex_ = 15;
+			return;
+		default:
+			return;
+		}
+	}
 	if (dialog_ == Dialog::Goto && event.key == Key::PageDown
 		&& !gotoHistory_.empty()) {
 		// PgDn in the goto dialog shows entry history (newest first,
@@ -7290,6 +7613,7 @@ void Editor::handleKey(const KeyEvent& event) {
 				undo.cursor = cursor_;
 				recordUndo(std::move(undo));
 				doc_.truncateTo(cursor_);
+				clearBlockColors();
 				refreshExecutableMetadata();
 				clampCursor();
 				ensureVisible();
@@ -7744,6 +8068,51 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::Char:
+		if (event.alt && !event.ctrl
+			&& (event.ch == U'm' || event.ch == U'M')) {
+			// Alt+M colour dialog; Shift+Alt+M random colour.
+			if (!anchor_) {
+				message_ = "Mark a block first";
+				return;
+			}
+			if (event.shift) {
+				int c = static_cast<int>(
+					((cursor_ * 2654435761u) + 12345u) >> 28) & 15;
+				applyBlockColor(c);
+			} else {
+				blockColorDialogIndex_ = 0;
+				openDialog(Dialog::BlockColor);
+			}
+			return;
+		}
+		if (event.alt && !event.ctrl
+			&& (event.ch == U'n' || event.ch == U'N')) {
+			// Alt+N jump to next coloured block (Shift = previous).
+			if (blockColors_.empty()) {
+				message_ = "No coloured blocks";
+				return;
+			}
+			std::vector<size_t> los;
+			for (const BlockColor& b : blockColors_)
+				los.push_back(b.lo);
+			std::sort(los.begin(), los.end());
+			size_t target = los[0];
+			if (event.shift) {
+				auto it = std::lower_bound(los.begin(), los.end(), cursor_);
+				target = it == los.begin() ? los.back() : *(it - 1);
+			} else {
+				auto it = std::upper_bound(los.begin(), los.end(), cursor_);
+				target = it == los.end() ? los[0] : *it;
+			}
+			pushHistory(cursor_);
+			cursor_ = target;
+			topOffset_ = cursor_;
+			colShift_ = 0;
+			clearSelection();
+			ensureVisible();
+			message_ = "Coloured block";
+			return;
+		}
 		if (event.ch == U'*' && event.ctrl && !event.alt) {
 			// Ctrl+*: extend the block to the whole file.
 			if (!doc_.empty()) {

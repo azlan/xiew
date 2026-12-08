@@ -166,7 +166,10 @@ until F3. Stray keystrokes must never corrupt bytes.
   extends to the whole file, `Alt+*` resizes the start to the
   cursor; plain navigation preserves a `*` block; `[`/`]` jump to
   block start/end. `Ins` toggles insert/overwrite (typing and
-  copy/read-block honour it; move-block always inserts).
+  copy/read-block honour it; move-block always inserts). `Alt+M`
+  colours the block (Shift+Alt+M random; `Alt+N`/`Shift+Alt+N`
+  jump between coloured blocks; persisted per buffer in a
+  `<path>.cmarkers` sidecar, cleared by resizing block ops).
 - Bookmarks are **per-view stacks (max 8)**, separate from the
   Backspace back-jump `history_`: `+` saves, `-` restores the current
   bookmark, `Alt+1..8` jumps by number, `Alt+-` deletes current,
@@ -228,11 +231,10 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-PE resources view, MZ/NE/LE/LX/NLM headers, Xlat translation
-tables, HEM plugins (`F11` message only), block colours,
+PE resources view, NE/LE/LX/NLM headers, Xlat chart dialog,
+HEM plugins (`F11` message only),
 `/oc=oep`-style switches, Ctrl+F5 goto origin, and Shift+F1
-architecture selection (x86 family only). Text-view
-Wrap/LnFeed/Table are placeholder messages. Assembler/Crypt/Macro
+architecture selection (x86 family only). Assembler/Crypt/Macro
 simplifications: assembler is a subset (see below), Crypt Trace
 steps one command on the first unit, macro loop caps at 100
 iterations and playback delay is stored but not timed.
@@ -264,8 +266,13 @@ were missing at the time of analysis. Priority order decided:
   not/mul/imul/div/idiv, shifts, xchg, push/pop, call/jmp/jcc/loop,
   ret, system basics) with reg/imm/mem (incl. RIP-relative) operands
   in 16/32/64-bit modes; 16-bit addressing is absolute-only.
-- **Tier 4 (niche)**: Xlat/codepage tables, Text wrap mode, MZ/NE/
-  LE/LX/NLM headers, block colours, drive/device FileList entries.
+- **Tier 4 (niche) — DONE (except NE/LE/LX/NLM)**: Xlat/codepage
+  tables (As Is/CP437/Latin1/CP1251/Unicode even/odd/Utf-8, display
+  only — search encoding conversion not implemented), Text wrap
+  mode + LnFeed (LF/CRLF/CR), MZ header view + Mach-O segments/LC_MAIN
+  entry, block colours (Alt+M, `.cmarkers` sidecar), FileList extras
+  (stored paths, home/root/parent, device prompt, insert-new,
+  delete, reread).
 
 ## Conventions
 

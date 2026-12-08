@@ -99,6 +99,7 @@ struct LineView {
 	std::string opcodes; // disasm mode only: raw bytes hex, e.g. "48 89 E5"
 	std::string text; // text mode only: the row's characters ('.' for non-printable)
 	std::string sectionName; // containing section, when known
+	std::vector<int> colors; // per-byte block colour index (0..15) or -1
 	bool isEntryPoint = false; // disasm mode: row is the executable entry
 	char branchKey = 0; // disasm: assigned branch shortcut ('1'..'9','A'..), 0 if none
 	bool branchUp = false; // disasm: branch target is above this instruction
@@ -210,6 +211,7 @@ public:
 	int textLineFeedMode() const { return lineFeedMode_; } // 0 LF, 1 CRLF, 2 CR
 	int xlatIndex() const { return xlatIndex_; }
 	std::string xlatGlyph(uint8_t byte) const;
+	int blockColorAt(size_t offset) const; // -1 when uncoloured
 	int disasmOpcodePad() const { return opcodePad_; } // Ctrl+Left/Right in code view
 	size_t bufferCount() const { return bufferOrder_.size(); }
 
@@ -373,7 +375,6 @@ private:
 		size_t lo = 0, hi = 0;
 		int color = 0;
 	};
-	int blockColorAt(size_t offset) const;
 	void applyBlockColor(int color);
 	void clearBlockColors();
 	bool saveBlockColorsToText(const std::string& path) const;
