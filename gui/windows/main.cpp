@@ -1185,6 +1185,17 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		handleKeyEvent(app, bk);
 		return 0;
 	}
+	case WM_RBUTTONDOWN:
+		// Right-click exits the current dialog/secondary view
+		// (Escape there); in the main view it does nothing, so it
+		// can never quit the app or discard an edit session.
+		if (app.editor.dialog() != Dialog::None) {
+			KeyEvent esc;
+			esc.key = Key::Escape;
+			esc.pressed = true;
+			handleKeyEvent(app, esc);
+		}
+		return 0;
 	case WM_LBUTTONDOWN: {
 		int x = static_cast<short>(LOWORD(lParam));
 		int y = static_cast<short>(HIWORD(lParam));

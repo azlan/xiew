@@ -1038,6 +1038,18 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 		wgui_window_request_redraw(app.window);
 		return;
 	}
+	// Right-click exits the current dialog/secondary view (the
+	// same thing Esc does there); in the main view it does nothing,
+	// so it can never quit the app or discard an edit session.
+	if (event->pressed && event->button == WGUI_MOUSE_RIGHT &&
+		app.editor.dialog() != Dialog::None) {
+		KeyEvent esc;
+		esc.key = Key::Escape;
+		esc.pressed = true;
+		app.editor.handleKey(esc);
+		finishEvent(app);
+		return;
+	}
 	if (event->pressed && event->button == WGUI_MOUSE_MIDDLE) {
 		// Wheel click: return to the previous position (BkSp).
 		KeyEvent bk;

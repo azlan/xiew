@@ -129,6 +129,9 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   `Editor::setSelectionAnchor()` with the press offset. Wayland
   uses `callbacks.pointer_motion` (register it — it was unset);
   Win32 uses `WM_MOUSEMOVE`/`WM_LBUTTONUP` with `SetCapture`.
+  Right-click (both frontends) synthesizes Escape *only while a
+  dialog is open* — exits secondary views/dialogs like Esc, but in
+  the main view it is a no-op (never quits, never discards edits).
   Bottom-bar clicks (both frontends): `drawStatus()` records each
   drawn item's x-range in `App::statusHits` (with the displayed
   modifier variant); a left press on the status row synthesizes

@@ -324,7 +324,8 @@ edits that break an executable are reflected immediately.
 ### Mouse
 
 Click to place the cursor / switch pane, drag with the left button
-held to select a byte range, click a bottom-bar item to press that
+held to select a byte range, right-click to close the current
+dialog (like `Esc` there), click a bottom-bar item to press that
 F-key (including the Alt/Ctrl/Shift variant currently displayed),
 wheel scrolls one screen at
 a time (three lines per notch). The right-edge PercentBar shows a
