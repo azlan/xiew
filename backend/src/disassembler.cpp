@@ -78,8 +78,10 @@ CapstoneApi loadCapstone() {
 	auto loadLib = [](const char* name) -> HMODULE {
 		return LoadLibraryA(name);
 	};
-	auto symOf = [](HMODULE lib, const char* name) -> FARPROC {
-		return GetProcAddress(lib, name);
+	// Return void* like dlsym: FARPROC is stdcall on 32-bit, which
+	// would warn when cast to the Capstone (cdecl) function types.
+	auto symOf = [](HMODULE lib, const char* name) -> void* {
+		return reinterpret_cast<void*>(GetProcAddress(lib, name));
 	};
 	auto freeLib = [](HMODULE lib) { FreeLibrary(lib); };
 #else

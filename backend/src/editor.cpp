@@ -42,15 +42,17 @@ int hexDigitValue(char32_t ch) {
 	return -1;
 }
 
-bool parseHex(const std::string& text, size_t* value) {
+// uint64_t, not size_t: goto values may be virtual addresses
+// (e.g. PE image base 0x140000000), which truncate on 32-bit.
+bool parseHex(const std::string& text, uint64_t* value) {
 	if (text.empty())
 		return false;
-	size_t result = 0;
+	uint64_t result = 0;
 	for (char c : text) {
 		int digit = hexDigitValue(static_cast<char32_t>(c));
 		if (digit < 0)
 			return false;
-		result = result * 16 + static_cast<size_t>(digit);
+		result = result * 16 + static_cast<uint64_t>(digit);
 	}
 	*value = result;
 	return true;
@@ -2755,7 +2757,7 @@ bool Editor::findDataRef(bool fromCursor) {
 		width = disasmMode_ == 64 ? 8 : disasmMode_ == 32 ? 4 : 2;
 	} else {
 		needleValue = cursor_;
-		width = cursor_ > 0xFFFFFFFFULL ? 8 : 4;
+		width = needleValue > 0xFFFFFFFFULL ? 8 : 4;
 	}
 	std::vector<uint8_t> needle;
 	for (size_t i = 0; i < width; ++i)
@@ -4914,7 +4916,7 @@ void Editor::closeDialog() {
 }
 
 void Editor::runGoto(const std::string& input) {
-	size_t value = 0;
+	uint64_t value = 0;
 	if (!parseHex(input, &value)) {
 		showMessage("Invalid offset: " + input);
 		return;
@@ -4934,7 +4936,8 @@ void Editor::runGoto(const std::string& input) {
 			return;
 		}
 	}
-	cursor_ = std::min(value, doc_.size() - 1);
+	cursor_ = static_cast<size_t>(std::min<uint64_t>(value,
+		static_cast<uint64_t>(doc_.size() - 1)));
 	clearSelection();
 	ensureVisible();
 	message_ = "Offset " + hexOffset(cursor_);
@@ -4968,7 +4971,7 @@ void Editor::runGotoInput(const std::string& input) {
 		if (baseSet)
 			digits.pop_back();
 	}
-	auto parseNum = [&](const std::string& raw, size_t* out) -> bool {
+	auto parseNum = [&](const std::string& raw, uint64_t* out) -> bool {
 		std::string text = raw;
 		long long b = base;
 		bool set = baseSet;
@@ -4989,7 +4992,7 @@ void Editor::runGotoInput(const std::string& input) {
 		}
 		if (text.empty())
 			return false;
-		size_t result = 0;
+		uint64_t result = 0;
 		for (char c : text) {
 			int digit;
 			if (c >= '0' && c <= '9')
@@ -5002,15 +5005,15 @@ void Editor::runGotoInput(const std::string& input) {
 				return false;
 			if (digit >= b)
 				return false;
-			result = result * static_cast<size_t>(b) +
-				static_cast<size_t>(digit);
+			result = result * static_cast<uint64_t>(b) +
+				static_cast<uint64_t>(digit);
 		}
 		*out = result;
 		return true;
 	};
 
 	if (kind == '+' || kind == '-') {
-		size_t delta = 0;
+		uint64_t delta = 0;
 		if (!parseNum(digits.substr(1), &delta)) {
 			showMessage("Invalid offset: " + input);
 			return;
@@ -5031,7 +5034,7 @@ void Editor::runGotoInput(const std::string& input) {
 		return;
 	}
 	if (kind == '.') {
-		size_t va = 0;
+		uint64_t va = 0;
 		if (!parseNum(digits.substr(1), &va)) {
 			showMessage("Invalid address: " + input);
 			return;
@@ -5048,18 +5051,20 @@ void Editor::runGotoInput(const std::string& input) {
 			return;
 		}
 		char buf[32];
-		std::snprintf(buf, sizeof(buf), "%08zX", va);
+		std::snprintf(buf, sizeof(buf), "%08llX",
+			static_cast<unsigned long long>(va));
 		runGoto(buf);
 		return;
 	}
 	{
-		size_t value = 0;
+		uint64_t value = 0;
 		if (!parseNum(digits, &value)) {
 			showMessage("Invalid offset: " + input);
 			return;
 		}
 		char buf[32];
-		std::snprintf(buf, sizeof(buf), "%08zX", value);
+		std::snprintf(buf, sizeof(buf), "%08llX",
+			static_cast<unsigned long long>(value));
 		runGoto(buf);
 	}
 }
