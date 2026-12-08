@@ -223,7 +223,12 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   (`overlayOffset`, suppressed when a section is truncated
   past EOF), and CodeView PDB path extraction from the debug
   directory (`pdbPath`, RSDS/NB10) — all surfaced as extra F8
-  header fields. Synthetic PE32/PE32+ fixtures live in
+  header fields. Resources: directory tree flattened with
+  pefile guards (depth/count/total-size caps, cycle-safe) into
+  `resources`; RT_STRING blocks decoded to `resourceStrings`.
+  F8: F12 Resour page (byType/byOffs/bySize, Tab offset/VA
+  toggle, Enter jump, F9 Store via prompt), Alt+F6 string-table
+  page, Alt+F2 GoOvr overlay jump on the fields page. Synthetic PE32/PE32+ fixtures live in
   `tests/backend_test.cpp` (in-code only), including a
   deterministic mutation sweep (truncation prefixes + seeded
   byte flips through `parseExecutable`).
@@ -494,7 +499,7 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-PE resources view, NE/LE/LX/NLM headers, Xlat chart dialog,
+NE/LE/LX/NLM headers, Xlat chart dialog,
 HEM plugins (`F11` message only),
 `/oc=oep`-style switches and Ctrl+F5 goto origin. Assembler/Crypt/Macro
 simplifications: assembler is a subset (see below), Crypt Trace
