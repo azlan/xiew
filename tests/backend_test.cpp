@@ -1652,6 +1652,72 @@ int main(int argc, char** argv) {
 		fs::remove("macro0.txt", ec);
 	}
 
+	// Quit dialog: Y saves+quits, N quits discarding, Esc cancels.
+	{
+		namespace fs = std::filesystem;
+		const std::string quitPath = samplePath + ".quit";
+		std::error_code ec;
+		writeBytes(quitPath, { 'A', 'B', 'C' });
+		auto editByte0 = [&](xiew::Editor& q, const char* hex) {
+			q.handleKey(key(xiew::Key::F3));
+			q.setCursorOffset(0);
+			for (const char* p = hex; *p; ++p)
+				q.handleKey(ch(static_cast<char32_t>(*p)));
+			q.handleKey(key(xiew::Key::Escape)); // discard session
+		};
+		xiew::Editor q;
+		q.setViewport(16, 24);
+		check(q.openFile(quitPath), "open file for quit dialog");
+		editByte0(q, "5A"); // discard sets modified (snapshot restore)
+		q.handleKey(key(xiew::Key::Escape)); // read mode -> prompt
+		check(q.dialog() == xiew::Dialog::Quit,
+			"modified quit asks before exiting");
+		q.handleKey(ch(U'n'));
+		check(q.quitRequested(), "Quit dialog N quits discarding");
+		{
+			xiew::Editor back;
+			check(back.openFile(quitPath) && back.byteAt(0) == 'A',
+				"N leaves the file unchanged on disk");
+		}
+		// Y: save then quit. First persist 'Z' via Update (F9 in edit).
+		xiew::Editor q2;
+		q2.setViewport(16, 24);
+		check(q2.openFile(quitPath), "reopen for quit-save");
+		q2.handleKey(key(xiew::Key::F3));
+		q2.setCursorOffset(0);
+		q2.handleKey(ch(U'5'));
+		q2.handleKey(ch(U'A'));
+		q2.handleKey(key(xiew::Key::F9)); // Update: save Z, exit edit
+		q2.handleKey(key(xiew::Key::F3));
+		q2.setCursorOffset(0);
+		q2.handleKey(ch(U'5'));
+		q2.handleKey(ch(U'1')); // 'Q'
+		q2.handleKey(key(xiew::Key::Escape)); // discard to Z, modified
+		q2.handleKey(key(xiew::Key::Escape)); // -> Quit dialog
+		check(q2.dialog() == xiew::Dialog::Quit, "quit dialog again");
+		q2.handleKey(ch(U'y'));
+		check(q2.quitRequested(), "Quit dialog Y quits after saving");
+		{
+			xiew::Editor back;
+			// Y saved the in-memory 'Z' state (Q was discarded by Esc
+			// only as a session snapshot restore to the saved Z...):
+			// the edit session discard restored Z, and Y persisted it.
+			check(back.openFile(quitPath) && back.byteAt(0) == 'Z',
+				"Y persists the current buffer to disk");
+		}
+		// Esc cancels the quit entirely.
+		xiew::Editor q3;
+		q3.setViewport(16, 24);
+		check(q3.openFile(quitPath), "reopen for quit-cancel");
+		editByte0(q3, "58"); // includes the discard Esc
+		q3.handleKey(key(xiew::Key::Escape)); // read-mode Esc -> prompt
+		check(q3.dialog() == xiew::Dialog::Quit, "quit dialog third time");
+		q3.handleKey(key(xiew::Key::Escape));
+		check(q3.dialog() == xiew::Dialog::None && !q3.quitRequested(),
+			"Quit dialog Esc cancels");
+		fs::remove(quitPath, ec);
+	}
+
 	// --- F9 Files dialog (Hiew-style explorer) -----------------------
 
 	{

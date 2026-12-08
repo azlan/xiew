@@ -549,6 +549,7 @@ private:
 
 	std::string message_; // transient status-bar message
 	bool quitRequested_ = false;
+	bool quitAfterSave_ = false; // Quit dialog Y with no path: quit after SaveAs
 	std::optional<std::string> clipboardRequest_;
 
 	// last search (F7 reopens the dialog prefilled with it)

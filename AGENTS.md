@@ -98,7 +98,8 @@ until F3. Stray keystrokes must never corrupt bytes.
 - `Enter` in read mode cycles Hex → Disasm → Text. `F4` opens a mode
   menu to jump directly. `Esc` cancels the current dialog first, then
   edit mode, and only quits when nothing is left to cancel (prompting
-  if modified; in the Quit dialog `Enter` means *No*).
+  if modified; in the Quit dialog Y = save+quit, N = quit discarding,
+  Esc/Enter = cancel).
 - F9 Files dialog (`Dialog::Files`, backend-owned via
   `std::filesystem`): lists the current file's directory (cwd when
   none) Hiew-style — teal double-border panel, path on the top

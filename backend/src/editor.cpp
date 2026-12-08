@@ -5376,6 +5376,10 @@ void Editor::submitDialog() {
 		if (doc_.saveAs(input, &error)) {
 			refreshExecutableMetadata();
 			message_ = "Saved " + input;
+			if (quitAfterSave_) {
+				quitAfterSave_ = false;
+				quitRequested_ = true;
+			}
 		} else {
 			showMessage(error);
 		}
@@ -6053,13 +6057,24 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		return;
 	}
 	if (dialog_ == Dialog::Quit) {
+		// "Save changes before quitting? (Y/N)": Y saves then quits,
+		// N quits discarding unsaved changes, Esc/Enter cancel.
 		if (event.key == Key::Char && (event.ch == U'y' || event.ch == U'Y')) {
+			if (doc_.path().empty()) {
+				quitAfterSave_ = true;
+				openDialog(Dialog::SaveAs);
+			} else if (doSave()) {
+				quitRequested_ = true;
+				closeDialog();
+			} else {
+				std::string err = message_;
+				showMessage(err);
+			}
+		} else if (event.key == Key::Char
+			&& (event.ch == U'n' || event.ch == U'N')) {
 			quitRequested_ = true;
 			closeDialog();
-		} else if (event.key == Key::Escape || event.key == Key::Enter ||
-			(event.key == Key::Char &&
-				(event.ch == U'n' || event.ch == U'N'))) {
-			// Enter means "no" here to avoid accidental data loss.
+		} else if (event.key == Key::Escape || event.key == Key::Enter) {
 			closeDialog();
 		}
 		return;
@@ -6617,6 +6632,8 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 
 	switch (event.key) {
 	case Key::Escape:
+		if (dialog_ == Dialog::SaveAs)
+			quitAfterSave_ = false;
 		closeDialog();
 		return;
 	case Key::Enter:
