@@ -294,12 +294,14 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 	size_t cursor = app.editor.cursorOffset();
 	bool asciiFocus = app.editor.asciiFocus();
 	Mode mode = app.editor.mode();
-	// Widest opcode column on this page (hex chars), so mnemonics align.
+	// Fixed opcode column (Hiew): widest possible instruction
+	// for the arch (x86 15 bytes, ARM/ARM64 4), continuous hex,
+	// plus the Code-view pad (Ctrl+Left/Right).
 	size_t hexColCells = 0;
 	if (mode == Mode::Disasm) {
-		for (const auto& l : lines)
-			hexColCells = std::max(hexColCells, l.opcodes.size());
-		hexColCells += 2 + static_cast<size_t>(app.editor.disasmOpcodePad());
+		size_t maxBytes = app.editor.disasmArch() == 0 ? 15 : 4;
+		hexColCells = maxBytes * 2 + 2 +
+			static_cast<size_t>(app.editor.disasmOpcodePad());
 		if (hexColCells < 8)
 			hexColCells = 8;
 	}
@@ -339,8 +341,8 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 
 		if (mode == Mode::Disasm) {
 			// Hiew code view: ".VA:  <opcode hex>  mnemonic operands".
-			// Gutter already shows the VA; hex column padded to the
-			// widest instruction on the page so mnemonics align.
+			// Gutter already shows the VA; the hex column has a
+			// fixed width so mnemonics align on every page.
 			bool selected = app.editor.isSelected(
 				static_cast<size_t>(line.offset));
 			bool isCursor = static_cast<size_t>(line.offset) == cursor;
@@ -383,8 +385,13 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				drawText(cr, tx, rowBottom - 5, line.mnemonic,
 					kOffR, kOffG, kOffB);
 				tx += segTextW(line.mnemonic);
-				if (!line.operands.empty()) {
-					tx += segTextW(" ");
+				// Hiew: operands start in a fixed column.
+				if (!line.segments.empty() ||
+					!line.operands.empty()) {
+					int mw = static_cast<int>(line.mnemonic.size());
+					int pad = 12 - mw;
+					tx += app.cellW * static_cast<float>(
+						pad > 0 ? pad : 1);
 				}
 			}
 			for (const auto& seg : line.segments) {

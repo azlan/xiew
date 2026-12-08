@@ -410,9 +410,11 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 	int baseGap = scaledPx(app, 5); // baseline distance above row bottom
 	size_t hexColCells = 0;
 	if (mode == Mode::Disasm) {
-		for (const auto& l : lines)
-			hexColCells = std::max(hexColCells, l.opcodes.size());
-		hexColCells += 2 + static_cast<size_t>(
+		// Hiew: fixed opcode column (widest possible instruction
+		// for the arch: x86 15 bytes, ARM/ARM64 4), continuous
+		// hex, plus the Code-view pad (Ctrl+Left/Right).
+		size_t maxBytes = app.editor.disasmArch() == 0 ? 15 : 4;
+		hexColCells = maxBytes * 2 + 2 + static_cast<size_t>(
 			app.editor.disasmOpcodePad());
 		if (hexColCells < 8)
 			hexColCells = 8;
@@ -476,8 +478,14 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
 					line.mnemonic, kOff);
 				tx += textWidth(dc, line.mnemonic);
-				if (!line.operands.empty())
-					tx += textWidth(dc, " ");
+				// Hiew: operands start in a fixed column.
+				if (!line.segments.empty() ||
+					!line.operands.empty()) {
+					int mw = static_cast<int>(line.mnemonic.size());
+					int pad = 12 - mw;
+					tx += app.cellW * static_cast<float>(
+						pad > 0 ? pad : 1);
+				}
 			}
 			for (const auto& seg : line.segments) {
 				COLORREF col = kFg;
