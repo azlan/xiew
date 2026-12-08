@@ -685,7 +685,8 @@ void drawDialog(App& app, cairo_t* cr) {
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
 		dialog == Dialog::Names || dialog == Dialog::Strings ||
 		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
-		dialog == Dialog::Xlat || dialog == Dialog::BlockColor ||
+		dialog == Dialog::Xlat || dialog == Dialog::XlatChart ||
+		dialog == Dialog::BlockColor ||
 		isFiles;
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
