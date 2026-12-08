@@ -499,7 +499,6 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-NE/LE/LX/NLM headers,
 HEM plugins (`F11` message only),
 `/oc=oep`-style switches. Assembler/Crypt/Macro
 simplifications: assembler is a subset (see below), Crypt Trace
@@ -533,7 +532,11 @@ were missing at the time of analysis. Priority order decided:
   not/mul/imul/div/idiv, shifts, xchg, push/pop, call/jmp/jcc/loop,
   ret, system basics) with reg/imm/mem (incl. RIP-relative) operands
   in 16/32/64-bit modes; 16-bit addressing is absolute-only.
-- **Tier 4 (niche) — DONE (except NE/LE/LX/NLM)**: Xlat/codepage
+- **Tier 4 (niche) — DONE**: NE/LE/LX/NLM header views (F8 fields
+  page + segment/object table, module/import lists on page 5,
+  Ctrl+F* table jumps via `headerTables`; NE segments and LX
+  objects map VA==file-offset style like MZ, NLM exit via F6),
+  Xlat/codepage
   tables (As Is/CP437/Latin1/CP1251/Unicode even/odd/Utf-8, display
   only — search encoding conversion not implemented), Xlat chart
   dialog (F9 in the table dialog: 16×16 glyph grid, arrows cycle
