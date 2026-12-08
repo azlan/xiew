@@ -126,7 +126,9 @@ cmake -S . -B build && cmake --build build -j
 ./build/xiew-term path/to/binary
 ```
 
-It uses the alternate screen, ANSI 16 colors, SGR mouse reporting
+It uses the alternate screen, truecolor/256-color output
+(auto-detected from `COLORTERM`/`TERM`, so colors don't depend on
+the terminal's theme), SGR mouse reporting
 (click/drag select, wheel, PercentBar and bottom-bar clicks,
 dialog clicks, right-click to close a dialog), OSC 52 clipboard,
 and handles resize, `Ctrl+Z` suspend, and clean terminal restore

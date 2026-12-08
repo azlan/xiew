@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <clocale>
 #include <csignal>
 #include <cstdio>
@@ -193,6 +194,80 @@ struct App {
 	bool dirty = true;
 };
 
+// --- color output --------------------------------------------------------
+// Styles in this frontend are ANSI-16 codes, but terminals remap
+// those to their theme (washed-out blues, invisible bright-cyan on
+// cyan labels, ...). Translate each code through the fixed DOS
+// palette and emit truecolor when COLORTERM allows it, else the
+// nearest xterm-256 cube/grey entry (theme-independent), else the
+// raw ANSI-16 code as a last resort.
+enum class ColorMode { Ansi16, Color256, TrueColor };
+ColorMode gColorMode = ColorMode::Ansi16;
+
+struct Rgb {
+	uint8_t r, g, b;
+};
+
+// DOS palette by ANSI color index (0 black .. 7 light grey,
+// 8 bright black .. 15 bright white).
+constexpr Rgb kAnsiRgb[16] = {
+	{ 0, 0, 0 }, { 168, 0, 0 }, { 0, 168, 0 }, { 168, 168, 0 },
+	{ 0, 0, 168 }, { 168, 0, 168 }, { 0, 168, 168 }, { 192, 192, 192 },
+	{ 128, 128, 128 }, { 255, 0, 0 }, { 0, 255, 0 }, { 255, 255, 0 },
+	{ 85, 85, 255 }, { 255, 0, 255 }, { 0, 255, 255 }, { 255, 255, 255 },
+};
+
+int ansiIndex(int code, bool isBg) {
+	int idx = isBg ? (code >= 100 ? code - 100 + 8 : code - 40)
+		: (code >= 90 ? code - 90 + 8 : code - 30);
+	return std::max(0, std::min(15, idx));
+}
+
+int nearest256(Rgb c) {
+	static const int kLevels[6] = { 0, 95, 135, 175, 215, 255 };
+	auto nearestLevel = [](int v) {
+		int best = 0, bestDist = 1000000;
+		for (int i = 0; i < 6; ++i) {
+			int d = std::abs(v - kLevels[i]);
+			if (d < bestDist) {
+				bestDist = d;
+				best = i;
+			}
+		}
+		return best;
+	};
+	int ri = nearestLevel(c.r), gi = nearestLevel(c.g), bi = nearestLevel(c.b);
+	long cubeDist = 0;
+	const int rgbv[3] = { c.r, c.g, c.b };
+	const int cidx[3] = { ri, gi, bi };
+	for (int i = 0; i < 3; ++i) {
+		long d = rgbv[i] - kLevels[cidx[i]];
+		cubeDist += d * d;
+	}
+	int grayAvg = (static_cast<int>(c.r) + c.g + c.b) / 3;
+	int grayIdx = std::max(0, std::min(23, (grayAvg - 8 + 5) / 10));
+	int grayVal = 8 + 10 * grayIdx;
+	long grayDist = 0;
+	for (int i = 0; i < 3; ++i) {
+		long d = rgbv[i] - grayVal;
+		grayDist += d * d;
+	}
+	if (grayDist < cubeDist)
+		return 232 + grayIdx;
+	return 16 + 36 * ri + 6 * gi + bi;
+}
+
+void detectColorMode() {
+	const char* ct = std::getenv("COLORTERM");
+	if (ct && (std::strstr(ct, "truecolor") || std::strstr(ct, "24bit"))) {
+		gColorMode = ColorMode::TrueColor;
+		return;
+	}
+	const char* term = std::getenv("TERM");
+	if (term && std::strstr(term, "256color"))
+		gColorMode = ColorMode::Color256;
+}
+
 // --- frame builder -------------------------------------------------------
 
 struct Frame {
@@ -216,12 +291,29 @@ struct Frame {
 		if (s.fg == curFg && s.bg == curBg)
 			return;
 		out += "\e[0m";
-		out += "\e[";
-		out += std::to_string(s.fg);
-		out += 'm';
-		out += "\e[";
-		out += std::to_string(s.bg);
-		out += 'm';
+		auto emit = [&](int code, bool isBg) {
+			if (gColorMode == ColorMode::Ansi16) {
+				out += "\e[";
+				out += std::to_string(code);
+				out += 'm';
+				return;
+			}
+			Rgb c = kAnsiRgb[ansiIndex(code, isBg)];
+			if (gColorMode == ColorMode::TrueColor) {
+				out += isBg ? "\e[48;2;" : "\e[38;2;";
+				out += std::to_string(c.r);
+				out += ';';
+				out += std::to_string(c.g);
+				out += ';';
+				out += std::to_string(c.b);
+			} else {
+				out += isBg ? "\e[48;5;" : "\e[38;5;";
+				out += std::to_string(nearest256(c));
+			}
+			out += 'm';
+		};
+		emit(s.fg, false);
+		emit(s.bg, true);
 		curFg = s.fg;
 		curBg = s.bg;
 	}
@@ -1101,6 +1193,7 @@ void syncTitle(App& app) {
 
 int main(int argc, char** argv) {
 	std::setlocale(LC_ALL, "");
+	detectColorMode();
 	App app;
 	for (int i = 1; i < argc; ++i)
 		app.argFiles.push_back(argv[i]);

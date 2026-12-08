@@ -227,9 +227,12 @@ only `if(NOT WIN32)`, links `xiew_backend` only.
   termios, leaves the alternate screen, and shows the cursor.
 - **Renderer**: alternate screen, hide cursor while drawing, home +
   per-row SGR runs (group by fg/bg), full frame per redraw to start.
-  ANSI 16 colors map DOS palette directly (blue bg, bright-cyan
-  text, magenta immediates, green memory, yellow names, teal
-  cursor/selection, black F-key boxes, checkerboard end-cap).
+  Colors are emitted theme-independently: styles are ANSI-16 codes
+  translated through the fixed DOS palette to truecolor
+  (`COLORTERM=truecolor/24bit`) or nearest xterm-256 cube/grey
+  (`TERM=*256color`), ANSI-16 only as last resort — raw ANSI-16
+  rendered washed-out (light-blue bg, invisible bright-cyan labels)
+  under theme-remapping terminals (verified in Konsole).
   Layout is natively in cells (no pixel scaling layer): margin 1,
   offset gutter, hex groups of 4 with `-` separators, ASCII pane
   via `xlatGlyph()` (wcwidth-normalized to 1 cell), Code rows with
