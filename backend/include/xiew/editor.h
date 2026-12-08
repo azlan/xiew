@@ -273,6 +273,11 @@ public:
 	void gotoPercent(double fraction);
 	void setAsciiFocus(bool ascii) { asciiFocus_ = ascii; }
 	void setCursorRow(int visibleRow);
+	// Set the selection anchor (mouse-drag start) without moving the
+	// cursor. Frontends call this on drag motion after moving the
+	// cursor (which clears the selection) to extend the selection
+	// from the press point, mirroring Shift-selection.
+	void setSelectionAnchor(size_t offset);
 	void scrollLines(int delta);
 
 	bool quitRequested() const { return quitRequested_; }

@@ -4658,6 +4658,11 @@ void Editor::setCursorOffset(size_t offset) {
 	ensureVisible();
 }
 
+void Editor::setSelectionAnchor(size_t offset) {
+	if (!doc_.empty())
+		anchor_ = std::min(offset, doc_.size() - 1);
+}
+
 void Editor::gotoPercent(double fraction) {
 	if (doc_.empty())
 		return;

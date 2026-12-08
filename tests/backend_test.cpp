@@ -519,6 +519,26 @@ int main(int argc, char** argv) {
 			"Ctrl+C copies 3 bytes as hex");
 	}
 
+	// Mouse-drag selection anchor: press point stays anchored while
+	// the cursor extends (frontends move the cursor, which clears
+	// the selection, then re-apply the anchor on each motion event).
+	{
+		editor.setCursorOffset(16); // drag press
+		editor.setCursorOffset(20); // drag motion (clears selection)
+		editor.setSelectionAnchor(16);
+		check(editor.isSelected(16) && editor.isSelected(18) &&
+			editor.isSelected(20) && !editor.isSelected(15) &&
+			!editor.isSelected(21),
+			"drag selection anchor covers range");
+		editor.setCursorOffset(10); // drag backwards past the anchor
+		editor.setSelectionAnchor(16);
+		check(editor.isSelected(10) && editor.isSelected(16) &&
+			!editor.isSelected(17),
+			"drag selection works in reverse");
+		editor.setCursorOffset(0); // clears the selection again
+		check(!editor.isSelected(10), "click clears drag selection");
+	}
+
 	// Hiew default-view keys.
 	{
 		auto bar = editor.mainKeyBar();
