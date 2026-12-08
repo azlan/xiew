@@ -58,6 +58,21 @@ struct ImportInfo {
 	bool delay = false; // delay-loaded import
 };
 
+// One PE export (F8 export view: Enter jumps to the function).
+struct ExportInfo {
+	std::string name; // "" for ordinal-only exports
+	uint64_t ordinal = 0;
+	uint64_t address = 0; // VA of the exported function
+	size_t fileOffset = 0; // 0 when not mapped in the file
+};
+
+// One ELF symbol (F8 symbol table view).
+struct SymbolInfo {
+	std::string name;
+	uint64_t address = 0; // VA (st_value)
+	uint64_t size = 0;
+};
+
 // One "label  value" row of the F8 header dialog, formatted by the
 // parser (e.g. PE: "Entry point", "00001000").
 struct HeaderField {
@@ -88,6 +103,14 @@ struct ExecutableInfo {
 	// PE import table entries in descriptor/thunk order (empty for ELF
 	// and when the file has no import directory).
 	std::vector<ImportInfo> imports;
+	// PE exports (empty for ELF / no export directory).
+	std::vector<ExportInfo> exports;
+	// PE TLS callback VAs (empty when no TLS directory).
+	std::vector<uint64_t> tlsCallbacks;
+	// ELF symbols from SHT_SYMTAB/DYNSYM sections.
+	std::vector<SymbolInfo> symbols;
+	// ELF DT_NEEDED library names + their string file offsets.
+	std::vector<std::pair<std::string, size_t>> neededLibs;
 
 	bool valid() const { return format != ExecutableFormat::None; }
 	// Sections with code the disassembler can start from, in file order.

@@ -239,6 +239,11 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 			}
 		}
 
+		struct SymTabDesc {
+			size_t off = 0, size = 0, entsize = 0;
+			uint32_t link = 0;
+		};
+		std::vector<SymTabDesc> symtabs;
 		for (uint32_t i = 0; i < shnum; ++i) {
 			size_t off = shoff + static_cast<size_t>(i) * shentsize;
 			if (!rangeOk(d, off, shentsize))
@@ -246,6 +251,18 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 			uint32_t shName = read32(d, off, little);
 			uint32_t shType = is64 ? read32(d, off + 4, little)
 				: read32(d, off + 4, little);
+			if (shType == 2 || shType == 11) { // SYMTAB / DYNSYM
+				SymTabDesc sd;
+				sd.off = static_cast<size_t>(is64 ? read64(d, off + 24, little)
+					: read32(d, off + 16, little));
+				sd.size = static_cast<size_t>(is64 ? read64(d, off + 32, little)
+					: read32(d, off + 20, little));
+				sd.link = is64 ? read32(d, off + 40, little)
+					: read32(d, off + 24, little);
+				sd.entsize = is64 ? static_cast<size_t>(read64(d, off + 56, little))
+					: read32(d, off + 36, little);
+				symtabs.push_back(sd);
+			}
 			SectionInfo sec;
 			if (is64) {
 				sec.virtualAddress = read64(d, off + 16, little);
@@ -292,6 +309,41 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 			info.sections.push_back(sec);
 			haveSections = true;
 		}
+		// Symbols from SYMTAB/DYNSYM sections (linked string table).
+		for (const SymTabDesc& sd : symtabs) {
+			size_t ent = sd.entsize ? sd.entsize : (is64 ? 24 : 16);
+			size_t linked = shoff + static_cast<size_t>(sd.link) * shentsize;
+			if (!rangeOk(d, linked, shentsize))
+				continue;
+			size_t strOff = static_cast<size_t>(is64
+				? read64(d, linked + 24, little)
+				: read32(d, linked + 16, little));
+			size_t strSize = static_cast<size_t>(is64
+				? read64(d, linked + 32, little)
+				: read32(d, linked + 20, little));
+			size_t count = ent ? sd.size / ent : 0;
+			if (count > 1000000)
+				count = 1000000;
+			for (size_t i = 0; i < count; ++i) {
+				size_t eoff = sd.off + i * ent;
+				if (!rangeOk(d, eoff, is64 ? 24 : 16))
+					break;
+				uint32_t nameIdx = read32(d, eoff, little);
+				if (nameIdx == 0 || nameIdx >= strSize)
+					continue;
+				std::string name = fixedString(d, strOff + nameIdx,
+					strSize - nameIdx);
+				if (name.empty())
+					continue;
+				SymbolInfo sym;
+				sym.name = name;
+				sym.address = is64 ? read64(d, eoff + 8, little)
+					: read32(d, eoff + 4, little);
+				sym.size = is64 ? read64(d, eoff + 16, little)
+					: read32(d, eoff + 8, little);
+				info.symbols.push_back(std::move(sym));
+			}
+		}
 	}
 
 	if (!haveSections && phoff && phnum && phentsize) {
@@ -327,6 +379,53 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 				sec.executable = (flags & 0x1) != 0;
 			}
 			info.sections.push_back(sec);
+		}
+	}
+
+	// DT_NEEDED libraries from PT_DYNAMIC (F8 -> F7 Librar view).
+	if (phoff && phnum && phentsize) {
+		for (uint32_t i = 0; i < phnum; ++i) {
+			size_t off = phoff + static_cast<size_t>(i) * phentsize;
+			if (!rangeOk(d, off, phentsize))
+				break;
+			if (read32(d, off, little) != 2) // PT_DYNAMIC
+				continue;
+			size_t dynOff = static_cast<size_t>(is64
+				? read64(d, off + 8, little)
+				: read32(d, off + 4, little));
+			size_t dynSize = static_cast<size_t>(is64
+				? read64(d, off + 32, little)
+				: read32(d, off + 16, little));
+			size_t ent = is64 ? 16 : 8;
+			uint64_t strTabVa = 0;
+			std::vector<uint64_t> needed;
+			for (size_t e = dynOff; e + ent <= dynOff + dynSize
+				&& rangeOk(d, e, ent); e += ent) {
+				int64_t tag = is64
+					? static_cast<int64_t>(read64(d, e, little))
+					: static_cast<int32_t>(read32(d, e, little));
+				uint64_t val = is64 ? read64(d, e + 8, little)
+					: read32(d, e + 4, little);
+				if (tag == 0)
+					break;
+				if (tag == 5)
+					strTabVa = val;
+				else if (tag == 1)
+					needed.push_back(val);
+			}
+			if (!strTabVa)
+				continue;
+			auto strOff = addressToFileOffset(info, strTabVa);
+			if (!strOff)
+				continue;
+			for (uint64_t nameOff : needed) {
+				size_t at = *strOff + static_cast<size_t>(nameOff);
+				if (at >= d.size())
+					continue;
+				std::string name = fixedString(d, at, d.size() - at);
+				if (!name.empty())
+					info.neededLibs.push_back({ name, at });
+			}
 		}
 	}
 
@@ -605,6 +704,97 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			parseImports(info.dataDirectories[1], false);
 		if (info.dataDirectories.size() > 13)
 			parseImports(info.dataDirectories[13], true);
+
+		// Exports (directory 0): named exports via the name/ordinal
+		// arrays, plus any ordinal-only functions.
+		if (!info.dataDirectories.empty() && info.dataDirectories[0]) {
+			if (auto hdrOff = rvaToOff(info.dataDirectories[0])) {
+				size_t h = *hdrOff;
+				if (rangeOk(d, h, 40)) {
+					uint32_t baseOrd = read32(d, h + 16, true);
+					uint32_t numFuncs = read32(d, h + 20, true);
+					uint32_t numNames = read32(d, h + 24, true);
+					auto funcsOff = rvaToOff(read32(d, h + 28, true));
+					auto namesOff = rvaToOff(read32(d, h + 32, true));
+					auto ordsOff = rvaToOff(read32(d, h + 36, true));
+					std::vector<bool> named(
+						std::min<uint32_t>(numFuncs, 1000000), false);
+					if (funcsOff && namesOff && ordsOff) {
+						uint32_t lim = std::min(numNames, 100000u);
+						for (uint32_t i = 0; i < lim; ++i) {
+							size_t no = *namesOff + static_cast<size_t>(i) * 4;
+							size_t oo = *ordsOff + static_cast<size_t>(i) * 2;
+							if (!rangeOk(d, no, 4) || !rangeOk(d, oo, 2))
+								break;
+							uint32_t ordIdx = read16(d, oo, true);
+							if (ordIdx >= numFuncs)
+								continue;
+							size_t fo = *funcsOff
+								+ static_cast<size_t>(ordIdx) * 4;
+							if (!rangeOk(d, fo, 4))
+								continue;
+							uint32_t funcRva = read32(d, fo, true);
+							if (!funcRva)
+								continue;
+							if (ordIdx < named.size())
+								named[ordIdx] = true;
+							ExportInfo ex;
+							if (auto nOff = rvaToOff(read32(d, no, true)))
+								ex.name = cstrAt(*nOff);
+							ex.ordinal = baseOrd + ordIdx;
+							ex.address = info.imageBase + funcRva;
+							if (auto fo2 = addressToFileOffset(info, ex.address))
+								ex.fileOffset = *fo2;
+							info.exports.push_back(std::move(ex));
+						}
+					}
+					if (funcsOff) {
+						uint32_t lim = std::min(numFuncs, 100000u);
+						for (uint32_t i = 0; i < lim; ++i) {
+							if (i < named.size() && named[i])
+								continue;
+							size_t fo = *funcsOff + static_cast<size_t>(i) * 4;
+							if (!rangeOk(d, fo, 4))
+								break;
+							uint32_t funcRva = read32(d, fo, true);
+							if (!funcRva)
+								continue;
+							ExportInfo ex;
+							ex.ordinal = baseOrd + i;
+							ex.address = info.imageBase + funcRva;
+							if (auto fo2 = addressToFileOffset(info, ex.address))
+								ex.fileOffset = *fo2;
+							info.exports.push_back(std::move(ex));
+						}
+					}
+				}
+			}
+		}
+
+		// TLS callbacks (directory 9): array of VAs terminated by 0.
+		if (info.dataDirectories.size() > 9 && info.dataDirectories[9]) {
+			if (auto tlsOff = rvaToOff(info.dataDirectories[9])) {
+				bool plus64 = info.is64Bit;
+				size_t cbField = *tlsOff + (plus64 ? 24 : 12);
+				uint64_t cbVa = plus64 ? read64(d, cbField, true)
+					: read32(d, cbField, true);
+				if (cbVa) {
+					if (auto cbOff = addressToFileOffset(info, cbVa)) {
+						size_t ptrSize = plus64 ? 8 : 4;
+						for (uint32_t i = 0; i < 64; ++i) {
+							size_t at = *cbOff + static_cast<size_t>(i) * ptrSize;
+							if (!rangeOk(d, at, ptrSize))
+								break;
+							uint64_t va = plus64 ? read64(d, at, true)
+								: read32(d, at, true);
+							if (!va)
+								break;
+							info.tlsCallbacks.push_back(va);
+						}
+					}
+				}
+			}
+		}
 	}
 	return info;
 }
