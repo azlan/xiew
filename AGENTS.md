@@ -33,9 +33,7 @@ ctest --test-dir build --output-on-failure
   (regression guard: zero bytes 2–3 wrongly rejected real PEs) — keep
   them. The test writes its sample plus `.elf`/`.exe`/`.blk`
   sidecars next to the path it is given.
-- Trust code and tests over `README.md`: its key table is stale on
-  F9/F10 (see below) and its "disassembly starts at the entry point"
-  claim is outdated.
+- Trust code and tests over `README.md` where they disagree.
 
 ## Architecture: the backend/frontend seam
 
@@ -58,10 +56,12 @@ ctest --test-dir build --output-on-failure
   dispatch loop, forward key releases to `keyReleased()`, and pass
   compositor repeats through flagged `repeat=true` (the backend then
   disables its own 400 ms/55 ms timer).
-- `Document` is fixed-size and overwrite-only: no insert/delete/resize
-  exists anywhere. `snapshot()`/`restoreSnapshot()` implement
-  Esc-discards-edit. Byte edits invalidate the disassembly cache from
-  the edited offset; successful saves re-parse executable metadata.
+- `Document` starts fixed-size (typing overwrites) but also has
+  `insertBytesAt`/`eraseRange`/`truncateTo`/`replaceAt` for block
+  ops, Trunc, and insert-mode typing. `snapshot()`/`restoreSnapshot()`
+  implement Esc-discards-edit (and undo of truncate/insert).
+  Byte edits invalidate the disassembly cache from the edited offset;
+  successful saves re-parse executable metadata.
 - `Executable` (`backend/src/executable.cpp`) is a bounds-checked,
   byte-by-byte ELF/PE-COFF parser detected by content, not extension.
   Truncated/hostile input must yield "not an executable", never UB.
@@ -132,12 +132,25 @@ until F3. Stray keystrokes must never corrupt bytes.
   `+n`/`-n` relative, `.VA` virtual address; a plain number mapping
   as a VA in an executable jumps by VA. `PgDn` in the dialog cycles
   the entry history (stored inputs, newest first).
-- `F7` search accepts a hex pattern (`DE AD`) *or* plain text
-  (`xiew`) in the single field — hex tried first, other input is raw
-  bytes; `Tab` inside is a consumed no-op. Dialog keys: `F2`
-  direction, `F4` scope (file/block), `F6` UTF-16 even/odd parity,
+- `F7` search accepts a hex pattern (`DE AD`, `?` = nibble wildcard)
+  *or* plain text (`xiew`, with `?`/`*`/`{ABC}`/`{!ABC}` wildcards)
+  in the single field — hex tried first, other input is raw bytes;
+  `Tab` inside is a consumed no-op. Dialog keys: `F2` direction,
+  `F4` scope (file/block), `F5` GoLast, `F6` UTF-16 even/odd parity,
   `F7` assembler instruction search (decode-and-compare per offset).
   Direction/scope/parity state persists and shows in the prompt.
+  `Ctrl+F3` search & replace (fixed-length patterns only; `*`
+  rejected) honors the same scope/parity settings.
+- Names/comments/strings/calculator: `;` comment and Shift+F12
+  name per offset (per-buffer, `<path>.names` sidecar autoloaded on
+  open; F12 Names window with sort/filter/load/store/import/export,
+  comments render in code lines and the status line); `Alt+F6`
+  Strings dialog (ASCII/Unicode even/odd, min length +/-, filter,
+  store, Enter go/find-refer); `Alt+=` stateful 64-bit calculator
+  (`@B/@W/@D/@Q/@o/@O`, multi-base numbers, packed strings).
+  Edit-mode F4/F5/F6 enter BitsEdit (bit cursor, F2 invert, F3
+  restore original bit, F9 leave bits mode, Backspace restore
+  previous bit) — typing is always byte-wise.
 - Blocks: `*` sets the shared selection anchor (same anchor as
   Shift-selection, so rendering/`Ctrl+C` are shared); `Ctrl+*`
   extends to the whole file, `Alt+*` resizes the start to the
@@ -193,14 +206,38 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-Inline assembler (code-view Asm focus is state only),
-names/comments persistence (`F12` shows "not supported yet";
-`;`/`Shift+F12` unwired), calculator, macros, Crypt (edit-mode `F7`
-shows "not supported yet"), strings dialog (`Alt+F6`), HEM plugins
+Inline assembler (code-view Asm focus is state only), macros,
+Crypt (edit-mode `F7` shows "not supported yet"), PE resources
+view, MZ/NE/LE/LX/NLM headers, Xlat translation tables, HEM plugins
 (`F11` message only), block colours, `/oc=oep`-style switches,
-Ctrl+F3 search-and-replace, Ctrl+F5 goto origin, Ctrl+F11/F12
-command-line file cycling (single-file argv only), and Shift+F1
-architecture selection (x86 family only).
+Ctrl+F5 goto origin, and Shift+F1 architecture selection (x86
+family only). Text-view Wrap/LnFeed/Table are placeholder messages.
+
+## Roadmap (gap plan vs `hiew.txt` help file)
+
+`hiew.txt` is Hiew's own help (42 sections); ~40% of its key actions
+were missing at the time of analysis. Priority order decided:
+
+- **Tier 1 (quick wins) — DONE**: BitsEdit mode (edit F4/F5/F6 are
+  *bit* edit byte/word/dword per `hiew.txt`, not a typing unit);
+  Calculator (`Alt+=`, `@B/@W/@D/@Q` cursor reads, multi-base
+  numbers, packed strings); search wildcards (`? * {ABC} {!ABC}`,
+  hex nibble `?`) + Search & Replace (`Ctrl+F3`); Text-view F-key
+  corrections (F2 Wrap, F6 LnFeed, F8 Table — placeholder messages
+  until implemented); Ctrl+F11/F12 argv file cycling.
+- **Tier 2 (RE workflow) — DONE**: Names/comments (`;`, Shift+F12,
+  F12 Names window, text-format load/store/import/export, per-buffer
+  storage + `<path>.names` sidecar autoload, comment shown in code
+  lines + status); Strings dialog (`Alt+F6`, ASCII/Unicode
+  even/odd, Enter go/refer); PE/ELF completeness (export view,
+  import name/DLL filters + Refer/RefAny, delay-import toggle, TLS
+  callbacks, ELF symbol/needed-lib views). Header pages: 3 =
+  exports (PE) / symbols (ELF), 4 = TLS, 5 = needed libs.
+- **Tier 3 (signature, big)**: inline assembler + assembler line
+  (subset first, Capstone-decode-validated), Crypt interpreter,
+  keyboard macros + manager.
+- **Tier 4 (niche)**: Xlat/codepage tables, Text wrap mode, MZ/NE/
+  LE/LX/NLM headers, block colours, drive/device FileList entries.
 
 ## Conventions
 

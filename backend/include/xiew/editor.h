@@ -42,6 +42,19 @@ enum class Dialog {
 	ReadBlock,
 	InsertBytes,
 	OffsetsTable,
+	Calculator,
+	Replace,
+	ReplaceValue,
+	CommentEdit,
+	NameEdit,
+	Names,
+	NamesFilter,
+	NamesFile,
+	Strings,
+	StringsFilter,
+	StringsStore,
+	ImportFilter,
+	ExportFilter,
 	Message,
 	Help,
 	Quit
@@ -58,6 +71,12 @@ struct FileEntry {
 	std::string date; // DD-MM-YYYY, empty when unknown / for ".."
 	std::string time; // HH:MM:SS
 	int64_t modified = 0; // seconds since epoch (sort key; display via date/time)
+};
+
+// A named/commented location (Hiew names, ';' comments).
+struct NameEntry {
+	std::string name;
+	std::string comment;
 };
 
 // One rendered row of the editing area.
@@ -146,8 +165,19 @@ public:
 		return disasmMode_ == 64 ? "x86-64"
 			: disasmMode_ == 32 ? "x86-32" : "x86-16";
 	}
-	// Edit unit in bytes (edit-mode F4/F5/F6: Byte/Word/Dword).
-	int editUnit() const { return editUnit_; }
+	// Bits-edit mode (edit-mode F4/F5/F6: bit-edit Byte/Word/Dword).
+	bool bitsEdit() const { return bitsEdit_; }
+	int bitsUnit() const { return bitsUnit_; }
+	uint64_t calcValue() const { return calcResult_; }
+	// Command-line file list for Ctrl+F11/F12 cycling.
+	void setArgFiles(std::vector<std::string> files) {
+		argFiles_ = std::move(files);
+		argIndex_ = 0;
+	}
+	// Names/comments at an offset (empty when none).
+	std::string nameAt(size_t offset) const;
+	std::string commentAt(size_t offset) const;
+	size_t namesCount() const { return names_.size(); }
 	bool searchReverse() const { return searchReverse_; }
 	bool searchBlockScope() const { return searchBlockScope_; }
 	int searchParity() const { return searchParity_; } // -1 any, 0 even, 1 odd
@@ -273,6 +303,20 @@ private:
 	void applyFill(const std::string& input);
 	void applyReadBlock(const std::string& path);
 	void applyInsertBytes(const std::string& input);
+	void applyReplaceAll(const std::string& replacementText);
+	bool evalCalculatorExpr(const std::string& expr);
+	void cycleArgFile(int dir);
+	void enterBitsEdit(int unit);
+	std::string bitsPattern() const;
+	bool findRefToVa(uint64_t targetVa, bool fromCursor);
+	std::vector<ExportInfo> visibleExports() const;
+	std::vector<size_t> importOrder() const; // imports[] indices, sorted+filtered
+	bool loadNamesFromText(const std::string& path);
+	bool saveNamesToText(const std::string& path);
+	std::vector<size_t> namesRows() const; // offsets in Names-window order
+	struct StringHit { size_t offset; std::string text; };
+	void rescanStrings();
+	std::vector<StringHit> visibleStrings() const;
 	void deleteBlock(); // Shift+F2
 	void copyBlock(); // Shift+F5 (overwrite at cursor)
 	void moveBlock(); // Shift+F6 (copy + delete)
@@ -337,7 +381,15 @@ private:
 	bool asciiFocus_ = false; // false: hex pane, true: ascii pane
 	bool editMode_ = false; // F3 edit mode (was editEnabled_)
 	int disasmMode_ = 64; // opcode size 16/32/64 (Ctrl+F1 cycles)
-	int editUnit_ = 1; // edit-mode Byte(1)/Word(2)/Dword(4), F4/F5/F6
+	bool bitsEdit_ = false; // edit-mode F4/F5/F6 bit-edit mode
+	int bitsUnit_ = 1; // bit-edit unit in bytes: 1/2/4
+	size_t bitsPos_ = 0; // bit position within the unit (0 = MSB of first byte)
+	std::map<size_t, uint8_t> bitsOriginals_; // byte -> value before bits edits
+	uint64_t calcResult_ = 0; // calculator accumulator (Alt+=), stateful
+	std::string lastSearchText_; // raw last search input (wildcard repeat)
+	std::string replacePatternText_; // Ctrl+F3 pattern, kept for ReplaceValue
+	std::vector<std::string> argFiles_; // command-line files (Ctrl+F11/F12)
+	size_t argIndex_ = 0;
 	bool displayVa_ = true; // Alt+F1: show VA (true) or file offset
 	bool insertMode_ = false; // Ins: insert (true) vs overwrite typing/block ops
 	bool searchReverse_ = false; // Alt+F7 / search-dialog F2
@@ -366,6 +418,12 @@ private:
 	size_t importDialogIndex_ = 0;
 	bool importDllsOnly_ = false;
 	int importSort_ = 0;
+	bool importDelayOnly_ = false; // import page F8: delay imports only
+	int exportSort_ = 0; // export page: 0 ordinal, 1 offset, 2 name
+	std::string importFilter_; // import page F9/F10 name/DLL filter
+	bool importFilterDll_ = false; // filter applies to DLL when true
+	std::string exportFilter_; // export page F9 name filter
+	bool tlsView_ = false; // header page: false = exports/symbols, true = TLS
 	std::string messageText_; // body of Message/Help dialogs
 
 	// F9 Files dialog state. fileEntries_ holds the raw directory
@@ -383,6 +441,24 @@ private:
 	std::vector<std::string> markedHistory_; // FilHis marks (F5/Ctrl+F5)
 	bool filesFullPath_ = true; // FilHis F2: full path vs basename rows
 
+	// Names/comments for the current file (per-buffer, persisted to
+	// a "<path>.names" text sidecar when saved/loaded explicitly).
+	std::map<size_t, NameEntry> names_;
+	size_t namesIndex_ = 0; // Names window selection
+	int namesSort_ = 0; // 0 local offset, 1 global VA, 2 by name
+	bool namesShowComments_ = true; // Names window F2
+	bool namesShiftVa_ = false; // Names window F6: show VA column
+	std::string namesFilter_; // Names window F9 filter
+	bool namesFileStore_ = true; // NamesFile dialog: true=store, false=load
+
+	// Strings dialog (Alt+F6) state + cached scan results.
+	size_t stringsMinLen_ = 4;
+	int stringsType_ = 0; // 0 ASCII, 1 Unicode even, 2 Unicode odd
+	bool stringsShowOffsets_ = true;
+	std::string stringsFilter_;
+	size_t stringsIndex_ = 0;
+	std::vector<StringHit> stringsCache_;
+
 	int opcodePad_ = 0; // Ctrl+Left/Right: extra opcode-column cells
 	size_t colShift_ = 0; // Ctrl+Left/Right in Hex/Text: first column shown
 	size_t offsetsIndex_ = 0; // Shift+F9 dialog selection
@@ -396,6 +472,7 @@ private:
 		Mode mode = Mode::Hex;
 		size_t topOffset = 0;
 		bool asciiFocus = false;
+		std::map<size_t, NameEntry> names;
 	};
 	std::map<std::string, BufferState> buffers_;
 	std::vector<std::string> bufferOrder_;

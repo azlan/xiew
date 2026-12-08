@@ -8,9 +8,11 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 
 namespace xiew {
 
@@ -84,6 +86,173 @@ bool parseHexPattern(const std::string& text,
 		}
 	}
 	return !bytes->empty() && high < 0;
+}
+
+// --- Hiew search wildcards -------------------------------------------
+// Text patterns: '?' any single char, '*' any run, {ABC}/{A-C} char
+// class, {!ABC} negated class, leading '!' negates the next unit.
+// Hex patterns: '?' is a single-nibble wildcard.
+struct WildTok {
+	int kind = 0; // 0 literal, 1 any single, 2 any sequence, 3 class
+	uint8_t ch = 0;
+	bool neg = false;
+	bool set[256] = {};
+};
+
+bool hasWildMeta(const std::string& in) {
+	return in.find_first_of("?*{") != std::string::npos
+		|| (!in.empty() && in[0] == '!');
+}
+
+std::vector<WildTok> compileWild(const std::string& in) {
+	std::vector<WildTok> out;
+	auto parseClass = [&](size_t begin, size_t* after) -> WildTok {
+		// begin at '{'; *after = index past '}' (or begin+1 if unterminated)
+		WildTok t;
+		t.kind = 3;
+		size_t i = begin + 1;
+		if (i < in.size() && in[i] == '!') {
+			t.neg = true;
+			++i;
+		}
+		size_t end = in.find('}', i);
+		if (end == std::string::npos) {
+			*after = begin + 1;
+			t.kind = 0;
+			t.ch = '{';
+			return t;
+		}
+		for (size_t k = i; k < end;) {
+			if (k + 2 < end && in[k + 1] == '-'
+				&& static_cast<unsigned char>(in[k])
+					<= static_cast<unsigned char>(in[k + 2])) {
+				for (int c = static_cast<unsigned char>(in[k]);
+					c <= static_cast<unsigned char>(in[k + 2]); ++c)
+					t.set[c] = true;
+				k += 3;
+			} else {
+				t.set[static_cast<unsigned char>(in[k++])] = true;
+			}
+		}
+		*after = end + 1;
+		return t;
+	};
+	size_t i = 0;
+	if (!in.empty() && in[0] == '!' && in.size() > 1) {
+		// Leading '!' negates the following char/class.
+		if (in[1] == '{') {
+			size_t after = 0;
+			WildTok t = parseClass(1, &after);
+			t.neg = !t.neg;
+			if (t.kind == 3) {
+				out.push_back(t);
+				i = after;
+			}
+		} else {
+			WildTok t;
+			t.kind = 3;
+			t.neg = true;
+			t.set[static_cast<unsigned char>(in[1])] = true;
+			out.push_back(t);
+			i = 2;
+		}
+	}
+	for (; i < in.size(); ++i) {
+		char c = in[i];
+		if (c == '?') {
+			WildTok t;
+			t.kind = 1;
+			out.push_back(t);
+		} else if (c == '*') {
+			WildTok t;
+			t.kind = 2;
+			out.push_back(t);
+		} else if (c == '{') {
+			size_t after = 0;
+			out.push_back(parseClass(i, &after));
+			if (after > i + 1)
+				i = after - 1;
+		} else {
+			WildTok t;
+			t.kind = 0;
+			t.ch = static_cast<uint8_t>(c);
+			out.push_back(t);
+		}
+	}
+	return out;
+}
+
+// Match compiled wildcards at data[0..avail); on success *spanOut is
+// the (greedy for '*') matched length.
+bool wildMatchAt(const std::vector<WildTok>& toks, const uint8_t* data,
+	size_t avail, size_t* spanOut) {
+	size_t T = toks.size();
+	std::vector<int8_t> memo((T + 1) * (avail + 1), -1);
+	std::function<bool(size_t, size_t)> can =
+		[&](size_t ti, size_t pos) -> bool {
+		int8_t& slot = memo[ti * (avail + 1) + pos];
+		if (slot >= 0)
+			return slot != 0;
+		bool ok = false;
+		if (ti == T) {
+			ok = true;
+		} else if (toks[ti].kind == 2) {
+			ok = can(ti + 1, pos)
+				|| (pos < avail && can(ti, pos + 1));
+		} else if (pos < avail) {
+			const WildTok& t = toks[ti];
+			bool one = false;
+			if (t.kind == 0)
+				one = data[pos] == t.ch;
+			else if (t.kind == 1)
+				one = true;
+			else {
+				bool in = t.set[data[pos]];
+				one = t.neg ? !in : in;
+			}
+			ok = one && can(ti + 1, pos + 1);
+		}
+		slot = ok ? 1 : 0;
+		return ok;
+	};
+	if (!can(0, 0))
+		return false;
+	size_t pos = 0;
+	for (size_t ti = 0; ti < T; ++ti) {
+		if (toks[ti].kind == 2) {
+			for (size_t end = avail;; --end) {
+				if (can(ti + 1, end)) {
+					pos = end;
+					break;
+				}
+				if (end == pos)
+					break;
+			}
+		} else {
+			++pos;
+		}
+	}
+	*spanOut = pos;
+	return true;
+}
+
+// Hex search pattern with '?' nibble wildcards. Returns false when
+// the input is not a well-formed even-length nibble pattern.
+bool compileHexNibbles(const std::string& in, std::vector<int>* out) {
+	out->clear();
+	for (char c : in) {
+		if (c == ' ' || c == '\t')
+			continue;
+		if (c == '?') {
+			out->push_back(-1);
+			continue;
+		}
+		int d = hexDigitValue(static_cast<char32_t>(c));
+		if (d < 0)
+			return false;
+		out->push_back(d);
+	}
+	return out->size() >= 2 && out->size() % 2 == 0;
 }
 
 namespace fs = std::filesystem;
@@ -187,7 +356,8 @@ std::string Editor::bufferKeyFor(const std::string& path) const {
 void Editor::saveBufferState(const std::string& key) {
 	if (key.empty())
 		return;
-	buffers_[key] = BufferState{ doc_, cursor_, mode_, topOffset_, asciiFocus_ };
+	buffers_[key] = BufferState{ doc_, cursor_, mode_, topOffset_, asciiFocus_,
+		names_ };
 	if (std::find(bufferOrder_.begin(), bufferOrder_.end(), key)
 		== bufferOrder_.end())
 		bufferOrder_.push_back(key);
@@ -204,6 +374,15 @@ bool Editor::openFile(const std::string& path) {
 		return false;
 	refreshExecutableMetadata();
 	resetAfterOpen();
+	// Names/comments: fresh set for this file, autoloading the
+	// "<path>.names" text sidecar when one exists.
+	names_.clear();
+	{
+		std::string sidecar = doc_.path() + ".names";
+		std::error_code ec;
+		if (fs::exists(sidecar, ec))
+			loadNamesFromText(sidecar);
+	}
 	// Register as the current open buffer (Tab cycling / Leave).
 	currentBufferKey_ = newKey;
 	saveBufferState(newKey);
@@ -226,10 +405,12 @@ bool Editor::switchToBuffer(const std::string& key) {
 	if (!currentBufferKey_.empty())
 		saveBufferState(currentBufferKey_);
 	doc_ = it->second.doc;
+	names_ = it->second.names;
 	cursor_ = it->second.cursor;
 	mode_ = it->second.mode;
 	topOffset_ = it->second.topOffset;
 	asciiFocus_ = it->second.asciiFocus;
+	bitsEdit_ = false;
 	refreshExecutableMetadata();
 	if (mode_ == Mode::Disasm)
 		disasmStartOffset_ = preferredDisasmStart();
@@ -579,6 +760,12 @@ std::string Editor::statusLine() const {
 		status += "  Entry: ";
 		status += hexU64(executable_.entryPoint, true);
 	}
+	if (bitsEdit_)
+		status += "  BITEDIT " + bitsPattern();
+	if (!nameAt(cursor_).empty())
+		status += "  " + nameAt(cursor_);
+	if (!commentAt(cursor_).empty())
+		status += "  ;" + commentAt(cursor_);
 	return status;
 }
 
@@ -600,6 +787,19 @@ std::string Editor::dialogTitle() const {
 	case Dialog::ReadBlock: return "Read block";
 	case Dialog::InsertBytes: return "Insert bytes";
 	case Dialog::OffsetsTable: return "Offsets under cursor";
+	case Dialog::Calculator: return "Calculator";
+	case Dialog::Replace: return "Replace";
+	case Dialog::ReplaceValue: return "Replace with";
+	case Dialog::CommentEdit: return "Comment";
+	case Dialog::NameEdit: return "Name";
+	case Dialog::Names: return "Names";
+	case Dialog::NamesFilter: return "Filter";
+	case Dialog::NamesFile: return "Names file";
+	case Dialog::Strings: return "Strings";
+	case Dialog::StringsFilter: return "Filter";
+	case Dialog::StringsStore: return "Store strings";
+	case Dialog::ImportFilter: return "Filter";
+	case Dialog::ExportFilter: return "Filter";
 	case Dialog::Message: return "xiew";
 	case Dialog::Help: return "Help";
 	case Dialog::Quit: return "Quit";
@@ -634,17 +834,108 @@ std::string Editor::dialogPrompt() const {
 		return "Read block from file (Enter=read at cursor): ";
 	case Dialog::InsertBytes:
 		return "Zero bytes to insert at cursor (hex, t=decimal): ";
+	case Dialog::Calculator: {
+		char buf[128];
+		std::snprintf(buf, sizeof(buf), "Value: %lld (0x%llX)  expr: ",
+			static_cast<long long>(calcResult_),
+			static_cast<unsigned long long>(calcResult_));
+		return buf;
+	}
+	case Dialog::Replace:
+		return "Search (hex or text), Enter=replace...: ";
+	case Dialog::ReplaceValue:
+		return "Replace with (hex or text), Enter=replace all: ";
+	case Dialog::CommentEdit:
+		return "Comment for this location: ";
+	case Dialog::NameEdit:
+		return "Name for this location: ";
+	case Dialog::NamesFilter:
+		return "Name filter: ";
+	case Dialog::NamesFile:
+		return namesFileStore_ ? "Store names to file: "
+			: "Load names from file: ";
+	case Dialog::StringsFilter:
+		return "String filter: ";
+	case Dialog::StringsStore:
+		return "Store strings to file: ";
+	case Dialog::ImportFilter:
+		return importFilterDll_ ? "DLL filter: " : "Name filter: ";
+	case Dialog::ExportFilter:
+		return "Export name filter: ";
 	default:
 		return "";
 	}
 }
 
+std::vector<size_t> Editor::importOrder() const {
+	auto& imps = executable_.imports;
+	std::vector<size_t> order(imps.size());
+	for (size_t i = 0; i < order.size(); ++i)
+		order[i] = i;
+	if (importSort_ == 1) {
+		std::sort(order.begin(), order.end(),
+			[&](size_t a, size_t b) {
+				return imps[a].name < imps[b].name;
+			});
+	} else if (importSort_ == 2) {
+		std::sort(order.begin(), order.end(),
+			[&](size_t a, size_t b) {
+				if (imps[a].dll != imps[b].dll)
+					return imps[a].dll < imps[b].dll;
+				return imps[a].name < imps[b].name;
+			});
+	}
+	// Ordinal-sorted view stays in descriptor order (already
+	// grouped by DLL with ascending hints in practice).
+	if (importDelayOnly_ || !importFilter_.empty()) {
+		std::string filter = lowerAscii(importFilter_);
+		std::vector<size_t> kept;
+		for (size_t idx : order) {
+			const ImportInfo& imp = imps[idx];
+			if (importDelayOnly_ && !imp.delay)
+				continue;
+			if (!filter.empty()) {
+				std::string hay = lowerAscii(
+					importFilterDll_ ? imp.dll : imp.name);
+				if (hay.find(filter) == std::string::npos)
+					continue;
+			}
+			kept.push_back(idx);
+		}
+		order = std::move(kept);
+	}
+	return order;
+}
+
+std::vector<ExportInfo> Editor::visibleExports() const {
+	std::vector<ExportInfo> out;
+	std::string filter = lowerAscii(exportFilter_);
+	for (const ExportInfo& ex : executable_.exports) {
+		if (!filter.empty()
+			&& lowerAscii(ex.name).find(filter) == std::string::npos)
+			continue;
+		out.push_back(ex);
+	}
+	std::sort(out.begin(), out.end(), [&](const ExportInfo& a,
+		const ExportInfo& b) {
+		if (exportSort_ == 1)
+			return a.fileOffset != b.fileOffset
+				? a.fileOffset < b.fileOffset : a.ordinal < b.ordinal;
+		if (exportSort_ == 2)
+			return a.name != b.name
+				? lowerAscii(a.name) < lowerAscii(b.name)
+				: a.ordinal < b.ordinal;
+		return a.ordinal < b.ordinal;
+	});
+	return out;
+}
+
 const ImportInfo* Editor::selectedImport() const {
-	if (executable_.imports.empty())
+	std::vector<size_t> order = importOrder();
+	if (order.empty())
 		return nullptr;
-	size_t idx = std::min(importDialogIndex_,
-		executable_.imports.size() - 1);
-	return &executable_.imports[idx];
+	size_t idx = std::min(importDialogIndex_, order.size() - 1);
+	return &executable_.imports[order[idx]];
 }
 
 std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
@@ -666,9 +957,80 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 12, "", false },
 		};
 	}
+	if (dialog_ == Dialog::Names) {
+		return {
+			{ 1, "Help", true },
+			{ 2, "Coment", namesShowComments_ },
+			{ 3, "Local", namesSort_ == 0 },
+			{ 4, "Global", namesSort_ == 1 },
+			{ 5, "Names", namesSort_ == 2 },
+			{ 6, "Shift", namesShiftVa_ },
+			{ 7, "", false },
+			{ 8, "Clear", true },
+			{ 9, "Filter", !namesFilter_.empty() },
+			{ 10, "Load", true },
+			{ 11, "Store", true },
+			{ 12, "Import", true },
+		};
+	}
+	if (dialog_ == Dialog::Strings) {
+		return {
+			{ 1, "Help", true },
+			{ 2, "Offset", stringsShowOffsets_ },
+			{ 3, "", false },
+			{ 4, "ReRead", true },
+			{ 5, "", false },
+			{ 6, "Type", true },
+			{ 7, "", false },
+			{ 8, "", false },
+			{ 9, "Filter", !stringsFilter_.empty() },
+			{ 10, "Store", true },
+			{ 11, "", false },
+			{ 12, "", false },
+		};
+	}
 	if (dialog_ != Dialog::Sections)
 		return {};
 	bool pe = executable_.format == ExecutableFormat::Pecoff;
+	if (headerPage_ == 4) {
+		return {
+			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
+			{ 4, "", false }, { 5, "Entry", true }, { 6, "", false },
+			{ 7, "", false }, { 8, "", false }, { 9, "", false },
+			{ 10, "", false }, { 11, "Tls", true }, { 12, "", false },
+		};
+	}
+	if (headerPage_ == 5) {
+		return {
+			{ 1, "Help", true }, { 2, "", false }, { 3, "Edit", true },
+			{ 4, "PrgTbl", true }, { 5, "Entry", true },
+			{ 6, "SecTbl", true }, { 7, "Librar", true },
+			{ 8, "SymTbl", true }, { 9, "", false }, { 10, "", false },
+			{ 11, "", false }, { 12, "", false },
+		};
+	}
+	if (headerPage_ == 3) {
+		if (!pe) {
+			return {
+				{ 1, "Help", true }, { 2, "", false }, { 3, "Edit", true },
+				{ 4, "PrgTbl", true }, { 5, "Entry", true },
+				{ 6, "SecTbl", true }, { 7, "Librar", true },
+				{ 8, "SymTbl", true },
+				{ 9, "Filter", !exportFilter_.empty() },
+				{ 10, "", false }, { 11, "", false }, { 12, "", false },
+			};
+		}
+		return {
+			{ 1, "Help", true },
+			{ 2, "byOrd", exportSort_ == 0 },
+			{ 3, "byOffs", exportSort_ == 1 },
+			{ 4, "byName", exportSort_ == 2 },
+			{ 5, "", false }, { 6, "", false }, { 7, "", false },
+			{ 8, "", false },
+			{ 9, "FlName", !exportFilter_.empty() },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
+		};
+	}
 	if (headerPage_ == 2) {
 		// Import table page (Hiewix F8 -> F7).
 		return {
@@ -679,9 +1041,9 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 5, "byDll", true },
 			{ 6, "", false },
 			{ 7, "DLLs", true },
-			{ 8, "Delay", pe },
-			{ 9, "FtName", true },
-			{ 10, "FtDll", true },
+			{ 8, "Delay", importDelayOnly_ },
+			{ 9, "FtName", !importFilter_.empty() && !importFilterDll_ },
+			{ 10, "FtDll", !importFilter_.empty() && importFilterDll_ },
 			{ 11, "Refer", true },
 			{ 12, "RefAny", true },
 		};
@@ -861,6 +1223,48 @@ std::string Editor::dialogText() const {
 		out += "\nEnter go, Ctrl+Enter go reverse mode, Tab size, Esc close";
 		return out;
 	}
+	if (dialog_ == Dialog::Names) {
+		auto rows = namesRows();
+		if (rows.empty())
+			return "(no names)\n";
+		std::string out;
+		size_t sel = std::min(namesIndex_, rows.size() - 1);
+		for (size_t i = 0; i < rows.size(); ++i) {
+			const NameEntry& e = names_.at(rows[i]);
+			std::string offText = namesShiftVa_
+				? hexU64(displayAddressForOffset(rows[i]), true)
+				: hexOffset(rows[i]);
+			char buf[384];
+			std::snprintf(buf, sizeof(buf), "%c %-14s %-28s %s\n",
+				i == sel ? '>' : ' ', offText.c_str(),
+				e.name.c_str(),
+				namesShowComments_ ? e.comment.c_str() : "");
+			out += buf;
+		}
+		out += "\nEnter jump, F2 comments, F3/F4/F5 sort, F6 VA, Esc close";
+		return out;
+	}
+	if (dialog_ == Dialog::Strings) {
+		auto hits = visibleStrings();
+		if (hits.empty())
+			return "(no strings)\n";
+		std::string out;
+		size_t sel = std::min(stringsIndex_, hits.size() - 1);
+		for (size_t i = 0; i < hits.size(); ++i) {
+			std::string text = hits[i].text;
+			if (text.size() > 64)
+				text.resize(64);
+			char buf[256];
+			std::snprintf(buf, sizeof(buf), "%c %s%s\n",
+				i == sel ? '>' : ' ',
+				stringsShowOffsets_
+					? (hexOffset(hits[i].offset) + " ").c_str() : "",
+				text.c_str());
+			out += buf;
+		}
+		out += "\nEnter go/find refer, +/- min length, F6 type, Esc close";
+		return out;
+	}
 	if (dialog_ == Dialog::Files) {
 		// F9 Files dialog (Hiew): name | size | Attr | Date | Time.
 		// Selected row carries a leading '>' marker (the frontend
@@ -911,31 +1315,84 @@ std::string Editor::dialogText() const {
 		out += "\nEnter open/dir, F10 filter, Esc close";
 		return out;
 	}
+	if (dialog_ == Dialog::Sections && headerPage_ >= 3) {
+		char buf[384];
+		if (headerPage_ == 4) {
+			if (executable_.tlsCallbacks.empty())
+				return "No TLS callbacks\n";
+			std::string out = "TLS callbacks\n\n";
+			for (size_t i = 0; i < executable_.tlsCallbacks.size(); ++i) {
+				std::snprintf(buf, sizeof(buf), "%c %016llX\n",
+					i == sectionsDialogIndex_ ? '>' : ' ',
+					static_cast<unsigned long long>(
+						executable_.tlsCallbacks[i]));
+				out += buf;
+			}
+			out += "\nEnter jump, Esc close";
+			return out;
+		}
+		if (headerPage_ == 5) {
+			if (executable_.neededLibs.empty())
+				return "No DT_NEEDED libraries\n";
+			std::string out = "Needed libraries\n\n";
+			for (size_t i = 0; i < executable_.neededLibs.size(); ++i) {
+				std::snprintf(buf, sizeof(buf), "%c %-36s %s\n",
+					i == sectionsDialogIndex_ ? '>' : ' ',
+					executable_.neededLibs[i].first.c_str(),
+					hexOffset(executable_.neededLibs[i].second).c_str());
+				out += buf;
+			}
+			out += "\nEnter jump to string, Esc close";
+			return out;
+		}
+		// Page 3: PE exports or ELF symbols.
+		if (executable_.format == ExecutableFormat::Elf) {
+			std::string filter = lowerAscii(exportFilter_);
+			std::string out = "Symbols\n\n";
+			size_t shown = 0;
+			for (const SymbolInfo& sym : executable_.symbols) {
+				if (!filter.empty()
+					&& lowerAscii(sym.name).find(filter)
+						== std::string::npos)
+					continue;
+				std::snprintf(buf, sizeof(buf), "%c %-40s %016llX %08llX\n",
+					shown == sectionsDialogIndex_ ? '>' : ' ',
+					sym.name.c_str(),
+					static_cast<unsigned long long>(sym.address),
+					static_cast<unsigned long long>(sym.size));
+				out += buf;
+				++shown;
+			}
+			if (shown == 0)
+				return "No symbols\n";
+			out += "\nEnter jump, Esc close";
+			return out;
+		}
+		auto exs = visibleExports();
+		if (exs.empty())
+			return "No exports\n";
+		std::string out = "Exports\n\n";
+		for (size_t i = 0; i < exs.size(); ++i) {
+			std::string label = exs[i].name.empty()
+				? std::string("<ordinal>") : exs[i].name;
+			std::snprintf(buf, sizeof(buf), "%c %5llu %-32s %016llX %08zX\n",
+				i == sectionsDialogIndex_ ? '>' : ' ',
+				static_cast<unsigned long long>(exs[i].ordinal),
+				label.c_str(),
+				static_cast<unsigned long long>(exs[i].address),
+				exs[i].fileOffset);
+			out += buf;
+		}
+		out += "\nEnter jump, F2/F3/F4 sort, F9 filter, Esc close";
+		return out;
+	}
 	if (dialog_ == Dialog::Sections && headerPage_ == 2) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
-		// Import table (Hiewix F8 -> F7): "ordinal Name | DLL".
-		// Sort is presentation-only here: the full list is emitted
-		// in the active order; selection tracks importDialogIndex_.
-		std::vector<size_t> order(executable_.imports.size());
-		for (size_t i = 0; i < order.size(); ++i)
-			order[i] = i;
+		// Import table (Hiewix F8 -> F7): "ordinal Name | DLL" in
+		// the active sort/filter order (see importOrder()).
+		std::vector<size_t> order = importOrder();
 		auto& imps = executable_.imports;
-		if (importSort_ == 1) {
-			std::sort(order.begin(), order.end(),
-				[&](size_t a, size_t b) {
-					return imps[a].name < imps[b].name;
-				});
-		} else if (importSort_ == 2) {
-			std::sort(order.begin(), order.end(),
-				[&](size_t a, size_t b) {
-					if (imps[a].dll != imps[b].dll)
-						return imps[a].dll < imps[b].dll;
-					return imps[a].name < imps[b].name;
-				});
-		}
-		// Ordinal-sorted view stays in descriptor order (already
-		// grouped by DLL with ascending hints in practice).
 		std::string out;
 		char buf[256];
 		if (importDllsOnly_) {
@@ -1112,9 +1569,46 @@ void Editor::enterEditMode() {
 	if (editMode_)
 		return;
 	editMode_ = true;
+	bitsEdit_ = false;
 	editSnapshot_ = doc_.snapshot();
 	undoStack_.clear();
 	message_ = "EDITMODE";
+}
+
+void Editor::enterBitsEdit(int unit) {
+	// Edit-mode F4/F5/F6: bit-edit the byte/word/dword at the cursor
+	// (Hiew BitsEdit mode), not a typing unit.
+	if (mode_ == Mode::Text) {
+		message_ = "Bit edit is not available in Text view";
+		return;
+	}
+	bitsEdit_ = true;
+	bitsUnit_ = unit;
+	bitsPos_ = 0;
+	bitsOriginals_.clear();
+	message_ = unit == 1 ? "Bit edit: Byte"
+		: unit == 2 ? "Bit edit: Word" : "Bit edit: Dword";
+}
+
+std::string Editor::bitsPattern() const {
+	std::string out;
+	size_t unit = static_cast<size_t>(std::max(1, bitsUnit_));
+	for (size_t i = 0; i < unit; ++i) {
+		if (i)
+			out += " ";
+		uint8_t byte = cursor_ + i < doc_.size()
+			? doc_.byteAt(cursor_ + i) : 0;
+		for (int b = 7; b >= 0; --b) {
+			size_t pos = i * 8 + static_cast<size_t>(7 - b);
+			bool cur = pos == bitsPos_;
+			if (cur)
+				out += "[";
+			out += ((byte >> b) & 1) ? "1" : "0";
+			if (cur)
+				out += "]";
+		}
+	}
+	return out;
 }
 
 void Editor::undoEdit() {
@@ -1157,12 +1651,12 @@ void Editor::exitEditMode(bool save) {
 }
 
 void Editor::repeatSearch() {
-	if (lastSearch_.empty()) {
+	if (lastSearchText_.empty() && lastSearch_.empty()) {
 		openDialog(Dialog::Search);
 		return;
 	}
-	std::string pattern = hexPattern(lastSearch_);
-	runSearch(pattern);
+	runSearch(lastSearchText_.empty() ? hexPattern(lastSearch_)
+		: lastSearchText_);
 }
 
 bool Editor::findDataRef(bool fromCursor) {
@@ -1209,11 +1703,15 @@ bool Editor::findDataRef(bool fromCursor) {
 }
 
 bool Editor::findCodeRef(bool fromCursor) {
+	return findRefToVa(displayAddressForOffset(cursor_), fromCursor);
+}
+
+bool Editor::findRefToVa(uint64_t targetVa, bool fromCursor) {
 	// Hiew Refer (Code F6): next call/jmp (rel8/rel32 forms) to the
-	// cursor address. Best-effort byte scan, like Hiew's own.
+	// target address. Best-effort byte scan, like Hiew's own.
 	if (doc_.empty())
 		return false;
-	uint64_t target = displayAddressForOffset(cursor_);
+	uint64_t target = targetVa;
 	auto vaAt = [&](size_t off) { return displayAddressForOffset(off); };
 	auto scan = [&](size_t begin, size_t end) -> std::optional<size_t> {
 		for (size_t pos = begin; pos < end && pos < doc_.size(); ++pos) {
@@ -1296,6 +1794,245 @@ bool Editor::followOffsetAtCursor() {
 	}
 	message_ = "No offset to follow at cursor";
 	return false;
+}
+
+std::string Editor::nameAt(size_t offset) const {
+	auto it = names_.find(offset);
+	return it == names_.end() ? std::string() : it->second.name;
+}
+
+std::string Editor::commentAt(size_t offset) const {
+	auto it = names_.find(offset);
+	return it == names_.end() ? std::string() : it->second.comment;
+}
+
+std::vector<size_t> Editor::namesRows() const {
+	std::vector<size_t> rows;
+	std::string filter = lowerAscii(namesFilter_);
+	for (const auto& kv : names_) {
+		const NameEntry& e = kv.second;
+		if (e.name.empty() && e.comment.empty())
+			continue;
+		if (!namesShowComments_ && e.name.empty())
+			continue;
+		if (!filter.empty()
+			&& lowerAscii(e.name).find(filter) == std::string::npos
+			&& lowerAscii(e.comment).find(filter) == std::string::npos)
+			continue;
+		rows.push_back(kv.first);
+	}
+	if (namesSort_ == 1) {
+		std::sort(rows.begin(), rows.end(), [&](size_t a, size_t b) {
+			uint64_t va = addressForOffset(a).value_or(a);
+			uint64_t vb = addressForOffset(b).value_or(b);
+			return va != vb ? va < vb : a < b;
+		});
+	} else if (namesSort_ == 2) {
+		std::sort(rows.begin(), rows.end(), [&](size_t a, size_t b) {
+			std::string na = lowerAscii(names_.at(a).name);
+			std::string nb = lowerAscii(names_.at(b).name);
+			return na != nb ? na < nb : a < b;
+		});
+	}
+	return rows;
+}
+
+namespace {
+// Parse a names-file offset token: hex default, t/o/i/h suffixes,
+// 0x prefix, leading '.' marks a VA, and "local`global" pairs take
+// the local part. Returns false on malformed tokens.
+bool parseNameOffsetToken(const std::string& raw, bool* isVa, size_t* out) {
+	std::string tok = raw;
+	*isVa = false;
+	size_t tick = tok.find('`');
+	std::string vaPart;
+	if (tick != std::string::npos) {
+		vaPart = tok.substr(tick + 1);
+		tok = tok.substr(0, tick);
+	}
+	if (!tok.empty() && tok[0] == '.') {
+		*isVa = true;
+		tok = tok.substr(1);
+	}
+	auto parseNum = [&](const std::string& text) -> std::optional<uint64_t> {
+		std::string t = text;
+		long long base = 16;
+		if (!t.empty()) {
+			char last = t.back();
+			if (last == 't' || last == 'T') { base = 10; t.pop_back(); }
+			else if (last == 'o' || last == 'O') { base = 8; t.pop_back(); }
+			else if (last == 'i' || last == 'I') { base = 2; t.pop_back(); }
+			else if (last == 'h' || last == 'H') { base = 16; t.pop_back(); }
+		}
+		if (t.size() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) {
+			base = 16;
+			t = t.substr(2);
+		}
+		if (t.empty())
+			return std::nullopt;
+		uint64_t v = 0;
+		for (char c : t) {
+			int digit;
+			if (c >= '0' && c <= '9')
+				digit = c - '0';
+			else if (base == 16 && c >= 'a' && c <= 'f')
+				digit = c - 'a' + 10;
+			else if (base == 16 && c >= 'A' && c <= 'F')
+				digit = c - 'A' + 10;
+			else
+				return std::nullopt;
+			if (digit >= base)
+				return std::nullopt;
+			v = v * static_cast<uint64_t>(base) + static_cast<uint64_t>(digit);
+		}
+		return v;
+	};
+	if (!tok.empty()) {
+		auto v = parseNum(tok);
+		if (!v)
+			return false;
+		*out = static_cast<size_t>(*v);
+		return true;
+	}
+	if (!vaPart.empty()) {
+		auto v = parseNum(vaPart);
+		if (!v)
+			return false;
+		*isVa = true;
+		*out = static_cast<size_t>(*v);
+		return true;
+	}
+	return false;
+}
+} // namespace
+
+bool Editor::loadNamesFromText(const std::string& path) {
+	std::ifstream in(path);
+	if (!in) {
+		showMessage("Cannot load names from: " + path);
+		return false;
+	}
+	std::string line;
+	size_t loaded = 0;
+	while (std::getline(in, line)) {
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		size_t b = line.find_first_not_of(" \t");
+		if (b == std::string::npos || line[b] == ';' || line[b] == '#')
+			continue;
+		size_t sp = line.find_first_of(" \t", b);
+		if (sp == std::string::npos)
+			continue;
+		std::string tok = line.substr(b, sp - b);
+		bool isVa = false;
+		size_t value = 0;
+		if (!parseNameOffsetToken(tok, &isVa, &value))
+			continue;
+		size_t off = value;
+		if (isVa && executable_.valid()) {
+			if (auto mapped = addressToFileOffset(executable_, value))
+				off = *mapped;
+		}
+		if (off >= doc_.size())
+			continue;
+		std::string rest = line.substr(
+			line.find_first_not_of(" \t", sp));
+		if (!rest.empty() && rest[0] == '*') {
+			names_[off].comment = rest.substr(1);
+		} else if (!rest.empty() && rest[0] == ';') {
+			names_[off].comment = rest.substr(1);
+		} else {
+			size_t sp2 = rest.find_first_of(" \t");
+			if (sp2 == std::string::npos) {
+				names_[off].name = rest;
+			} else {
+				names_[off].name = rest.substr(0, sp2);
+				std::string tail = rest.substr(
+					rest.find_first_not_of(" \t", sp2));
+				if (!tail.empty() && tail[0] == '*')
+					names_[off].comment = tail.substr(1);
+				else if (!tail.empty() && tail[0] == ';')
+					names_[off].comment = tail.substr(1);
+				else if (!tail.empty())
+					names_[off].comment = tail;
+			}
+		}
+		++loaded;
+	}
+	message_ = "Loaded " + std::to_string(loaded) + " name(s)";
+	return true;
+}
+
+bool Editor::saveNamesToText(const std::string& path) {
+	std::ofstream out(path, std::ios::trunc);
+	if (!out) {
+		message_ = "Cannot store names to: " + path;
+		return false;
+	}
+	for (const auto& kv : names_) {
+		if (!kv.second.name.empty())
+			out << hexOffset(kv.first) << " " << kv.second.name << "\n";
+		if (!kv.second.comment.empty())
+			out << hexOffset(kv.first) << " *" << kv.second.comment << "\n";
+	}
+	out.flush();
+	return static_cast<bool>(out);
+}
+
+void Editor::rescanStrings() {
+	stringsCache_.clear();
+	if (doc_.empty())
+		return;
+	auto printable = [](uint8_t b) { return b >= 0x20 && b < 0x7f; };
+	if (stringsType_ == 0) {
+		size_t i = 0;
+		while (i < doc_.size()) {
+			if (!printable(doc_.byteAt(i))) {
+				++i;
+				continue;
+			}
+			size_t begin = i;
+			while (i < doc_.size() && printable(doc_.byteAt(i)))
+				++i;
+			if (i - begin >= stringsMinLen_) {
+				std::string text;
+				for (size_t k = begin; k < i; ++k)
+					text.push_back(static_cast<char>(doc_.byteAt(k)));
+				stringsCache_.push_back({ begin, text });
+			}
+		}
+		return;
+	}
+	// Unicode: UTF-16LE printable chars with a zero high byte,
+	// starting at even (type 1) or odd (type 2) offsets.
+	size_t first = stringsType_ == 1 ? 0 : 1;
+	for (size_t i = first; i + 1 < doc_.size(); i += 2) {
+		auto isChar = [&](size_t at) {
+			return printable(doc_.byteAt(at))
+				&& doc_.byteAt(at + 1) == 0;
+		};
+		if (!isChar(i))
+			continue;
+		size_t begin = i;
+		std::string text;
+		while (i + 1 < doc_.size() && isChar(i)) {
+			text.push_back(static_cast<char>(doc_.byteAt(i)));
+			i += 2;
+		}
+		if (text.size() >= stringsMinLen_)
+			stringsCache_.push_back({ begin, text });
+	}
+}
+
+std::vector<Editor::StringHit> Editor::visibleStrings() const {
+	if (stringsFilter_.empty())
+		return stringsCache_;
+	std::vector<StringHit> out;
+	std::string f = lowerAscii(stringsFilter_);
+	for (const StringHit& h : stringsCache_)
+		if (lowerAscii(h.text).find(f) != std::string::npos)
+			out.push_back(h);
+	return out;
 }
 
 std::vector<std::pair<std::string, size_t>> Editor::offsetTableRows() const {
@@ -1403,8 +2140,7 @@ void Editor::applyXor(const std::string& input) {
 		lo = std::min(*anchor_, cursor_);
 		hi = std::max(*anchor_, cursor_);
 	} else {
-		hi = std::min(cursor_ + static_cast<size_t>(editUnit_) - 1,
-			doc_.size() ? doc_.size() - 1 : 0);
+		hi = cursor_;
 	}
 	if (doc_.empty())
 		return;
@@ -1543,6 +2279,275 @@ void Editor::applyInsertBytes(const std::string& input) {
 	message_ = "Inserted " + std::to_string(count) + " zero byte(s)";
 }
 
+bool Editor::evalCalculatorExpr(const std::string& expr) {
+	// Hiew calculator (Alt+=): 64-bit integer expressions with
+	// brackets, multi-base numbers, packed strings and @code reads
+	// of the value under the cursor. Result persists in calcResult_.
+	struct Fail {};
+	auto fail = []() -> uint64_t { throw Fail{}; };
+	std::string s = expr;
+	size_t pos = 0;
+	auto skipws = [&]() {
+		while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos])))
+			++pos;
+	};
+	std::function<uint64_t()> parseExpr;
+	auto toSigned = [](uint64_t v) -> int64_t {
+		int64_t r;
+		std::memcpy(&r, &v, sizeof(r));
+		return r;
+	};
+	auto readAt = [&](size_t width, bool signExtend) -> uint64_t {
+		if (cursor_ + width > doc_.size())
+			return fail();
+		uint64_t v = 0;
+		for (size_t i = 0; i < width; ++i)
+			v |= static_cast<uint64_t>(doc_.byteAt(cursor_ + i)) << (8 * i);
+		if (signExtend && width < 8 && width > 0
+			&& (v & (1ULL << (width * 8 - 1))))
+			v |= ~0ULL << (width * 8);
+		return v;
+	};
+	std::function<uint64_t()> parsePrimary = [&]() -> uint64_t {
+		skipws();
+		if (pos >= s.size())
+			return fail();
+		char c = s[pos];
+		if (c == '(') {
+			++pos;
+			uint64_t v = parseExpr();
+			skipws();
+			if (pos >= s.size() || s[pos] != ')')
+				return fail();
+			++pos;
+			return v;
+		}
+		if (c == '"') {
+			++pos;
+			uint64_t v = 0;
+			size_t n = 0;
+			while (pos < s.size() && s[pos] != '"') {
+				if (++n > 8)
+					return fail();
+				v = (v << 8) | static_cast<unsigned char>(s[pos++]);
+			}
+			if (pos >= s.size())
+				return fail();
+			++pos;
+			return v;
+		}
+		if (c == '@') {
+			++pos;
+			if (pos >= s.size())
+				return fail();
+			char code = s[pos++];
+			switch (code) {
+			case 'b': return readAt(1, true);
+			case 'B': return readAt(1, false);
+			case 'w': return readAt(2, true);
+			case 'W': return readAt(2, false);
+			case 'd': return readAt(4, true);
+			case 'D': return readAt(4, false);
+			case 'q': return readAt(8, true);
+			case 'Q': return readAt(8, false);
+			case 'o': return cursor_;
+			case 'O': return displayAddressForOffset(cursor_);
+			default: return fail();
+			}
+		}
+		if (std::isdigit(static_cast<unsigned char>(c))) {
+			size_t begin = pos;
+			while (pos < s.size()
+				&& std::isalnum(static_cast<unsigned char>(s[pos])))
+				++pos;
+			std::string tok = s.substr(begin, pos - begin);
+			long long base = 16;
+			bool baseSet = false;
+			if (!tok.empty()) {
+				char last = tok.back();
+				if (last == 'h' || last == 'H') { base = 16; baseSet = true; }
+				else if (last == 't' || last == 'T') { base = 10; baseSet = true; }
+				else if (last == 'o' || last == 'O') { base = 8; baseSet = true; }
+				else if (last == 'i' || last == 'I') { base = 2; baseSet = true; }
+				if (baseSet)
+					tok.pop_back();
+			}
+			if (!baseSet && tok.size() > 2 && tok[0] == '0'
+				&& (tok[1] == 'x' || tok[1] == 'X')) {
+				base = 16;
+				baseSet = true;
+				tok = tok.substr(2);
+			} else if (!baseSet && tok.size() > 1 && tok[0] == '0') {
+				bool allOctal = true;
+				for (char ch2 : tok)
+					if (ch2 < '0' || ch2 > '7')
+						allOctal = false;
+				if (allOctal) {
+					base = 8;
+					baseSet = true;
+				}
+			}
+			if (tok.empty())
+				return fail();
+			uint64_t v = 0;
+			for (char ch2 : tok) {
+				int digit;
+				if (ch2 >= '0' && ch2 <= '9')
+					digit = ch2 - '0';
+				else if (base == 16 && ch2 >= 'a' && ch2 <= 'f')
+					digit = ch2 - 'a' + 10;
+				else if (base == 16 && ch2 >= 'A' && ch2 <= 'F')
+					digit = ch2 - 'A' + 10;
+				else
+					return fail();
+				if (digit >= base)
+					return fail();
+				v = v * static_cast<uint64_t>(base)
+					+ static_cast<uint64_t>(digit);
+			}
+			return v;
+		}
+		return fail();
+	};
+	auto precedence = [&](const std::string& op) -> int {
+		if (op == "||") return 1;
+		if (op == "&&") return 2;
+		if (op == "|") return 3;
+		if (op == "^") return 4;
+		if (op == "&") return 5;
+		if (op == "==" || op == "!=") return 6;
+		if (op == "<" || op == ">" || op == "<=" || op == ">=") return 7;
+		if (op == "<<" || op == ">>") return 8;
+		if (op == "+" || op == "-") return 9;
+		if (op == "*" || op == "/" || op == "%") return 10;
+		return 0;
+	};
+	auto peekOp = [&]() -> std::string {
+		skipws();
+		if (pos >= s.size())
+			return std::string();
+		if (pos + 1 < s.size()) {
+			std::string two = s.substr(pos, 2);
+			if (precedence(two) > 0)
+				return two;
+		}
+		char c = s[pos];
+		std::string one(1, c);
+		if (precedence(one) > 0)
+			return one;
+		return std::string();
+	};
+	std::function<uint64_t(int)> parseBinary =
+		[&](int minPrec) -> uint64_t {
+		skipws();
+		uint64_t lhs;
+		if (pos < s.size() && s[pos] == '~') {
+			++pos;
+			lhs = ~parseBinary(11);
+		} else if (pos < s.size() && s[pos] == '!') {
+			++pos;
+			lhs = parseBinary(11) == 0 ? 1 : 0;
+		} else if (pos < s.size() && s[pos] == '-') {
+			++pos;
+			lhs = 0 - parseBinary(11);
+		} else if (pos < s.size() && s[pos] == '+') {
+			++pos;
+			lhs = parseBinary(11);
+		} else {
+			lhs = parsePrimary();
+		}
+		for (;;) {
+			skipws();
+			std::string op = peekOp();
+			int prec = precedence(op);
+			if (prec < minPrec || prec == 0)
+				break;
+			pos += op.size();
+			uint64_t rhs = parseBinary(prec + 1);
+			if (op == "||") lhs = (lhs || rhs) ? 1 : 0;
+			else if (op == "&&") lhs = (lhs && rhs) ? 1 : 0;
+			else if (op == "|") lhs |= rhs;
+			else if (op == "^") lhs ^= rhs;
+			else if (op == "&") lhs &= rhs;
+			else if (op == "==") lhs = lhs == rhs ? 1 : 0;
+			else if (op == "!=") lhs = lhs != rhs ? 1 : 0;
+			else if (op == "<") lhs = toSigned(lhs) < toSigned(rhs) ? 1 : 0;
+			else if (op == ">") lhs = toSigned(lhs) > toSigned(rhs) ? 1 : 0;
+			else if (op == "<=") lhs = toSigned(lhs) <= toSigned(rhs) ? 1 : 0;
+			else if (op == ">=") lhs = toSigned(lhs) >= toSigned(rhs) ? 1 : 0;
+			else if (op == "<<") lhs <<= (rhs & 63);
+			else if (op == ">>") lhs = static_cast<uint64_t>(
+				toSigned(lhs) >> (rhs & 63));
+			else if (op == "+") lhs += rhs;
+			else if (op == "-") lhs -= rhs;
+			else if (op == "*") lhs *= rhs;
+			else if (op == "/") {
+				int64_t a = toSigned(lhs), b = toSigned(rhs);
+				if (b == 0)
+					fail();
+				lhs = (a == INT64_MIN && b == -1)
+					? static_cast<uint64_t>(a)
+					: static_cast<uint64_t>(a / b);
+			} else if (op == "%") {
+				int64_t a = toSigned(lhs), b = toSigned(rhs);
+				if (b == 0)
+					fail();
+				lhs = (a == INT64_MIN && b == -1) ? 0
+					: static_cast<uint64_t>(a % b);
+			}
+		}
+		return lhs;
+	};
+	parseExpr = [&]() -> uint64_t { return parseBinary(1); };
+
+	skipws();
+	if (pos >= s.size())
+		return true; // empty expression keeps the current value
+	try {
+		uint64_t result = parseExpr();
+		skipws();
+		if (pos != s.size())
+			fail();
+		calcResult_ = result;
+	} catch (const Fail&) {
+		message_ = "Calculator error";
+		return false;
+	}
+	{
+		std::string bin;
+		uint64_t v = calcResult_;
+		if (v == 0)
+			bin = "0";
+		else {
+			std::string rev;
+			while (v) {
+				rev.push_back((v & 1) ? '1' : '0');
+				v >>= 1;
+			}
+			bin.assign(rev.rbegin(), rev.rend());
+		}
+		char buf[160];
+		std::snprintf(buf, sizeof(buf), "= %lld (0x%llX, 0b%s)",
+			static_cast<long long>(toSigned(calcResult_)),
+			static_cast<unsigned long long>(calcResult_), bin.c_str());
+		message_ = buf;
+	}
+	return true;
+}
+
+void Editor::cycleArgFile(int dir) {
+	if (argFiles_.empty()) {
+		message_ = "No command-line files";
+		return;
+	}
+	int n = static_cast<int>(argFiles_.size());
+	int idx = static_cast<int>(argIndex_) + (dir < 0 ? -1 : 1);
+	idx = ((idx % n) + n) % n;
+	argIndex_ = static_cast<size_t>(idx);
+	if (!openOrSwitchToFile(argFiles_[argIndex_]))
+		message_ = "Cannot open: " + argFiles_[argIndex_];
+}
+
 void Editor::resyncDisasm() {
 	if (mode_ != Mode::Disasm || doc_.empty())
 		return;
@@ -1602,6 +2607,8 @@ std::vector<LineView> Editor::visibleLines() {
 					line.opcodes += buf;
 				}
 			}
+			if (!commentAt(instruction.offset).empty())
+				line.disasm += " ;" + commentAt(instruction.offset);
 			if (const SectionInfo* sec =
 				executable_.sectionForOffset(instruction.offset))
 				line.sectionName = sec->name;
@@ -2037,8 +3044,9 @@ std::vector<Editor::KeyBarItem> Editor::mainKeyBar() const {
 		bool code = mode_ == Mode::Disasm;
 		return {
 			{ 1, "Help", true }, { 2, code ? "Asm" : "", code },
-			{ 3, "Undo", true }, { 4, "Byte", editUnit_ == 1 },
-			{ 5, "Word", editUnit_ == 2 }, { 6, "Dword", editUnit_ == 4 },
+			{ 3, "Undo", true }, { 4, "Byte", bitsEdit_ && bitsUnit_ == 1 },
+			{ 5, "Word", bitsEdit_ && bitsUnit_ == 2 },
+			{ 6, "Dword", bitsEdit_ && bitsUnit_ == 4 },
 			{ 7, "Crypt", true }, { 8, "Xor", true },
 			{ 9, "Update", true }, { 10, "Trunc", true },
 			{ 11, "", false }, { 12, "", false },
@@ -2239,20 +3247,49 @@ void Editor::runGotoInput(const std::string& input) {
 }
 
 void Editor::runSearch(const std::string& input) {
+	lastSearchText_ = input;
+	// Pattern compilation: hex nibbles (with '?' wildcards) first,
+	// then text wildcards, then plain hex, then raw text bytes.
+	std::vector<int> nibbles;
+	bool hexMode = compileHexNibbles(input, &nibbles);
+	std::vector<WildTok> wild;
+	bool useWild = false;
 	std::vector<uint8_t> pattern;
-	bool parsedHex = parseHexPattern(input, &pattern);
-	if (!parsedHex) {
-		// Hiew's F7 accepts a plain text string too. Use the raw input
-		// bytes so searching for words works without hex encoding.
-		pattern.assign(input.begin(), input.end());
+	size_t minLen = 0;
+	if (hexMode) {
+		minLen = nibbles.size() / 2;
+		lastSearch_.clear();
+		for (size_t i = 0; i + 1 < nibbles.size(); i += 2) {
+			int hiN = nibbles[i] < 0 ? 0 : nibbles[i];
+			int loN = nibbles[i + 1] < 0 ? 0 : nibbles[i + 1];
+			lastSearch_.push_back(
+				static_cast<uint8_t>((hiN << 4) | loN));
+			pattern.push_back(lastSearch_.back());
+		}
+	} else if (hasWildMeta(input)) {
+		wild = compileWild(input);
+		useWild = true;
+		for (const WildTok& t : wild)
+			if (t.kind != 2)
+				++minLen;
+		if (wild.empty()) {
+			showMessage("Invalid search pattern");
+			return;
+		}
+		lastSearch_.assign(input.begin(), input.end());
+	} else {
+		bool parsedHex = parseHexPattern(input, &pattern);
+		if (!parsedHex)
+			pattern.assign(input.begin(), input.end());
+		if (pattern.empty()) {
+			showMessage("Invalid search pattern");
+			return;
+		}
+		minLen = pattern.size();
+		lastSearch_ = pattern;
 	}
-	if (pattern.empty()) {
-		showMessage("Invalid search pattern");
-		return;
-	}
-	lastSearch_ = pattern;
 
-	if (doc_.size() < pattern.size()) {
+	if (doc_.size() < minLen) {
 		message_ = "Not found";
 		return;
 	}
@@ -2262,9 +3299,29 @@ void Editor::runSearch(const std::string& input) {
 		lo = std::min(*anchor_, cursor_);
 		hi = std::max(*anchor_, cursor_) + 1;
 	}
-	auto matchesAt = [&](size_t pos) {
+	auto matchesAt = [&](size_t pos, size_t* spanOut) {
 		if (searchParity_ >= 0 && pos % 2 != static_cast<size_t>(searchParity_))
 			return false;
+		if (hexMode) {
+			if (pos + minLen > hi)
+				return false;
+			for (size_t i = 0; i < nibbles.size(); ++i) {
+				if (nibbles[i] < 0)
+					continue;
+				uint8_t byte = doc_.byteAt(pos + i / 2);
+				int nib = (i % 2 == 0) ? (byte >> 4) : (byte & 0xF);
+				if (nib != nibbles[i])
+					return false;
+			}
+			*spanOut = minLen;
+			return true;
+		}
+		if (useWild)
+			return wildMatchAt(wild, doc_.data().data() + pos,
+				hi - pos, spanOut);
+		if (pos + pattern.size() > hi)
+			return false;
+		*spanOut = pattern.size();
 		return std::equal(pattern.begin(), pattern.end(),
 			doc_.data().begin() + static_cast<long>(pos));
 	};
@@ -2274,9 +3331,10 @@ void Editor::runSearch(const std::string& input) {
 		for (size_t pass = 0; pass < 2 && !found; ++pass) {
 			size_t begin = pass == 0 ? start : lo;
 			size_t end = pass == 0 ? hi : start;
-			size_t last = hi < pattern.size() ? lo : hi - pattern.size() + 1;
-			for (size_t pos = begin; pos < end && pos < last; ++pos)
-				if (matchesAt(pos)) { found = pos; break; }
+			for (size_t pos = begin; pos < end; ++pos) {
+				size_t span = 0;
+				if (matchesAt(pos, &span)) { found = pos; break; }
+			}
 		}
 	} else {
 		// Backwards from just before the cursor, wrapping to the end.
@@ -2287,9 +3345,10 @@ void Editor::runSearch(const std::string& input) {
 			long long end = pass == 0
 				? static_cast<long long>(lo) - 1 : startPos;
 			for (long long pos = begin; pos > end; --pos) {
-				if (pos < 0 || static_cast<size_t>(pos) + pattern.size() > hi)
+				if (pos < 0)
 					continue;
-				if (matchesAt(static_cast<size_t>(pos))) {
+				size_t span = 0;
+				if (matchesAt(static_cast<size_t>(pos), &span)) {
 					found = static_cast<size_t>(pos);
 					break;
 				}
@@ -2297,7 +3356,7 @@ void Editor::runSearch(const std::string& input) {
 		}
 	}
 	if (!found) {
-		message_ = "Not found: " + hexPattern(pattern);
+		message_ = "Not found: " + input;
 		return;
 	}
 	pushHistory(cursor_);
@@ -2390,6 +3449,115 @@ void Editor::runSearchAssembler(const std::string& input) {
 	message_ = "Found at " + hexOffset(cursor_);
 }
 
+void Editor::applyReplaceAll(const std::string& replacementText) {
+	// Ctrl+F3 replace: fixed-length pattern (hex nibbles with '?'
+	// wildcards, plain hex, or wildcard text without '*') replaced
+	// by hex bytes or raw text, honoring scope/parity settings.
+	const std::string& input = replacePatternText_;
+	std::vector<int> nibbles;
+	bool hexMode = compileHexNibbles(input, &nibbles);
+	std::vector<WildTok> wild;
+	bool useWild = false;
+	std::vector<uint8_t> pattern;
+	size_t fixedLen = 0;
+	if (hexMode) {
+		fixedLen = nibbles.size() / 2;
+	} else if (hasWildMeta(input)) {
+		wild = compileWild(input);
+		for (const WildTok& t : wild) {
+			if (t.kind == 2) {
+				showMessage("'*' wildcards are not supported in replace");
+				return;
+			}
+			++fixedLen;
+		}
+		useWild = true;
+		if (wild.empty()) {
+			showMessage("Invalid search pattern");
+			return;
+		}
+	} else {
+		if (!parseHexPattern(input, &pattern))
+			pattern.assign(input.begin(), input.end());
+		if (pattern.empty()) {
+			showMessage("Invalid search pattern");
+			return;
+		}
+		fixedLen = pattern.size();
+	}
+	std::vector<uint8_t> replacement;
+	if (!parseHexPattern(replacementText, &replacement))
+		replacement.assign(replacementText.begin(), replacementText.end());
+
+	size_t lo = 0, hi = doc_.size();
+	if (searchBlockScope_ && anchor_) {
+		lo = std::min(*anchor_, cursor_);
+		hi = std::max(*anchor_, cursor_) + 1;
+	}
+	auto matchesAt = [&](size_t pos) {
+		if (searchParity_ >= 0 && pos % 2 != static_cast<size_t>(searchParity_))
+			return false;
+		if (pos + fixedLen > hi)
+			return false;
+		if (hexMode) {
+			for (size_t i = 0; i < nibbles.size(); ++i) {
+				if (nibbles[i] < 0)
+					continue;
+				uint8_t byte = doc_.byteAt(pos + i / 2);
+				int nib = (i % 2 == 0) ? (byte >> 4) : (byte & 0xF);
+				if (nib != nibbles[i])
+					return false;
+			}
+			return true;
+		}
+		if (useWild) {
+			size_t span = 0;
+			return wildMatchAt(wild, doc_.data().data() + pos,
+				hi - pos, &span) && span == fixedLen;
+		}
+		return std::equal(pattern.begin(), pattern.end(),
+			doc_.data().begin() + static_cast<long>(pos));
+	};
+	std::vector<size_t> hits;
+	for (size_t pos = lo; pos + fixedLen <= hi;) {
+		if (matchesAt(pos)) {
+			hits.push_back(pos);
+			pos += std::max<size_t>(fixedLen, 1);
+		} else {
+			++pos;
+		}
+	}
+	if (hits.empty()) {
+		message_ = "Not found: " + input;
+		return;
+	}
+	std::vector<uint8_t> out;
+	out.reserve(doc_.size() + hits.size() * replacement.size());
+	size_t prevEnd = 0;
+	for (size_t hit : hits) {
+		out.insert(out.end(),
+			doc_.data().begin() + static_cast<long>(prevEnd),
+			doc_.data().begin() + static_cast<long>(hit));
+		out.insert(out.end(), replacement.begin(), replacement.end());
+		prevEnd = hit + fixedLen;
+	}
+	out.insert(out.end(),
+		doc_.data().begin() + static_cast<long>(prevEnd),
+		doc_.data().end());
+	if (editMode_) {
+		UndoEdit undo;
+		undo.priorData = doc_.data();
+		undo.cursor = cursor_;
+		recordUndo(std::move(undo));
+	}
+	doc_.setData(out);
+	refreshExecutableMetadata();
+	clampCursor();
+	ensureVisible();
+	message_ = "Replaced " + std::to_string(hits.size())
+		+ " occurrence(s)";
+}
+
 void Editor::submitDialog() {
 	Dialog kind = dialog_;
 	std::string input = dialogInput_;
@@ -2420,6 +3588,78 @@ void Editor::submitDialog() {
 	case Dialog::InsertBytes:
 		applyInsertBytes(input);
 		break;
+	case Dialog::Calculator:
+		if (evalCalculatorExpr(input))
+			openDialog(Dialog::Calculator);
+		else
+			showMessage(message_.empty() ? "Calculator error" : message_);
+		break;
+	case Dialog::Replace:
+		replacePatternText_ = input;
+		openDialog(Dialog::ReplaceValue);
+		break;
+	case Dialog::ReplaceValue:
+		applyReplaceAll(input);
+		break;
+	case Dialog::CommentEdit: {
+		if (input.empty())
+			names_[cursor_].comment.clear();
+		else
+			names_[cursor_].comment = input;
+		if (names_[cursor_].name.empty() && names_[cursor_].comment.empty())
+			names_.erase(cursor_);
+		message_ = "Comment saved";
+		break;
+	}
+	case Dialog::NameEdit: {
+		if (input.empty())
+			names_[cursor_].name.clear();
+		else
+			names_[cursor_].name = input;
+		if (names_[cursor_].name.empty() && names_[cursor_].comment.empty())
+			names_.erase(cursor_);
+		message_ = "Name saved";
+		break;
+	}
+	case Dialog::NamesFilter:
+		namesFilter_ = input;
+		namesIndex_ = 0;
+		openDialog(Dialog::Names);
+		break;
+	case Dialog::NamesFile:
+		if (namesFileStore_) {
+			if (saveNamesToText(input))
+				message_ = "Names stored";
+		} else {
+			if (loadNamesFromText(input))
+				message_ = "Names loaded";
+		}
+		break;
+	case Dialog::StringsFilter:
+		stringsFilter_ = input;
+		stringsIndex_ = 0;
+		openDialog(Dialog::Strings);
+		break;
+	case Dialog::StringsStore: {
+		std::ofstream out(input, std::ios::trunc);
+		if (!out) {
+			showMessage("Cannot store strings to: " + input);
+			break;
+		}
+		for (const StringHit& hit : visibleStrings())
+			out << hexOffset(hit.offset) << " " << hit.text << "\n";
+		out.flush();
+		message_ = out ? "Strings stored" : "Cannot store strings";
+		break;
+	}
+	case Dialog::ImportFilter:
+		importFilter_ = input;
+		openDialog(Dialog::Sections);
+		break;
+	case Dialog::ExportFilter:
+		exportFilter_ = input;
+		openDialog(Dialog::Sections);
+		break;
 	case Dialog::SaveAs: {
 		std::string error;
 		if (doc_.saveAs(input, &error)) {
@@ -2431,13 +3671,55 @@ void Editor::submitDialog() {
 		break;
 	}
 	case Dialog::Sections:
-		if (headerPage_ == 2) {
+		if (headerPage_ >= 3) {
+			std::optional<size_t> target;
+			if (headerPage_ == 4) {
+				if (sectionsDialogIndex_ < executable_.tlsCallbacks.size())
+					target = addressToFileOffset(executable_,
+						executable_.tlsCallbacks[sectionsDialogIndex_]);
+			} else if (headerPage_ == 5) {
+				if (sectionsDialogIndex_ < executable_.neededLibs.size())
+					target = executable_.neededLibs[sectionsDialogIndex_].second;
+			} else if (executable_.format == ExecutableFormat::Elf) {
+				std::string filter = lowerAscii(exportFilter_);
+				size_t seen = 0;
+				for (const SymbolInfo& sym : executable_.symbols) {
+					if (!filter.empty()
+						&& lowerAscii(sym.name).find(filter)
+							== std::string::npos)
+						continue;
+					if (seen++ == sectionsDialogIndex_) {
+						target = addressToFileOffset(executable_, sym.address);
+						break;
+					}
+				}
+			} else {
+				auto exs = visibleExports();
+				if (sectionsDialogIndex_ < exs.size()
+					&& exs[sectionsDialogIndex_].fileOffset)
+					target = exs[sectionsDialogIndex_].fileOffset;
+			}
+			if (target && *target < doc_.size()) {
+				pushHistory(cursor_);
+				cursor_ = *target;
+				topOffset_ = cursor_;
+				colShift_ = 0;
+				disasmStartOffset_ = cursor_;
+				disasmCache_.clear();
+				topInstr_ = 0;
+				clearSelection();
+				ensureVisible();
+				message_ = "Jumped to " + hexOffset(cursor_);
+			} else {
+				message_ = "No file bytes for this entry";
+			}
+		} else if (headerPage_ == 2) {
 			if (const ImportInfo* imp = selectedImport()) {
-				size_t target = imp->byOrdinal
-					? imp->nameFileOffset
-					: imp->nameFileOffset;
+				size_t target = imp->nameFileOffset;
 				if (target && target < doc_.size()) {
 					cursor_ = target;
+					topOffset_ = cursor_;
+					colShift_ = 0;
 					mode_ = Mode::Hex;
 					clearSelection();
 					ensureVisible();
@@ -2472,6 +3754,111 @@ void Editor::submitDialog() {
 }
 
 void Editor::handleDialogKey(const KeyEvent& event) {
+	if (dialog_ == Dialog::Sections && headerPage_ >= 3) {
+		// Export/symbol (3), TLS (4), and needed-library (5) pages:
+		// plain list navigation; Enter jumps via submitDialog().
+		size_t n = 0;
+		if (headerPage_ == 4) {
+			n = executable_.tlsCallbacks.size();
+		} else if (headerPage_ == 5) {
+			n = executable_.neededLibs.size();
+		} else if (executable_.format == ExecutableFormat::Elf) {
+			std::string filter = lowerAscii(exportFilter_);
+			for (const SymbolInfo& sym : executable_.symbols)
+				if (filter.empty()
+					|| lowerAscii(sym.name).find(filter)
+						!= std::string::npos)
+					++n;
+		} else {
+			n = visibleExports().size();
+		}
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter:
+			submitDialog();
+			return;
+		case Key::Up:
+			if (n)
+				sectionsDialogIndex_ =
+					(sectionsDialogIndex_ + n - 1) % n;
+			return;
+		case Key::Down:
+			if (n)
+				sectionsDialogIndex_ = (sectionsDialogIndex_ + 1) % n;
+			return;
+		case Key::PageUp: {
+			size_t page = std::max<size_t>(1,
+				static_cast<size_t>(visibleRows_));
+			sectionsDialogIndex_ = sectionsDialogIndex_ > page
+				? sectionsDialogIndex_ - page : 0;
+			return;
+		}
+		case Key::PageDown: {
+			size_t page = std::max<size_t>(1,
+				static_cast<size_t>(visibleRows_));
+			if (n)
+				sectionsDialogIndex_ =
+					std::min(sectionsDialogIndex_ + page, n - 1);
+			return;
+		}
+		case Key::Home:
+			sectionsDialogIndex_ = 0;
+			return;
+		case Key::End:
+			if (n)
+				sectionsDialogIndex_ = n - 1;
+			return;
+		case Key::F2:
+			if (headerPage_ == 3
+				&& executable_.format == ExecutableFormat::Pecoff)
+				exportSort_ = 0;
+			return;
+		case Key::F3:
+			if (headerPage_ == 3
+				&& executable_.format == ExecutableFormat::Pecoff)
+				exportSort_ = 1;
+			return;
+		case Key::F4:
+			if (headerPage_ == 3
+				&& executable_.format == ExecutableFormat::Pecoff)
+				exportSort_ = 2;
+			return;
+		case Key::F5:
+			closeDialog();
+			gotoEntryPoint();
+			return;
+		case Key::F6:
+			headerPage_ = 1;
+			sectionsDialogIndex_ = 0;
+			return;
+		case Key::F7:
+			if (executable_.format == ExecutableFormat::Elf) {
+				headerPage_ = 5;
+			} else {
+				headerPage_ = 2;
+				importDialogIndex_ = 0;
+			}
+			sectionsDialogIndex_ = 0;
+			return;
+		case Key::F8:
+			headerPage_ = executable_.format == ExecutableFormat::Elf
+				? 3 : 0;
+			sectionsDialogIndex_ = 0;
+			return;
+		case Key::F9:
+			if (headerPage_ == 3)
+				openDialog(Dialog::ExportFilter, exportFilter_);
+			return;
+		case Key::F10:
+			closeDialog();
+			requestQuit();
+			return;
+		default:
+			return;
+		}
+	}
 	if (dialog_ == Dialog::Sections) {
 		// Hiewix F8 dialog keys (bottom bar): F1 Help, F3 Edit header,
 		// F5 Entry, F6 Sections, F7 Import, F8 OldHdr, F9 Export,
@@ -2542,51 +3929,101 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				importDialogIndex_ = 0;
 				return;
 			}
-			headerPage_ = 2;
-			importDialogIndex_ = 0;
+			if (executable_.format == ExecutableFormat::Elf) {
+				headerPage_ = 5; // Librar: DT_NEEDED libraries
+				sectionsDialogIndex_ = 0;
+			} else {
+				headerPage_ = 2;
+				importDialogIndex_ = 0;
+			}
 			return;
 		case Key::F8:
 			if (headerPage_ == 2) {
-				showMessage("Delay imports are merged into the list");
+				importDelayOnly_ = !importDelayOnly_;
+				importDialogIndex_ = 0;
 				return;
 			}
 			if (headerPage_ == 1) {
 				headerPage_ = 0;
 				return;
 			}
+			if (executable_.format == ExecutableFormat::Elf) {
+				headerPage_ = 3; // SymTbl
+				sectionsDialogIndex_ = 0;
+				return;
+			}
 			showMessage("Original header view");
 			return;
 		case Key::F9:
 			if (headerPage_ == 2) {
-				showMessage("Find in names is not wired yet");
+				importFilterDll_ = false; // FlName
+				openDialog(Dialog::ImportFilter, importFilter_);
 				return;
 			}
-			if (!executable_.dataDirectories.empty() &&
-				executable_.dataDirectories[0] != 0)
-				showMessage("Export table present (RVA " +
-					hexU64(executable_.dataDirectories[0], true) + ")");
-			else
-				showMessage("No export directory");
+			if (executable_.format == ExecutableFormat::Pecoff) {
+				headerPage_ = 3; // Export view
+				sectionsDialogIndex_ = 0;
+				return;
+			}
+			showMessage("No export directory");
 			return;
 		case Key::F10:
+			if (headerPage_ == 2) {
+				importFilterDll_ = true; // FlDLL
+				openDialog(Dialog::ImportFilter, importFilter_);
+				return;
+			}
 			closeDialog();
 			requestQuit();
 			return;
 		case Key::F11:
-			showMessage(headerPage_ == 2
-				? "Find references is not wired yet"
-				: headerPage_ == 1
-					? "TLS directory not available yet"
-					: "HEM plugins are not supported yet");
+			if (headerPage_ == 2) {
+				// Refer: search the selected import's IAT VA in code.
+				const ImportInfo* imp = selectedImport();
+				if (imp && imp->address) {
+					uint64_t target = imp->address;
+					closeDialog();
+					findRefToVa(target, false);
+				} else {
+					message_ = "Import has no IAT address";
+				}
+				return;
+			}
+			if (executable_.format == ExecutableFormat::Pecoff) {
+				headerPage_ = 4; // Tls callbacks
+				sectionsDialogIndex_ = 0;
+				return;
+			}
+			showMessage("HEM plugins are not supported yet");
 			return;
 		case Key::F12:
-			showMessage(headerPage_ == 2
-				? "Find any reference is not wired yet"
-				: "Resource directory not available yet");
+			if (headerPage_ == 2) {
+				// RefAny: refer the first import matching the filter.
+				std::string filter = lowerAscii(importFilter_);
+				bool done = false;
+				for (size_t idx : importOrder()) {
+					const ImportInfo& imp = executable_.imports[idx];
+					std::string hay = lowerAscii(
+						importFilterDll_ ? imp.dll : imp.name);
+					if (filter.empty()
+						|| hay.find(filter) != std::string::npos) {
+						if (imp.address) {
+							uint64_t target = imp.address;
+							closeDialog();
+							done = findRefToVa(target, false);
+						}
+						break;
+					}
+				}
+				if (!done && dialog_ == Dialog::Sections)
+					message_ = "No matching import reference";
+				return;
+			}
+			showMessage("Resource directory not available yet");
 			return;
 		case Key::PageUp:
 			if (headerPage_ == 2) {
-				size_t n = executable_.imports.size();
+				size_t n = importOrder().size();
 				size_t page = std::max<size_t>(
 					1, static_cast<size_t>(visibleRows_));
 				if (n)
@@ -2604,7 +4041,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		case Key::PageDown:
 			if (headerPage_ == 2) {
-				size_t n = executable_.imports.size();
+				size_t n = importOrder().size();
 				size_t page = std::max<size_t>(
 					1, static_cast<size_t>(visibleRows_));
 				if (n)
@@ -2621,7 +4058,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		case Key::Up:
 			if (headerPage_ == 2) {
-				size_t n = executable_.imports.size();
+				size_t n = importOrder().size();
 				if (n)
 					importDialogIndex_ =
 						(importDialogIndex_ + n - 1) % n;
@@ -2633,7 +4070,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		case Key::Down:
 			if (headerPage_ == 2) {
-				size_t n = executable_.imports.size();
+				size_t n = importOrder().size();
 				if (n)
 					importDialogIndex_ =
 						(importDialogIndex_ + 1) % n;
@@ -2645,7 +4082,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		case Key::Char:
 			if (headerPage_ == 2) {
-				size_t n = executable_.imports.size();
+				size_t n = importOrder().size();
 				if (n && event.ch >= U'1' && event.ch <= U'9') {
 					size_t idx = static_cast<size_t>(event.ch - U'1');
 					if (idx < n)
@@ -2991,6 +4428,188 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
+	if (dialog_ == Dialog::Names) {
+		auto rows = namesRows();
+		size_t n = rows.size();
+		auto namesPath = [&]() {
+			return doc_.path().empty() ? std::string("names.txt")
+				: doc_.path() + ".names";
+		};
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter: {
+			if (n == 0)
+				return;
+			size_t target = rows[std::min(namesIndex_, n - 1)];
+			closeDialog();
+			pushHistory(cursor_);
+			cursor_ = target;
+			clearSelection();
+			ensureVisible();
+			message_ = "Name: " + nameAt(target);
+			return;
+		}
+		case Key::Up:
+			if (n)
+				namesIndex_ = (namesIndex_ + n - 1) % n;
+			return;
+		case Key::Down:
+			if (n)
+				namesIndex_ = (namesIndex_ + 1) % n;
+			return;
+		case Key::PageUp: {
+			size_t page = std::max<size_t>(1,
+				static_cast<size_t>(visibleRows_));
+			namesIndex_ = namesIndex_ > page ? namesIndex_ - page : 0;
+			return;
+		}
+		case Key::PageDown: {
+			size_t page = std::max<size_t>(1,
+				static_cast<size_t>(visibleRows_));
+			if (n)
+				namesIndex_ = std::min(namesIndex_ + page, n - 1);
+			return;
+		}
+		case Key::Home:
+			namesIndex_ = 0;
+			return;
+		case Key::End:
+			if (n)
+				namesIndex_ = n - 1;
+			return;
+		case Key::F2:
+			namesShowComments_ = !namesShowComments_;
+			return;
+		case Key::F3:
+			namesSort_ = 0;
+			namesIndex_ = 0;
+			return;
+		case Key::F4:
+			namesSort_ = 1;
+			namesIndex_ = 0;
+			return;
+		case Key::F5:
+			namesSort_ = 2;
+			namesIndex_ = 0;
+			return;
+		case Key::F6:
+			namesShiftVa_ = !namesShiftVa_;
+			return;
+		case Key::F8:
+			names_.clear();
+			namesIndex_ = 0;
+			message_ = "Names cleared";
+			return;
+		case Key::F9:
+			openDialog(Dialog::NamesFilter, namesFilter_);
+			return;
+		case Key::F10:
+			namesFileStore_ = false;
+			openDialog(Dialog::NamesFile, namesPath());
+			return;
+		case Key::F12:
+			// F12 Import (load), Shift+F12 Export (store).
+			namesFileStore_ = event.shift;
+			openDialog(Dialog::NamesFile, namesPath());
+			return;
+		case Key::F11:
+			namesFileStore_ = true;
+			openDialog(Dialog::NamesFile, namesPath());
+			return;
+		default:
+			return;
+		}
+	}
+	if (dialog_ == Dialog::Strings) {
+		auto hits = visibleStrings();
+		size_t n = hits.size();
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter: {
+			if (n == 0)
+				return;
+			size_t target = hits[std::min(stringsIndex_, n - 1)].offset;
+			closeDialog();
+			if (mode_ == Mode::Disasm) {
+				cursor_ = target;
+				findDataRef(false); // refer, or stay on the string
+			} else {
+				pushHistory(cursor_);
+				cursor_ = target;
+				clearSelection();
+				ensureVisible();
+			}
+			message_ = "String at " + hexOffset(target);
+			return;
+		}
+		case Key::Up:
+			if (n)
+				stringsIndex_ = (stringsIndex_ + n - 1) % n;
+			return;
+		case Key::Down:
+			if (n)
+				stringsIndex_ = (stringsIndex_ + 1) % n;
+			return;
+		case Key::PageUp: {
+			size_t page = std::max<size_t>(1,
+				static_cast<size_t>(visibleRows_));
+			stringsIndex_ = stringsIndex_ > page
+				? stringsIndex_ - page : 0;
+			return;
+		}
+		case Key::PageDown: {
+			size_t page = std::max<size_t>(1,
+				static_cast<size_t>(visibleRows_));
+			if (n)
+				stringsIndex_ = std::min(stringsIndex_ + page, n - 1);
+			return;
+		}
+		case Key::Home:
+			stringsIndex_ = 0;
+			return;
+		case Key::End:
+			if (n)
+				stringsIndex_ = n - 1;
+			return;
+		case Key::F2:
+			stringsShowOffsets_ = !stringsShowOffsets_;
+			return;
+		case Key::F4:
+			rescanStrings();
+			stringsIndex_ = 0;
+			return;
+		case Key::F6:
+			stringsType_ = (stringsType_ + 1) % 3;
+			rescanStrings();
+			stringsIndex_ = 0;
+			return;
+		case Key::F9:
+			openDialog(Dialog::StringsFilter, stringsFilter_);
+			return;
+		case Key::F10:
+			openDialog(Dialog::StringsStore, doc_.path().empty()
+				? std::string("strings.txt")
+				: doc_.path() + ".strings");
+			return;
+		case Key::Char:
+			if (event.ch == U'+') {
+				stringsMinLen_ = std::min<size_t>(stringsMinLen_ + 1, 64);
+				rescanStrings();
+				stringsIndex_ = 0;
+			} else if (event.ch == U'-') {
+				stringsMinLen_ = std::max<size_t>(stringsMinLen_ - 1, 2);
+				rescanStrings();
+				stringsIndex_ = 0;
+			}
+			return;
+		default:
+			return;
+		}
+	}
 	if (dialog_ == Dialog::Goto && event.key == Key::PageDown
 		&& !gotoHistory_.empty()) {
 		// PgDn in the goto dialog shows entry history (newest first,
@@ -3137,6 +4756,10 @@ void Editor::handleKey(const KeyEvent& event) {
 		repeatSearch();
 		return;
 	}
+	if (event.alt && event.key == Key::Char && event.ch == U'=') {
+		openDialog(Dialog::Calculator); // Alt+= calculator (stateful)
+		return;
+	}
 	if (event.ctrl && event.key == Key::Backspace) {
 		// Ctrl+BkSp: file history manager (Files dialog in FilHis mode).
 		std::error_code ec;
@@ -3151,6 +4774,68 @@ void Editor::handleKey(const KeyEvent& event) {
 		return;
 	}
 	if (editMode_) {
+		if (bitsEdit_) {
+			// BitsEdit keys: Left/Right move the bit cursor,
+			// F2 Not (invert), F3 restore original bit,
+			// Backspace restore original previous bit, F9 Update.
+			auto restoreBit = [&](size_t pos) {
+				size_t at = cursor_ + pos / 8;
+				auto it = bitsOriginals_.find(at);
+				if (it == bitsOriginals_.end() || at >= doc_.size())
+					return;
+				int bit = 7 - static_cast<int>(pos % 8);
+				uint8_t orig = (it->second >> bit) & 1;
+				uint8_t cur = doc_.byteAt(at);
+				uint8_t val = orig ? static_cast<uint8_t>(cur | (1u << bit))
+					: static_cast<uint8_t>(cur & ~(1u << bit));
+				if (val != cur) {
+					doc_.setByte(at, val);
+					invalidateDisasmFrom(at);
+				}
+			};
+			switch (event.key) {
+			case Key::Left:
+				if (bitsPos_ > 0)
+					--bitsPos_;
+				return;
+			case Key::Right:
+				if (bitsPos_ + 1 < static_cast<size_t>(bitsUnit_) * 8)
+					++bitsPos_;
+				return;
+			case Key::Backspace:
+				if (bitsPos_ > 0) {
+					--bitsPos_;
+					restoreBit(bitsPos_);
+				}
+				return;
+			case Key::F2: {
+				size_t at = cursor_ + bitsPos_ / 8;
+				if (at < doc_.size()) {
+					if (!bitsOriginals_.count(at))
+						bitsOriginals_[at] = doc_.byteAt(at);
+					int bit = 7 - static_cast<int>(bitsPos_ % 8);
+					doc_.setByte(at, static_cast<uint8_t>(
+						doc_.byteAt(at) ^ (1u << bit)));
+					invalidateDisasmFrom(at);
+				}
+				return;
+			}
+			case Key::F3:
+				if (event.ctrl) {
+					bitsEdit_ = false;
+					openDialog(Dialog::Replace);
+				} else {
+					restoreBit(bitsPos_);
+				}
+				return;
+			case Key::F9:
+				bitsEdit_ = false;
+				message_ = "Bit edit updated";
+				return;
+			default:
+				break;
+			}
+		}
 		// Hiew edit-mode F-bar differs completely from read mode:
 		// 1Help 2Asm(code only) 3Undo 4Byte 5Word 6Dword 7Crypt
 		// 8Xor 9Update 10Trunc.
@@ -3162,19 +4847,25 @@ void Editor::handleKey(const KeyEvent& event) {
 			}
 			return;
 		case Key::F3:
-			undoEdit();
+			if (event.ctrl)
+				openDialog(Dialog::Replace);
+			else
+				undoEdit();
 			return;
 		case Key::F4:
-			editUnit_ = 1;
-			message_ = "Edit unit: Byte";
+			enterBitsEdit(1);
 			return;
 		case Key::F5:
-			editUnit_ = 2;
-			message_ = "Edit unit: Word";
+			enterBitsEdit(2);
 			return;
 		case Key::F6:
-			editUnit_ = 4;
-			message_ = "Edit unit: Dword";
+			if (event.alt) {
+				rescanStrings();
+				stringsIndex_ = 0;
+				openDialog(Dialog::Strings);
+			} else {
+				enterBitsEdit(4);
+			}
 			return;
 		case Key::F7:
 			showMessage("Crypt is not supported yet");
@@ -3201,10 +4892,16 @@ void Editor::handleKey(const KeyEvent& event) {
 			return;
 		}
 		case Key::F11:
-			showMessage("HEM plugins are not supported yet");
+			if (event.ctrl)
+				cycleArgFile(-1);
+			else
+				showMessage("HEM plugins are not supported yet");
 			return;
 		case Key::F12:
-			showMessage("Names window is not supported yet");
+			if (event.ctrl)
+				cycleArgFile(1);
+			else
+				showMessage("Names window is not supported yet");
 			return;
 		default:
 			break;
@@ -3243,6 +4940,8 @@ void Editor::handleKey(const KeyEvent& event) {
 				message_ = "Mark a block first (Alt+F2 fills it)";
 		} else if (event.shift) {
 			deleteBlock();
+		} else if (mode_ == Mode::Text) {
+			showMessage("Text wrap is not supported yet");
 		} else {
 			openDialog(Dialog::WriteBlock,
 				doc_.path().empty() ? std::string() : doc_.path() + ".blk");
@@ -3252,7 +4951,7 @@ void Editor::handleKey(const KeyEvent& event) {
 		if (event.shift) {
 			openDialog(Dialog::InsertBytes);
 		} else if (event.ctrl) {
-			showMessage("Search and replace is not supported yet");
+			openDialog(Dialog::Replace, replacePatternText_);
 		} else {
 			enterEditMode();
 		}
@@ -3280,8 +4979,14 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F6:
-		if (event.shift) {
+		if (event.alt) {
+			rescanStrings();
+			stringsIndex_ = 0;
+			openDialog(Dialog::Strings);
+		} else if (event.shift) {
 			moveBlock();
+		} else if (mode_ == Mode::Text && !event.ctrl) {
+			showMessage("Line-feed selection is not supported yet");
 		} else if (mode_ == Mode::Disasm) {
 			findCodeRef(event.ctrl);
 		} else {
@@ -3298,15 +5003,14 @@ void Editor::handleKey(const KeyEvent& event) {
 		} else if (event.ctrl) {
 			showMessage("Crypt is not supported yet");
 		} else {
-			std::string initial = lastSearch_.empty()
-				? std::string()
-				: hexPattern(lastSearch_);
-			openDialog(Dialog::Search, initial);
+			openDialog(Dialog::Search, lastSearchText_);
 		}
 		return;
 	case Key::F8:
 		if (!event.ctrl && !event.alt && !event.shift) {
-			if (executable_.valid())
+			if (mode_ == Mode::Text)
+				showMessage("Translation table is not supported yet");
+			else if (executable_.valid())
 				openHeaderDialog();
 			else
 				showMessage("Not an ELF or PE file");
@@ -3341,10 +5045,20 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F11:
-		showMessage("HEM plugins are not supported yet");
+		if (event.ctrl)
+			cycleArgFile(-1);
+		else
+			showMessage("HEM plugins are not supported yet");
 		return;
 	case Key::F12:
-		showMessage("Names window is not supported yet");
+		if (event.ctrl) {
+			cycleArgFile(1);
+		} else if (event.shift) {
+			openDialog(Dialog::NameEdit, nameAt(cursor_));
+		} else {
+			namesIndex_ = 0;
+			openDialog(Dialog::Names);
+		}
 		return;
 	case Key::Insert:
 		insertMode_ = !insertMode_;
@@ -3694,6 +5408,12 @@ void Editor::handleKey(const KeyEvent& event) {
 			}
 			return;
 		}
+		if (event.ch == U';' && !event.ctrl && !event.alt && !editMode_
+			&& mode_ != Mode::Text) {
+			// ';' comment for the current location (Hex/Code spec).
+			openDialog(Dialog::CommentEdit, commentAt(cursor_));
+			return;
+		}
 		if (mode_ == Mode::Disasm && !editMode_) {
 			// Hiew code-view branch keys: 1-9/A-Z follow the branch
 			// annotated on the visible page, 0 returns.
@@ -3735,7 +5455,7 @@ void Editor::handleKey(const KeyEvent& event) {
 void Editor::handleCharInput(const KeyEvent& event) {
 	if (event.ctrl || event.alt || event.super)
 		return;
-	if (editorModeReadOnly() || doc_.empty())
+	if (editorModeReadOnly() || doc_.empty() || bitsEdit_)
 		return;
 
 	// Hex pane (Hex view, or Code view opcode hex when the assembler
@@ -3747,7 +5467,7 @@ void Editor::handleCharInput(const KeyEvent& event) {
 			return;
 		static const char* kDigits = "0123456789ABCDEF";
 		pendingHex_.push_back(kDigits[digit]);
-		size_t unit = static_cast<size_t>(std::max(1, editUnit_));
+		size_t unit = 1; // typing is byte-wise; F4/F5/F6 are bit-edit
 		if (pendingHex_.size() < 2 * unit)
 			return;
 		std::string typed = pendingHex_;

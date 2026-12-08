@@ -60,6 +60,7 @@ struct App {
 	wgui_window* window = nullptr;
 	Editor editor;
 	std::string initialPath;
+	std::vector<std::string> argFiles;
 	bool minimizeOnClose = false;
 	float cellW = kCellW;
 	float cellH = kRowH;
@@ -478,6 +479,7 @@ void drawDialog(App& app, cairo_t* cr) {
 	bool isTextDialog = dialog == Dialog::Message ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
+		dialog == Dialog::Names || dialog == Dialog::Strings ||
 		isFiles;
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
@@ -967,6 +969,9 @@ int main(int argc, char** argv) {
 	App app;
 	if (argc > 1)
 		app.initialPath = argv[1];
+	for (int i = 1; i < argc; ++i)
+		app.argFiles.push_back(argv[i]);
+	app.editor.setArgFiles(app.argFiles);
 
 	if (!app.initialPath.empty() && !app.editor.openFile(app.initialPath)) {
 		std::fprintf(stderr, "xiew: cannot open %s\n",

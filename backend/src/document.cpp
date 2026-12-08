@@ -136,6 +136,14 @@ bool Document::replaceAt(size_t offset,
 	return changed;
 }
 
+bool Document::setData(std::vector<uint8_t> data) {
+	if (data == data_)
+		return false;
+	data_ = std::move(data);
+	modified_ = true;
+	return true;
+}
+
 bool Document::setByte(size_t offset, uint8_t value) {
 	if (offset >= data_.size() || data_[offset] == value)
 		return false;

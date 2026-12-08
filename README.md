@@ -48,7 +48,11 @@ press `F3` for edit mode. `Esc` discards an edit session, `F9` saves it.
 | `F3` | Enter edit mode |
 | `F9` | Files dialog (read mode) / Save changes (edit mode; also exits edit mode, updates timestamp) |
 | `F5` | Goto offset/VA — hex (`2C`), decimal (`44t`), relative (`+64`, `-10t`), VA (`.401000`) |
-| `F7` | Search (hex pattern like `DE AD` or plain text, e.g. `xiew`) |
+| `F7` | Search (hex pattern like `DE AD` or plain text, e.g. `xiew`; wildcards `? * {ABC}` work) |
+| `Ctrl+F3` | Search & replace |
+| `Alt+=` | Calculator (`@D` reads the DWORD under the cursor; `…h/…t/…o/…i` bases) |
+| `;` / `Shift+F12` / `F12` | Comment / name / Names window for the current location |
+| `Alt+F6` | Strings dialog (ASCII/Unicode strings; Enter jumps or finds references in Code view) |
 | `Ctrl+Enter` / `Shift+F7` | Repeat last search (`Alt+F7` toggles direction) |
 | `F6` | DatRef (Hex/Text: find cursor address stored as data) / Refer (Code: find call/jmp to cursor); `Ctrl+F6` = next |
 | Edit-mode F-keys | `F3` Undo, `F4`/`F5`/`F6` Byte/Word/Dword entry unit, `F8` Xor, `F9` Update (save+exit), `F10` Trunc; `Ctrl+F1` cycles opcode size 16/32/64, `Alt+F1` VA/offset display, `Shift+F9` offsets-under-cursor table, `Shift+F10` follow offset at cursor; in Code view `1`–`9`/`A`–`Z` follow the annotated branch, `0` returns; `Tab` cycles open files, `Ctrl+BkSp` file-history manager, `Alt+F10` closes the current buffer |
@@ -77,15 +81,19 @@ extension, using a small bounds-checked parser in the backend
 
 - The title bar and status line show the format, the section under the
   cursor, and virtual addresses; disasm rows show VAs.
-- Code-view disassembly starts at the entry point (or the first
-  executable section), decoding with the file's architecture
-  (x86 vs x86-64).
+- Code-view disassembly anchors at the first offset visible in the
+  viewport when entered (`F8` then `F5` jumps to/re-anchors at the
+  entry point), decoding with the file's architecture (x86 vs x86-64;
+  `Ctrl+F1` cycles 16/32/64).
 - `F8` opens the header dialog (PE COFF/optional fields or ELF header
   fields) with Hiewix's bottom F-key bar: `F1` Help, `F3` Edit header,
   `F5` Entry, `F6` Sections, `F7` Imports, `F10` Quit. `F6` shows the
   section table and `F7` the PE import table (`ordinal Name | DLL`,
-  `F3`/`F4`/`F5` sort modes, `F7` DLLs-only toggle); `Enter` jumps to
-  the selected section/import name.
+  `F3`/`F4`/`F5` sort modes, `F7` DLLs-only toggle, `F8` delay-only,
+  `F9`/`F10` name/DLL filters, `F11`/`F12` find references); `Enter`
+  jumps to the selected section/import name. `F9` shows PE exports,
+  `F11` TLS callbacks; for ELF, `F8` shows the symbol table and `F7`
+  the needed libraries.
 - `F5` accepts a VA (`.140001000`) as well as a raw file offset.
 
 Raw files keep the original behaviour: disassembly from offset 0.

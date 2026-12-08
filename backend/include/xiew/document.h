@@ -46,6 +46,9 @@ public:
 	// Overwrite starting at offset, extending the document if the
 	// data runs past the current end.
 	bool replaceAt(size_t offset, const std::vector<uint8_t>& bytes);
+	// Replace the whole contents (search & replace with a different
+	// match length). Marks modified when the data actually changes.
+	bool setData(std::vector<uint8_t> data);
 
 private:
 	bool writeTo(const std::string& path, std::string* error);

@@ -71,8 +71,9 @@ void putText(std::vector<uint8_t>& d, size_t off, const char* text) {
 		d[off + i] = static_cast<uint8_t>(text[i]);
 }
 
-// Minimal ELF64 (ET_EXEC) with one executable .text section.
-// Layout: ELF header (64) + 1 phdr (56) + code at 0x1000.
+// Minimal ELF64 (ET_EXEC): PT_LOAD code segment, PT_DYNAMIC with one
+// DT_NEEDED, and a section header table with .symtab/.strtab/.shstrtab.
+// Layout: ELF header (64) + 2 phdrs (112) + code at 0x1000.
 std::vector<uint8_t> makeElf64(const std::string& path) {
 	std::vector<uint8_t> d(0x1020, 0);
 	d[0] = 0x7f; d[1] = 'E'; d[2] = 'L'; d[3] = 'F';
@@ -84,24 +85,72 @@ std::vector<uint8_t> makeElf64(const std::string& path) {
 	put32(d, 20, 1); // EI_VERSION
 	put64(d, 24, 0x401000); // entry
 	put64(d, 32, 64); // e_phoff
-	put64(d, 40, 0); // e_shoff (none: PT_LOAD fallback)
+	put64(d, 40, 0x300); // e_shoff
 	put16(d, 52, 64); // e_ehsize
 	put16(d, 54, 56); // e_phentsize
-	put16(d, 56, 1); // e_phnum
-	put16(d, 58, 0);
-	// Phdr: PT_LOAD, flags R+X, offset 0x1000, vaddr 0x401000, filesz 0x10
+	put16(d, 56, 2); // e_phnum (LOAD + DYNAMIC)
+	put16(d, 58, 64); // e_shentsize
+	put16(d, 60, 4); // e_shnum
+	put16(d, 62, 3); // e_shstrndx
+	// Phdr 0: PT_LOAD, flags R+X, offset 0x1000, vaddr 0x401000, filesz 0x20
 	size_t ph = 64;
 	put32(d, ph, 1);
 	put32(d, ph + 4, 5);
 	put64(d, ph + 8, 0x1000);
 	put64(d, ph + 16, 0x401000);
 	put64(d, ph + 24, 0x401000);
-	put64(d, ph + 32, 0x10);
-	put64(d, ph + 40, 0x10);
+	put64(d, ph + 32, 0x20);
+	put64(d, ph + 40, 0x20);
 	put64(d, ph + 48, 0x1000);
+	// Phdr 1: PT_DYNAMIC at file 0x260
+	size_t ph2 = 64 + 56;
+	put32(d, ph2, 2);
+	put32(d, ph2 + 4, 4);
+	put64(d, ph2 + 8, 0x260);
+	put64(d, ph2 + 16, 0x400260);
+	put64(d, ph2 + 24, 0x400260);
+	put64(d, ph2 + 32, 48);
+	put64(d, ph2 + 40, 48);
+	put64(d, ph2 + 48, 8);
+	// Dynamic entries @0x260: NEEDED(0) STRTAB(0x401008) NULL
+	put64(d, 0x260, 1);
+	put64(d, 0x268, 0);
+	put64(d, 0x270, 5);
+	put64(d, 0x278, 0x401008);
+	put64(d, 0x280, 0);
+	put64(d, 0x288, 0);
 	const uint8_t code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3 };
 	for (size_t i = 0; i < sizeof(code); ++i)
 		d[0x1000 + i] = code[i];
+	putText(d, 0x1008, "libfoo.so");
+	// Section headers @0x120: [0] null, [1] .symtab, [2] .strtab, [3] .shstrtab
+	// .strtab @0x180: "\0funcA\0funcB\0" (funcA@1, funcB@7)
+	putText(d, 0x181, "funcA");
+	putText(d, 0x187, "funcB");
+	// .symtab @0x190: null, funcA(0x401005,0x20), funcB(0x401000,0x10)
+	put32(d, 0x190 + 24, 1);
+	put64(d, 0x190 + 24 + 8, 0x401005);
+	put64(d, 0x190 + 24 + 16, 0x20);
+	put32(d, 0x190 + 48, 7);
+	put64(d, 0x190 + 48 + 8, 0x401000);
+	put64(d, 0x190 + 48 + 16, 0x10);
+	// .shstrtab @0x1E0: "\0.symtab\0.strtab\0.shstrtab\0"
+	putText(d, 0x1E1, ".symtab");
+	putText(d, 0x1E9, ".strtab");
+	putText(d, 0x1F1, ".shstrtab");
+	auto shdr = [&](size_t idx, uint32_t nameOff, uint32_t type,
+		uint64_t offset, uint64_t size, uint32_t link, uint64_t entsize) {
+		size_t s = 0x300 + idx * 64;
+		put32(d, s, nameOff);
+		put32(d, s + 4, type);
+		put64(d, s + 24, offset);
+		put64(d, s + 32, size);
+		put32(d, s + 40, link);
+		put64(d, s + 56, entsize);
+	};
+	shdr(1, 1, 2, 0x190, 72, 2, 24); // .symtab -> link .strtab
+	shdr(2, 9, 3, 0x180, 13, 0, 0); // .strtab
+	shdr(3, 17, 3, 0x1E0, 27, 0, 0); // .shstrtab
 	writeBytes(path, d);
 	return d;
 }
@@ -109,7 +158,7 @@ std::vector<uint8_t> makeElf64(const std::string& path) {
 // Minimal PE32+ (x86-64). MZ @0, PE sig @0x80, optional header PE32+,
 // one .text section (RVA 0x1000, raw @0x200, entry RVA 0x1000).
 std::vector<uint8_t> makePe64(const std::string& path) {
-	std::vector<uint8_t> d(0x420, 0);
+	std::vector<uint8_t> d(0x440, 0);
 	// Standard linker MZ stub bytes (4D 5A 90 00 ...), not zeros:
 	// regression guard for real-world PE files like hexcalc.exe.
 	d[0] = 'M'; d[1] = 'Z'; d[2] = 0x90; d[3] = 0x00;
@@ -134,9 +183,9 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	put32(d, opt + 36, 0x200); // FileAlignment
 	size_t sec = opt + 240;
 	putText(d, sec, ".text");
-	put32(d, sec + 8, 0x220); // VirtualSize (covers import blobs)
+	put32(d, sec + 8, 0x240); // VirtualSize (covers import blobs)
 	put32(d, sec + 12, 0x1000); // VirtualAddress
-	put32(d, sec + 16, 0x220); // SizeOfRawData (covers import blobs)
+	put32(d, sec + 16, 0x240); // SizeOfRawData (covers import blobs)
 	put32(d, sec + 20, 0x200); // PointerToRawData
 	put32(d, sec + 36, 0x60000020); // CODE | EXECUTE | READ
 	const uint8_t code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3 };
@@ -172,6 +221,33 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	putText(d, 0x402, "GetLastError");
 	// DLL name at RVA 0x1180 -> file 0x380
 	putText(d, 0x380, "KERNEL32.dll");
+	// CALL rel32 at 0x220 to the GetLastError IAT slot (VA 0x140001160):
+	// insn VA 0x140001020, next 0x140001025, rel32 = 0x13B.
+	d[0x220] = 0xE8;
+	put32(d, 0x221, 0x13B);
+	// Export directory @0x3A0 (RVA 0x11A0): 2 functions (base ordinal 1),
+	// 1 named ("MyExport" -> func 0), func 1 ordinal-only.
+	put32(d, opt + 112, 0x11A0); // data directory 0 RVA
+	put32(d, opt + 116, 40);
+	put32(d, 0x3A0 + 12, 0x11D0); // Name -> "sample.dll" @0x3D0
+	put32(d, 0x3A0 + 16, 1); // Base
+	put32(d, 0x3A0 + 20, 2); // NumberOfFunctions
+	put32(d, 0x3A0 + 24, 1); // NumberOfNames
+	put32(d, 0x3A0 + 28, 0x11C8); // AddressOfFunctions @0x3C8
+	put32(d, 0x3A0 + 32, 0x11E0); // AddressOfNames @0x3E0
+	put32(d, 0x3A0 + 36, 0x11E8); // AddressOfNameOrdinals @0x3E8
+	put32(d, 0x3C8, 0x1000);
+	put32(d, 0x3CC, 0x1006);
+	putText(d, 0x3D0, "sample.dll");
+	put32(d, 0x3E0, 0x11F0); // names[0] -> "MyExport" @0x3F0
+	put16(d, 0x3E8, 0); // ordinals[0] = func 0
+	putText(d, 0x3F0, "MyExport");
+	// TLS directory @0x3F8 (RVA 0x11F8), callbacks array @0x420 (RVA 0x1220)
+	put32(d, opt + 184, 0x11F8); // data directory 9 RVA
+	put32(d, opt + 188, 40);
+	put64(d, 0x3F8 + 24, 0x140001220ULL); // AddressOfCallBacks
+	put64(d, 0x420, 0x140001000ULL);
+	put64(d, 0x428, 0);
 	writeBytes(path, d);
 	return d;
 }
@@ -796,22 +872,34 @@ int main(int argc, char** argv) {
 		check(b.cursorOffset() == 30, "Hex bookmark stack survives views");
 	}
 
-	// Edit unit Word typing, Xor, Trunc, and their undos.
+	// BitsEdit (edit F4/F5/F6), Xor, Trunc, and their undos.
 	{
 		xiew::Editor e;
 		e.setViewport(16, 24);
 		check(e.openFile(samplePath), "open file for edit keys");
 		e.handleKey(key(xiew::Key::F3));
-		e.handleKey(key(xiew::Key::F5)); // Word
-		check(e.editUnit() == 2, "edit-mode F5 sets Word unit");
-		for (char c : std::string("4142"))
-			e.handleKey(ch(static_cast<char32_t>(c)));
-		check(e.byteAt(0) == 0x41 && e.byteAt(1) == 0x42 &&
-			e.cursorOffset() == 2, "Word typing writes two bytes");
-		e.handleKey(key(xiew::Key::F3)); // Undo composite
-		check(e.byteAt(0) == 0x41 && e.byteAt(1) == 'e',
-			"Undo restores word edit");
-		e.handleKey(key(xiew::Key::F4)); // Byte
+		e.handleKey(key(xiew::Key::F4)); // bit-edit Byte
+		check(e.bitsEdit() && e.bitsUnit() == 1, "edit F4 enters BitsEdit");
+		// Byte 0 is 0x41 (0100 0001); bit pos1 is bit6 (value 1).
+		e.handleKey(key(xiew::Key::Right));
+		e.handleKey(key(xiew::Key::F2)); // Not: invert bit6
+		check(e.byteAt(0) == 0x01, "BitsEdit F2 inverts the bit");
+		e.handleKey(key(xiew::Key::F3)); // restore original bit
+		check(e.byteAt(0) == 0x41, "BitsEdit F3 restores original bit");
+		e.handleKey(key(xiew::Key::Right));
+		e.handleKey(key(xiew::Key::Right)); // pos3 = bit4 (0)
+		e.handleKey(key(xiew::Key::F2));
+		check(e.byteAt(0) == 0x51, "BitsEdit F2 inverts bit4");
+		e.handleKey(key(xiew::Key::F9)); // Update: leave bits mode
+		check(!e.bitsEdit() && e.editMode(), "BitsEdit F9 returns to edit");
+		e.handleKey(key(xiew::Key::Escape)); // discard session
+		check(e.byteAt(0) == 0x41 && !e.editMode(),
+			"Esc discards bit edits with the session");
+		e.handleKey(key(xiew::Key::F3));
+		e.handleKey(key(xiew::Key::F5)); // bit-edit Word
+		check(e.bitsEdit() && e.bitsUnit() == 2, "edit F5 enters Word bits");
+		e.handleKey(key(xiew::Key::Escape)); // discard (also exits bits)
+		e.handleKey(key(xiew::Key::F3));
 		e.setCursorOffset(0);
 		e.handleKey(key(xiew::Key::F8)); // Xor dialog
 		check(e.dialog() == xiew::Dialog::XorValue, "edit F8 opens Xor");
@@ -1036,6 +1124,263 @@ int main(int argc, char** argv) {
 		nav2.handleKey(cEnd);
 		check(nav2.cursorOffset() == nav2.size() - 1,
 			"Ctrl+End in Hex view");
+	}
+
+	// Calculator (Alt+=): bases, @code reads, packed strings, errors.
+	{
+		xiew::Editor c;
+		c.setViewport(16, 24);
+		check(c.openFile(samplePath), "open file for calculator");
+		c.setCursorOffset(44); // 55 48 89 E5 ...
+		auto calcExpr = [&](const std::string& expr) {
+			c.handleKey(key(xiew::Key::Escape)); // close any dialog
+			xiew::KeyEvent eq = ch(U'=');
+			eq.alt = true;
+			c.handleKey(eq);
+			for (char ch2 : expr)
+				c.handleKey(ch(static_cast<char32_t>(ch2)));
+			c.handleKey(key(xiew::Key::Enter));
+		};
+		calcExpr("@D+1");
+		check(c.dialog() == xiew::Dialog::Calculator &&
+			c.calcValue() == 0xE5894856ULL, "calculator @D reads DWORD");
+		calcExpr("10t+0x10");
+		check(c.calcValue() == 26, "calculator decimal suffix + 0x hex");
+		calcExpr("\"A\"+1");
+		check(c.calcValue() == 0x42, "calculator packed string");
+		calcExpr("1<<4|2");
+		check(c.calcValue() == 18, "calculator shift/or precedence");
+		calcExpr("1/0");
+		check(c.dialog() == xiew::Dialog::Message && c.calcValue() == 18,
+			"calculator division by zero keeps value");
+		c.handleKey(key(xiew::Key::Escape));
+		c.handleKey(key(xiew::Key::Escape));
+	}
+
+	// Search wildcards (? * {..} hex-nibble ?) and Ctrl+F3 replace.
+	{
+		xiew::Editor w;
+		w.setViewport(16, 24);
+		check(w.openFile(samplePath), "open file for wildcards");
+		auto searchText = [&](const std::string& text) {
+			w.handleKey(key(xiew::Key::F7));
+			for (int i = 0; i < 32; ++i)
+				w.handleKey(key(xiew::Key::Backspace));
+			for (char ch2 : text)
+				w.handleKey(ch(static_cast<char32_t>(ch2)));
+			w.handleKey(key(xiew::Key::Enter));
+		};
+		w.setCursorOffset(0);
+		searchText("x?ew");
+		check(w.cursorOffset() == 7, "text '?' wildcard search");
+		w.setCursorOffset(0);
+		searchText("x{ie}ew");
+		check(w.cursorOffset() == 7, "text {..} class wildcard search");
+		w.setCursorOffset(0);
+		searchText("78 69 6? 77");
+		check(w.cursorOffset() == 7, "hex nibble wildcard search");
+		// Replace xiew -> XIEX (one occurrence).
+		xiew::KeyEvent cf3 = key(xiew::Key::F3);
+		cf3.ctrl = true;
+		w.handleKey(cf3);
+		check(w.dialog() == xiew::Dialog::Replace, "Ctrl+F3 opens Replace");
+		for (char ch2 : std::string("xiew"))
+			w.handleKey(ch(static_cast<char32_t>(ch2)));
+		w.handleKey(key(xiew::Key::Enter));
+		check(w.dialog() == xiew::Dialog::ReplaceValue,
+			"Replace asks for the replacement");
+		for (char ch2 : std::string("XIEX"))
+			w.handleKey(ch(static_cast<char32_t>(ch2)));
+		w.handleKey(key(xiew::Key::Enter));
+		check(w.byteAt(7) == 'X' && w.byteAt(10) == 'X',
+			"Replace rewrites the match");
+	}
+
+	// Ctrl+F11/F12 command-line file cycling.
+	{
+		makeElf64(samplePath + ".elf");
+		makePe64(samplePath + ".exe");
+		xiew::Editor a;
+		a.setViewport(16, 24);
+		a.setArgFiles({ samplePath, samplePath + ".elf",
+			samplePath + ".exe" });
+		check(a.openFile(samplePath), "open first argv file");
+		xiew::KeyEvent cf12 = key(xiew::Key::F12);
+		cf12.ctrl = true;
+		a.handleKey(cf12);
+		check(a.size() == 0x1020, "Ctrl+F12 next argv file (ELF)");
+		a.handleKey(cf12);
+		check(a.size() == 0x440, "Ctrl+F12 again (PE)");
+		xiew::KeyEvent cf11 = key(xiew::Key::F11);
+		cf11.ctrl = true;
+		a.handleKey(cf11);
+		check(a.size() == 0x1020, "Ctrl+F11 previous argv file");
+	}
+
+	// Names/comments: ';' comment, Shift+F12 name, F12 window,
+	// text sidecar store + autoload on open.
+	{
+		namespace fs = std::filesystem;
+		const std::string sidecar = samplePath + ".names";
+		std::error_code ec;
+		fs::remove(sidecar, ec);
+		xiew::Editor n;
+		n.setViewport(16, 24);
+		check(n.openFile(samplePath), "open file for names");
+		n.setCursorOffset(7);
+		n.handleKey(ch(U';'));
+		check(n.dialog() == xiew::Dialog::CommentEdit,
+			"';' opens the comment editor");
+		for (char c2 : std::string("the string"))
+			n.handleKey(ch(static_cast<char32_t>(c2)));
+		n.handleKey(key(xiew::Key::Enter));
+		check(n.commentAt(7) == "the string", "comment saved at offset");
+		xiew::KeyEvent sf12 = key(xiew::Key::F12);
+		sf12.shift = true;
+		n.handleKey(sf12);
+		check(n.dialog() == xiew::Dialog::NameEdit,
+			"Shift+F12 opens the name editor");
+		for (char c2 : std::string("str_xiew"))
+			n.handleKey(ch(static_cast<char32_t>(c2)));
+		n.handleKey(key(xiew::Key::Enter));
+		check(n.nameAt(7) == "str_xiew", "name saved at offset");
+		n.setCursorOffset(0);
+		n.handleKey(key(xiew::Key::F12));
+		check(n.dialog() == xiew::Dialog::Names &&
+			n.dialogText().find("str_xiew") != std::string::npos,
+			"F12 Names window lists the name");
+		n.handleKey(key(xiew::Key::Enter));
+		check(n.cursorOffset() == 7, "Names Enter jumps to the name");
+		n.handleKey(key(xiew::Key::F12));
+		n.handleKey(key(xiew::Key::F11)); // Store
+		n.handleKey(key(xiew::Key::Enter)); // default sidecar path
+		check(fs::exists(sidecar, ec), "names sidecar stored");
+		xiew::Editor n2;
+		check(n2.openFile(samplePath), "reopen file for names autoload");
+		check(n2.nameAt(7) == "str_xiew" &&
+			n2.commentAt(7) == "the string",
+			"names sidecar autoloaded on open");
+		n2.handleKey(key(xiew::Key::F12));
+		n2.handleKey(key(xiew::Key::F8)); // Clear
+		check(n2.namesCount() == 0, "Names F8 clears all");
+		fs::remove(sidecar, ec);
+	}
+
+	// Strings dialog (Alt+F6): ASCII hits, Enter go, type cycling.
+	{
+		xiew::Editor st;
+		st.setViewport(16, 24);
+		check(st.openFile(samplePath), "open file for strings");
+		xiew::KeyEvent af6 = key(xiew::Key::F6);
+		af6.alt = true;
+		st.handleKey(af6);
+		check(st.dialog() == xiew::Dialog::Strings &&
+			st.dialogText().find("xiew") != std::string::npos,
+			"Alt+F6 lists ASCII strings");
+		st.handleKey(key(xiew::Key::Enter));
+		check(st.cursorOffset() == 0, "Strings Enter goes to the string");
+		st.handleKey(af6);
+		st.handleKey(key(xiew::Key::F6)); // ASCII -> Unicode even
+		check(st.dialogText().find("(no strings)") != std::string::npos,
+			"Strings F6 cycles to Unicode type");
+		st.handleKey(key(xiew::Key::Escape));
+	}
+
+	// PE exports & TLS views, import filters, delay toggle, Refer.
+	{
+		std::vector<uint8_t> bytes = makePe64(samplePath + ".exe");
+		xiew::ExecutableInfo info = xiew::parseExecutable(bytes);
+		check(info.exports.size() == 2 &&
+			info.exports[0].name == "MyExport" &&
+			info.exports[0].ordinal == 1 &&
+			info.exports[0].fileOffset == 0x200 &&
+			info.exports[1].name.empty() &&
+			info.exports[1].ordinal == 2,
+			"PE exports parsed (named + ordinal-only)");
+		check(info.tlsCallbacks.size() == 1 &&
+			info.tlsCallbacks[0] == 0x140001000ULL,
+			"PE TLS callbacks parsed");
+
+		xiew::Editor pe;
+		pe.setViewport(16, 24);
+		check(pe.openFile(samplePath + ".exe"), "open PE for exports");
+		pe.handleKey(key(xiew::Key::F8));
+		pe.handleKey(key(xiew::Key::F9)); // Export view
+		check(pe.dialog() == xiew::Dialog::Sections &&
+			pe.headerPage() == 3 &&
+			pe.dialogText().find("MyExport") != std::string::npos,
+			"F8 F9 opens the export view");
+		pe.handleKey(key(xiew::Key::Enter));
+		check(pe.dialog() == xiew::Dialog::None &&
+			pe.cursorOffset() == 0x200, "Export Enter jumps to function");
+		pe.handleKey(key(xiew::Key::F8));
+		pe.handleKey(key(xiew::Key::F11)); // Tls view
+		check(pe.headerPage() == 4 &&
+			pe.dialogText().find("140001000") != std::string::npos,
+			"F8 F11 opens the TLS view");
+		pe.handleKey(key(xiew::Key::Escape));
+
+		// Import name filter + delay toggle + Refer to the IAT call.
+		pe.handleKey(key(xiew::Key::F8));
+		pe.handleKey(key(xiew::Key::F7)); // Import page
+		pe.handleKey(key(xiew::Key::F9)); // FlName
+		check(pe.dialog() == xiew::Dialog::ImportFilter,
+			"Import F9 opens the name filter");
+		for (char c2 : std::string("GetLast"))
+			pe.handleKey(ch(static_cast<char32_t>(c2)));
+		pe.handleKey(key(xiew::Key::Enter));
+		check(pe.dialog() == xiew::Dialog::Sections &&
+			pe.dialogText().find("GetLastError") != std::string::npos,
+			"import name filter keeps matching imports");
+		pe.handleKey(key(xiew::Key::F8)); // Delay only: none in fixture
+		check(pe.dialogText().find("No imports") != std::string::npos,
+			"import F8 delay toggle filters the list");
+		pe.handleKey(key(xiew::Key::F8)); // delay off
+		pe.handleKey(key(xiew::Key::F10)); // FlDLL: clear then retype
+		for (int i = 0; i < 16; ++i)
+			pe.handleKey(key(xiew::Key::Backspace));
+		pe.handleKey(key(xiew::Key::Enter));
+		check(pe.dialogText().find("GetLastError") != std::string::npos,
+			"import DLL filter cleared");
+		pe.handleKey(key(xiew::Key::F11)); // Refer (IAT VA)
+		check(pe.dialog() == xiew::Dialog::None &&
+			pe.cursorOffset() == 0x220,
+			"import Refer jumps to the CALL of the IAT slot");
+	}
+
+	// ELF symbol table + needed libraries views.
+	{
+		std::vector<uint8_t> bytes = makeElf64(samplePath + ".elf");
+		xiew::ExecutableInfo info = xiew::parseExecutable(bytes);
+		check(info.symbols.size() == 2 &&
+			info.symbols[0].name == "funcA" &&
+			info.symbols[0].address == 0x401005 &&
+			info.symbols[1].name == "funcB",
+			"ELF symbols parsed");
+		check(info.neededLibs.size() == 1 &&
+			info.neededLibs[0].first == "libfoo.so" &&
+			info.neededLibs[0].second == 0x1008,
+			"ELF DT_NEEDED parsed");
+
+		xiew::Editor elf;
+		elf.setViewport(16, 24);
+		check(elf.openFile(samplePath + ".elf"), "open ELF for symbols");
+		elf.handleKey(key(xiew::Key::F8));
+		elf.handleKey(key(xiew::Key::F8)); // SymTbl view
+		check(elf.headerPage() == 3 &&
+			elf.dialogText().find("funcA") != std::string::npos,
+			"F8 F8 opens the ELF symbol table");
+		elf.handleKey(key(xiew::Key::Enter));
+		check(elf.cursorOffset() == 0x1005,
+			"symbol Enter jumps to its VA offset");
+		elf.handleKey(key(xiew::Key::F8));
+		elf.handleKey(key(xiew::Key::F7)); // Librar view
+		check(elf.headerPage() == 5 &&
+			elf.dialogText().find("libfoo.so") != std::string::npos,
+			"F8 F7 opens the needed-libraries view");
+		elf.handleKey(key(xiew::Key::Enter));
+		check(elf.cursorOffset() == 0x1008,
+			"needed-lib Enter jumps to its string");
 	}
 
 	// --- F9 Files dialog (Hiew-style explorer) -----------------------
