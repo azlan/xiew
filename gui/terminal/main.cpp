@@ -140,8 +140,8 @@ constexpr Style kCursorCell{ 97, 46 }; // white on teal
 constexpr Style kSelCell{ 97, 104 }; // white on bright blue
 constexpr Style kTopBar{ 30, 47 }; // black on light grey
 constexpr Style kTopBarNoFile{ 97, 41 }; // white on red
-constexpr Style kRuler{ 96, 46 };
-constexpr Style kStatus{ 96, 46 }; // bright cyan on teal
+constexpr Style kRuler{ 97, 46 }; // white on teal (contrast)
+constexpr Style kStatus{ 97, 46 }; // white on DOS teal (~4.8:1)
 constexpr Style kNumBox{ 97, 40 }; // white on black
 constexpr Style kMsg{ 93, 46 }; // yellow on teal
 constexpr int kBlockBg[16] = { 40, 44, 42, 46, 41, 45, 43, 47,
@@ -212,7 +212,7 @@ struct Rgb {
 // 8 bright black .. 15 bright white).
 constexpr Rgb kAnsiRgb[16] = {
 	{ 0, 0, 0 }, { 168, 0, 0 }, { 0, 168, 0 }, { 168, 168, 0 },
-	{ 0, 0, 168 }, { 168, 0, 168 }, { 0, 168, 168 }, { 192, 192, 192 },
+	{ 0, 0, 168 }, { 168, 0, 168 }, { 0, 128, 128 }, { 192, 192, 192 }, // cyan idx = DOS teal #008080
 	{ 128, 128, 128 }, { 255, 0, 0 }, { 0, 255, 0 }, { 255, 255, 0 },
 	{ 85, 85, 255 }, { 255, 0, 255 }, { 0, 255, 255 }, { 255, 255, 255 },
 };

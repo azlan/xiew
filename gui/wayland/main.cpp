@@ -607,7 +607,9 @@ void drawStatus(App& app, cairo_t* cr) {
 			(void)item.active; // Hiew's bar has no per-item highlight
 			fillRect(cr, x, y, nw, kStatusH, 0.0, 0.0, 0.0);
 			drawText(cr, x, y + kStatusH - 7, num, 1, 1, 1);
-			drawText(cr, x + nw, y + kStatusH - 7, label, 0, 1, 1);
+			// White labels on DOS teal: bright cyan on teal is
+			// only ~3.8:1 contrast; white reaches ~4.8:1.
+			drawText(cr, x + nw, y + kStatusH - 7, label, 1, 1, 1);
 			app.statusHits.push_back({
 				x, x + static_cast<float>(nw + lw + app.cellW),
 				item.number,

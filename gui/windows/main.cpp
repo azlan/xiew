@@ -693,9 +693,10 @@ void drawStatus(App& app, HDC dc) {
 				static_cast<int>(nw), statusH, RGB(0, 0, 0));
 			drawText(dc, static_cast<int>(x),
 				y + statusH - scaledPx(app, 7), num, kFg);
+			// White on DOS teal (~4.8:1) instead of bright cyan
+			// on teal (~3.8:1) for label readability.
 			drawText(dc, static_cast<int>(x + nw),
-				y + statusH - scaledPx(app, 7), label,
-				RGB(0, 255, 255));
+				y + statusH - scaledPx(app, 7), label, kFg);
 			app.statusHits.push_back({
 				x, x + static_cast<float>(nw + lw + app.cellW),
 				item.number,
