@@ -2,8 +2,9 @@
 
 xiew is a Hiew clone (hex editor / disassembler) built as a native
 Wayland GUI on `wlgui/`, plus a pure-Win32 (GDI) frontend in
-`gui/windows/`. The editor core is split from both frontends and must
-stay reusable unchanged.
+`gui/windows/` and a Linux terminal frontend in `gui/terminal/`.
+The editor core is split from all frontends and must stay reusable
+unchanged.
 
 ## Build & verify
 
@@ -13,6 +14,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ./build/xiew_backend_test build/xiew_backend_test_sample.bin  # single test binary; no per-case filter
 ./build/xiew path/to/binary   # GUI smoke test; needs a Wayland display
+./build/xiew-term path/to/binary   # terminal frontend smoke (needs a tty)
 # Windows cross-build (MinGW-w64 from Linux; needs wine64 for smoke tests):
 cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build-win -j
@@ -201,7 +203,13 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   `computeLayout` — mixing the two caused the original left-gap and
   clipped-ASCII-pane bugs.
 
-## Terminal frontend plan (Linux, `gui/terminal/` → `xiew-term`)
+## Terminal frontend (Linux, `gui/terminal/` → `xiew-term`) — IMPLEMENTED
+
+All three phases below are implemented (`gui/terminal/main.cpp` +
+`input.{h,cpp}`, CMake target `xiew-term` for `NOT WIN32`, parser
+tests in `tests/terminal_input_test.cpp`). Verified live via a
+Python `pty` harness (spawn at 100×30, keys/Shift+F1/Goto/mouse
+drag/resize/Ctrl+Z/F10-quit, plus an F8 dialog mouse test).
 
 Third frontend alongside Wayland/Win32, POSIX-only, no new deps
 (termios/poll/ioctl/signals). Drives the same backend seam; built

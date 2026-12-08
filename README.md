@@ -116,6 +116,25 @@ DPI) are resolved dynamically and degrade gracefully, and
 Per-monitor DPI awareness doesn't exist on XP — the font follows
 the system DPI setting instead.
 
+### Linux terminal
+
+A third frontend runs in a plain terminal (no GUI libraries —
+POSIX termios/ANSI only, same backend):
+
+```sh
+cmake -S . -B build && cmake --build build -j
+./build/xiew-term path/to/binary
+```
+
+It uses the alternate screen, ANSI 16 colors, SGR mouse reporting
+(click/drag select, wheel, PercentBar and bottom-bar clicks,
+dialog clicks, right-click to close a dialog), OSC 52 clipboard,
+and handles resize, `Ctrl+Z` suspend, and clean terminal restore
+on exit. Keyboard repeat comes from the terminal's own settings;
+a lone held Alt/Ctrl/Shift can't be polled in a terminal, so the
+modifier F-key bars appear on combo presses rather than while the
+modifier is held down idle.
+
 ## Usage
 
 The screen echoes Hiew: a grey top bar (filename/flags left, format +
