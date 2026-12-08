@@ -65,6 +65,18 @@ constexpr double kBlockPalette[16][3] = {
 };
 constexpr double kBarR = 0.66, kBarG = 0.00, kBarB = 0.00;
 
+// One clickable segment of the bottom F-key bar, recorded during
+// drawStatus(): x range in surface coords, F-key number, and the
+// modifier variant that was displayed (Alt/Ctrl/Shift bar).
+struct StatusBarHit {
+	float x0 = 0;
+	float x1 = 0;
+	int number = 0;
+	bool alt = false;
+	bool ctrl = false;
+	bool shift = false;
+};
+
 struct App {
 	wgui_window* window = nullptr;
 	Editor editor;
@@ -86,6 +98,7 @@ struct App {
 	bool altHeld = false; // held modifiers select the F-key bar variant
 	bool ctrlHeld = false;
 	bool shiftHeld = false;
+	std::vector<StatusBarHit> statusHits; // from the last drawStatus()
 };
 
 char hexDigitChar(unsigned int nibble) {
@@ -553,20 +566,23 @@ void drawStatus(App& app, cairo_t* cr) {
 	// keypress; otherwise show the main bar. The F8 header dialog
 	// swaps in its own bar via dialogKeyBar().
 	auto bar = app.editor.dialogKeyBar();
+	Editor::BarModifier shownMod = Editor::BarModifier::None;
 	if (bar.empty() && app.editor.message().empty()) {
-		Editor::BarModifier mod = app.altHeld
+		shownMod = app.altHeld
 			? Editor::BarModifier::Alt
 			: app.ctrlHeld ? Editor::BarModifier::Ctrl
 			: app.shiftHeld ? Editor::BarModifier::Shift
 			: Editor::BarModifier::None;
-		bar = app.editor.mainKeyBar(mod);
+		bar = app.editor.mainKeyBar(shownMod);
 	}
+	app.statusHits.clear();
 	if (!bar.empty()) {
 		// Hiew exact style: each F-key number sits in a black box
 		// spanning the full bar height (white digit), with the
 		// label in bright cyan tight against the box, and one
 		// cell of teal between items. Blank labels (unused
-		// F-keys) still draw their black number box.
+		// F-keys) still draw their black number box. Each drawn
+		// item is recorded in statusHits for mouse clicks.
 		float x = 0;
 		for (const auto& item : bar) {
 			std::string num = std::to_string(item.number);
@@ -577,6 +593,12 @@ void drawStatus(App& app, cairo_t* cr) {
 			fillRect(cr, x, y, nw, kStatusH, 0.0, 0.0, 0.0);
 			drawText(cr, x, y + kStatusH - 7, num, 1, 1, 1);
 			drawText(cr, x + nw, y + kStatusH - 7, label, 0, 1, 1);
+			app.statusHits.push_back({
+				x, x + static_cast<float>(nw + lw + app.cellW),
+				item.number,
+				shownMod == Editor::BarModifier::Alt,
+				shownMod == Editor::BarModifier::Ctrl,
+				shownMod == Editor::BarModifier::Shift });
 			x += static_cast<float>(nw + lw + app.cellW);
 			if (x > app.width - 4 * app.cellW)
 				break;
@@ -1063,6 +1085,27 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 			wgui_window_request_redraw(app.window);
 			return;
 		}
+	}
+
+	// Bottom F-key bar click: synthesize the corresponding F-key
+	// press (with the displayed modifier variant, if any).
+	if (event->y >= app.height - kStatusH) {
+		for (const auto& hit : app.statusHits) {
+			if (event->x >= hit.x0 && event->x < hit.x1) {
+				KeyEvent ev;
+				ev.key = static_cast<Key>(
+					static_cast<int>(Key::F1) +
+					(hit.number - 1));
+				ev.pressed = true;
+				ev.alt = hit.alt;
+				ev.ctrl = hit.ctrl;
+				ev.shift = hit.shift;
+				app.editor.handleKey(ev);
+				finishEvent(app);
+				return;
+			}
+		}
+		return; // bar area outside any item: consume the click
 	}
 
 	uint64_t now = nowMsMono();

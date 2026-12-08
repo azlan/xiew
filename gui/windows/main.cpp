@@ -77,6 +77,18 @@ constexpr double kBlockPalette[16][3] = {
 	{ 1.0, 1.0, 1.0 },
 };
 
+// One clickable segment of the bottom F-key bar, recorded during
+// drawStatus(): x range in client pixels, F-key number, and the
+// modifier variant that was displayed (Alt/Ctrl/Shift bar).
+struct StatusBarHit {
+	float x0 = 0;
+	float x1 = 0;
+	int number = 0;
+	bool alt = false;
+	bool ctrl = false;
+	bool shift = false;
+};
+
 struct App {
 	HWND hwnd = nullptr;
 	Editor editor;
@@ -100,6 +112,7 @@ struct App {
 	bool altHeld = false; // held modifiers select the F-key bar variant
 	bool ctrlHeld = false;
 	bool shiftHeld = false;
+	std::vector<StatusBarHit> statusHits; // from the last drawStatus()
 	std::string lastTitle;
 };
 
@@ -638,19 +651,22 @@ void drawStatus(App& app, HDC dc) {
 			}
 	};
 	auto bar = app.editor.dialogKeyBar();
+	Editor::BarModifier shownMod = Editor::BarModifier::None;
 	if (bar.empty() && app.editor.message().empty()) {
-		Editor::BarModifier mod = app.altHeld
+		shownMod = app.altHeld
 			? Editor::BarModifier::Alt
 			: app.ctrlHeld ? Editor::BarModifier::Ctrl
 			: app.shiftHeld ? Editor::BarModifier::Shift
 			: Editor::BarModifier::None;
-		bar = app.editor.mainKeyBar(mod);
+		bar = app.editor.mainKeyBar(shownMod);
 	}
+	app.statusHits.clear();
 	if (!bar.empty()) {
 		// Hiew exact style: black full-height number box (white
 		// digit), bright-cyan label tight against it, one cell
 		// of teal between items. Blank labels still draw their
-		// black number box.
+		// black number box. Each drawn item is recorded in
+		// statusHits for mouse clicks.
 		float x = 0;
 		for (const auto& item : bar) {
 			std::string num = std::to_string(item.number);
@@ -665,6 +681,12 @@ void drawStatus(App& app, HDC dc) {
 			drawText(dc, static_cast<int>(x + nw),
 				y + statusH - scaledPx(app, 7), label,
 				RGB(0, 255, 255));
+			app.statusHits.push_back({
+				x, x + static_cast<float>(nw + lw + app.cellW),
+				item.number,
+				shownMod == Editor::BarModifier::Alt,
+				shownMod == Editor::BarModifier::Ctrl,
+				shownMod == Editor::BarModifier::Shift });
 			x += static_cast<float>(nw + lw + app.cellW);
 			if (x > app.width - 4 * app.cellW)
 				break;
@@ -1174,6 +1196,25 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 			app.editor.gotoPercent(frac);
 			InvalidateRect(hwnd, nullptr, FALSE);
 			return 0;
+		}
+		// Bottom F-key bar click: synthesize the corresponding
+		// F-key press (with the displayed modifier variant, if any).
+		if (y >= app.height - scaledPx(app, kStatusH)) {
+			for (const auto& hit : app.statusHits) {
+				if (x >= hit.x0 && x < hit.x1) {
+					KeyEvent ev;
+					ev.key = static_cast<Key>(
+						static_cast<int>(Key::F1) +
+						(hit.number - 1));
+					ev.pressed = true;
+					ev.alt = hit.alt;
+					ev.ctrl = hit.ctrl;
+					ev.shift = hit.shift;
+					handleKeyEvent(app, ev);
+					return 0;
+				}
+			}
+			return 0; // bar area outside any item: consume click
 		}
 		uint64_t now = tickCountMs64();
 		bool isDouble = app.lastClickMs != 0
