@@ -228,7 +228,14 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   `resources`; RT_STRING blocks decoded to `resourceStrings`.
   F8: F12 Resour page (byType/byOffs/bySize, Tab offset/VA
   toggle, Enter jump, F9 Store via prompt), Alt+F6 string-table
-  page, Alt+F2 GoOvr overlay jump on the fields page. Synthetic PE32/PE32+ fixtures live in
+  page, Alt+F2 GoOvr overlay jump on the fields page. Base
+  relocations (directory 5; ABSOLUTE padding skipped, block/entry
+  caps, directory-clamped) into `relocations` and the load-config
+  directory (10; SecurityCookie/SEH/GuardCF pointers+counts/
+  GuardFlags, PE32 and PE32+ field offsets, reads clamped to the
+  declared directory size) into `loadConfig` — surfaced together
+  on F8 page 8 (Alt+F11 toggle from any F8 page; Enter jumps to
+  the relocation target offset). Synthetic PE32/PE32+ fixtures live in
   `tests/backend_test.cpp` (in-code only), including a
   deterministic mutation sweep (truncation prefixes + seeded
   byte flips through `parseExecutable`).
@@ -441,7 +448,9 @@ until F3. Stray keystrokes must never corrupt bytes.
   (`gotoPercent`), wheel on it = page up/down, wheel click = BkSp,
   double-click = mark block.
 - F8 header dialog pages: fields (0), sections (F6 → page 1), PE
-  imports (F7 → page 2, sort F3/F4/F5, DLLs-only toggle F7). Inside
+  imports (F7 → page 2, sort F3/F4/F5, DLLs-only toggle F7),
+  exports/TLS/needed/Resour/String (3–7), relocations+load-config
+  (Alt+F11 → page 8; xiew-only, Hiew has no such page). Inside
   F8: `F5` = entry point jump (the `F8`+`F5` idiom), `F3` = edit
   header bytes, `Enter` jumps to the selected section start / import
   lookup-table (ILT) entry (not the hint/name string),
