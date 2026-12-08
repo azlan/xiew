@@ -204,6 +204,12 @@ until F3. Stray keystrokes must never corrupt bytes.
   keep the previous mode, overridable with Ctrl+F1 (16/32/64). F3
   edit works in disasm view for opcode-hex bytes (assembler text
   entry does not exist yet).
+- Disassembly operands resolve names like Hiew: direct jmp/call to
+  an IAT slot, to a thunk (`jmp [rip+..]` through the IAT), or RIP-
+  relative references to named slots display the import/export/
+  symbol/user name instead of the raw address (`resolveVaName()`
+  in `visibleLines()`; branch-key assignment still uses the raw
+  operands, so keys/targets are unaffected).
 
 ## Not implemented (don't assume; several keys are placeholders)
 

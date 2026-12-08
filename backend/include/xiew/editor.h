@@ -329,6 +329,9 @@ private:
 	};
 	std::optional<size_t> branchTarget(const Instruction& ins) const;
 	std::vector<BranchMark> visibleBranches();
+	// Display name for a VA: user names, then PE imports (IAT slot),
+	// PE exports, ELF symbols. Nullopt when the VA has no name.
+	std::optional<std::string> resolveVaName(uint64_t va) const;
 
 	// Multi-file buffers (Tab cycling, Alt+F10 Leave): switching
 	// files saves/restores per-file document + view state.

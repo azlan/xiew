@@ -8,6 +8,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -86,6 +87,61 @@ bool parseHexPattern(const std::string& text,
 		}
 	}
 	return !bytes->empty() && high < 0;
+}
+
+// Parse a simple "[rip + 0x...]" / "[rip - 0x...]" operand bracket.
+// On success *begin/*end delimit the brackets in ops and *disp is
+// the signed displacement. Indexed forms ([rip + rax*4 - 0x..]) are
+// rejected: their effective address is not rip-relative alone.
+bool parseRipDisp(const std::string& ops, size_t* begin, size_t* end,
+	int64_t* disp) {
+	size_t b = ops.find("[rip");
+	if (b == std::string::npos)
+		return false;
+	size_t e = ops.find(']', b);
+	if (e == std::string::npos)
+		return false;
+	std::string inner = ops.substr(b + 1, e - b - 1);
+	size_t i = inner.find_first_not_of(" \t");
+	if (i == std::string::npos || inner.compare(i, 3, "rip") != 0)
+		return false;
+	i += 3;
+	while (i < inner.size() && (inner[i] == ' ' || inner[i] == '\t'))
+		++i;
+	if (i >= inner.size() || (inner[i] != '+' && inner[i] != '-'))
+		return false;
+	bool neg = inner[i++] == '-';
+	while (i < inner.size() && (inner[i] == ' ' || inner[i] == '\t'))
+		++i;
+	if (inner.compare(i, 2, "0x") != 0 && inner.compare(i, 2, "0X") != 0)
+		return false;
+	i += 2;
+	uint64_t v = 0;
+	size_t digits = 0;
+	for (; i < inner.size(); ++i) {
+		char c = inner[i];
+		int d;
+		if (c >= '0' && c <= '9')
+			d = c - '0';
+		else if (c >= 'a' && c <= 'f')
+			d = c - 'a' + 10;
+		else if (c >= 'A' && c <= 'F')
+			d = c - 'A' + 10;
+		else
+			break;
+		v = v * 16 + static_cast<uint64_t>(d);
+		++digits;
+	}
+	if (digits == 0)
+		return false;
+	while (i < inner.size() && (inner[i] == ' ' || inner[i] == '\t'))
+		++i;
+	if (i != inner.size())
+		return false;
+	*begin = b;
+	*end = e;
+	*disp = neg ? -static_cast<int64_t>(v) : static_cast<int64_t>(v);
+	return true;
 }
 
 // --- Hiew search wildcards -------------------------------------------
@@ -2582,9 +2638,77 @@ std::vector<LineView> Editor::visibleLines() {
 			line.offset = static_cast<uint64_t>(instruction.offset);
 			line.address = displayAddressForOffset(instruction.offset);
 			line.length = instruction.size;
+			// Resolve display names in operands like Hiew: a direct
+			// jmp/call to an IAT slot (or to a thunk that jumps
+			// through one, e.g. `jmp atexit`) shows the import name
+			// instead of the raw address; RIP-relative references
+			// to named slots show [name].
+			std::string dispOps = instruction.operands;
+			{
+				size_t b = dispOps.find_first_not_of(" \t");
+				size_t e = dispOps.find_last_not_of(" \t");
+				bool direct = b != std::string::npos
+					&& (dispOps.compare(b, 2, "0x") == 0
+						|| dispOps.compare(b, 2, "0X") == 0);
+				if (direct) {
+					std::string token = dispOps.substr(b, e - b + 1);
+					char* endp = nullptr;
+					unsigned long long parsed =
+						std::strtoull(token.c_str(), &endp, 16);
+					if (endp && *endp == '\0') {
+						uint64_t target = parsed;
+						if (auto nm = resolveVaName(target)) {
+							dispOps = *nm;
+						} else {
+							std::optional<size_t> toff;
+							if (executable_.valid())
+								toff = addressToFileOffset(
+									executable_, target);
+							else if (target < doc_.size())
+								toff = static_cast<size_t>(target);
+							if (toff && *toff < doc_.size()) {
+								Instruction th = disassembler_
+									.decodeAtMode(
+										doc_.data().data() + *toff,
+										doc_.size() - *toff,
+										target, disasmMode_);
+								size_t bb = 0, ee = 0;
+								int64_t disp = 0;
+								if (th.valid
+									&& (th.mnemonic == "jmp"
+										|| th.mnemonic == "call")
+									&& parseRipDisp(th.operands,
+										&bb, &ee, &disp)) {
+									uint64_t eff = target + th.size
+										+ static_cast<uint64_t>(disp);
+									if (auto nm = resolveVaName(eff))
+										dispOps = *nm;
+								}
+							}
+						}
+					}
+				}
+				if (dispOps == instruction.operands) {
+					size_t bb = 0, ee = 0;
+					int64_t disp = 0;
+					if (parseRipDisp(dispOps, &bb, &ee, &disp)) {
+						uint64_t insnVa = instruction.offset;
+						if (executable_.valid()) {
+							if (auto va = fileOffsetToAddress(
+								executable_, instruction.offset))
+								insnVa = *va;
+						}
+						uint64_t eff = insnVa + instruction.size
+							+ static_cast<uint64_t>(disp);
+						if (auto nm = resolveVaName(eff))
+							dispOps.replace(bb, ee - bb + 1,
+								"[" + *nm + "]");
+					}
+				}
+			}
 			line.disasm = instruction.mnemonic;
-			if (!instruction.operands.empty())
-				line.disasm += " " + instruction.operands;
+			if (!dispOps.empty())
+				line.disasm += " " + dispOps;
 			for (const BranchMark& mark : branches) {
 				if (mark.instrOffset == instruction.offset) {
 					line.branchKey = mark.key;
@@ -2897,6 +3021,31 @@ std::optional<size_t> Editor::branchTarget(const Instruction& ins) const {
 	}
 	if (va < doc_.size())
 		return static_cast<size_t>(va);
+	return std::nullopt;
+}
+
+std::optional<std::string> Editor::resolveVaName(uint64_t va) const {
+	// User naming (per-buffer Names) wins, then import/export/symbol
+	// tables parsed from the executable.
+	std::optional<size_t> off;
+	if (executable_.valid())
+		off = addressToFileOffset(executable_, va);
+	else if (va < doc_.size())
+		off = static_cast<size_t>(va);
+	if (off) {
+		auto it = names_.find(*off);
+		if (it != names_.end() && !it->second.name.empty())
+			return it->second.name;
+	}
+	for (const ImportInfo& imp : executable_.imports)
+		if (imp.address == va && !imp.name.empty())
+			return imp.name;
+	for (const ExportInfo& ex : executable_.exports)
+		if (ex.address == va && !ex.name.empty())
+			return ex.name;
+	for (const SymbolInfo& sym : executable_.symbols)
+		if (sym.address == va && !sym.name.empty())
+			return sym.name;
 	return std::nullopt;
 }
 

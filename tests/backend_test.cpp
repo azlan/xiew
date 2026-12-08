@@ -221,10 +221,20 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	putText(d, 0x402, "GetLastError");
 	// DLL name at RVA 0x1180 -> file 0x380
 	putText(d, 0x380, "KERNEL32.dll");
+	// NOP-pad 0x21D..0x227 so linear decoding lands on the thunk below.
+	for (size_t i = 0x21D; i <= 0x227; ++i)
+		d[i] = 0x90;
 	// CALL rel32 at 0x220 to the GetLastError IAT slot (VA 0x140001160):
 	// insn VA 0x140001020, next 0x140001025, rel32 = 0x13B.
 	d[0x220] = 0xE8;
 	put32(d, 0x221, 0x13B);
+	// Import thunk at 0x228: jmp [rip+0x132] -> IAT slot 0x140001160, and
+	// a jmp rel32 at 0x230 to the thunk (Hiew shows the import name).
+	d[0x228] = 0xFF;
+	d[0x229] = 0x25;
+	put32(d, 0x22A, 0x132);
+	d[0x230] = 0xE9;
+	put32(d, 0x231, 0xFFFFFFF3u); // -> 0x228 (rel32 -13 from next insn)
 	// Export directory @0x3A0 (RVA 0x11A0): 2 functions (base ordinal 1),
 	// 1 named ("MyExport" -> func 0), func 1 ordinal-only.
 	put32(d, opt + 112, 0x11A0); // data directory 0 RVA
@@ -991,6 +1001,29 @@ int main(int argc, char** argv) {
 		check(nav.cursorOffset() == 0x200, "branch key 1 jumps to entry");
 		nav.handleKey(ch(U'0'));
 		check(nav.cursorOffset() == 0x210, "branch key 0 returns");
+		// Import name resolution: direct CALL to the IAT slot, the
+		// indirect thunk jmp [rip+..], and a jmp to that thunk all
+		// display the import name instead of raw addresses. Resync
+		// decoding at 0x220 so the fixture's call/thunk are aligned.
+		nav.setCursorOffset(0x220);
+		nav.handleKey(ch(U'/'));
+		lines = nav.visibleLines();
+		bool sawDirect = false, sawIndirect = false, sawThunk = false;
+		for (const auto& l : lines) {
+			if (l.offset == 0x220)
+				sawDirect = l.disasm.find("GetLastError")
+					!= std::string::npos;
+			if (l.offset == 0x228)
+				sawIndirect = l.disasm.find("[GetLastError]")
+					!= std::string::npos;
+			if (l.offset == 0x230)
+				sawThunk = l.disasm.find("GetLastError")
+					!= std::string::npos
+					&& l.disasm.find("0x1400") == std::string::npos;
+		}
+		check(sawDirect, "direct CALL to IAT shows the import name");
+		check(sawIndirect, "jmp [rip+..] through IAT shows [import name]");
+		check(sawThunk, "jmp to import thunk resolves to the import name");
 		xiew::KeyEvent cRight = key(xiew::Key::Right);
 		cRight.ctrl = true;
 		nav.handleKey(cRight);
