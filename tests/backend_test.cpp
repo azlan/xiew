@@ -108,7 +108,13 @@ std::vector<uint8_t> makeElf64(const std::string& path) {
 // one .text section (RVA 0x1000, raw @0x200, entry RVA 0x1000).
 std::vector<uint8_t> makePe64(const std::string& path) {
 	std::vector<uint8_t> d(0x220, 0);
-	d[0] = 'M'; d[1] = 'Z';
+	// Standard linker MZ stub bytes (4D 5A 90 00 ...), not zeros:
+	// regression guard for real-world PE files like hexcalc.exe.
+	d[0] = 'M'; d[1] = 'Z'; d[2] = 0x90; d[3] = 0x00;
+	d[4] = 0x03; d[5] = 0x00; d[6] = 0x00; d[7] = 0x00;
+	d[8] = 0x04; d[9] = 0x00; d[10] = 0x00; d[11] = 0x00;
+	d[12] = 0xFF; d[13] = 0xFF; d[14] = 0x00; d[15] = 0x00;
+	d[24] = 0x40;
 	put32(d, 0x3c, 0x80);
 	size_t pe = 0x80;
 	d[pe] = 'P'; d[pe + 1] = 'E';

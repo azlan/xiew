@@ -250,6 +250,15 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 	size_t cursor = app.editor.cursorOffset();
 	bool asciiFocus = app.editor.asciiFocus();
 	Mode mode = app.editor.mode();
+	// Widest opcode column on this page (hex chars), so mnemonics align.
+	size_t hexColCells = 0;
+	if (mode == Mode::Disasm) {
+		for (const auto& l : lines)
+			hexColCells = std::max(hexColCells, l.opcodes.size());
+		hexColCells += 2;
+		if (hexColCells < 8)
+			hexColCells = 8;
+	}
 
 	for (size_t row = 0; row < lines.size(); ++row) {
 		const LineView& line = lines[row];
@@ -276,28 +285,30 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			offsetText, kOffR, kOffG, kOffB);
 
 		if (mode == Mode::Disasm) {
+			// Hiew code view: ".VA:  <opcode hex>  mnemonic operands".
+			// Gutter already shows the VA; hex column padded to the
+			// widest instruction on the page so mnemonics align.
 			bool selected = app.editor.isSelected(
 				static_cast<size_t>(line.offset));
 			bool isCursor = static_cast<size_t>(line.offset) == cursor;
-			if (selected || isCursor) {
-				paintSelection(layout.disasmX - 1, layout.disasmX + 44);
-			}
-			std::string text;
-			if (app.editor.hasExecutable()) {
-				char addrText[24];
-				std::snprintf(addrText, sizeof(addrText), "%08llX  ",
-					static_cast<unsigned long long>(line.address));
-				text = addrText;
-			}
-			text += line.disasm;
 			double red = line.isEntryPoint ? 1.0 : kFgR;
 			double green = line.isEntryPoint ? 1.0 : kFgG;
 			double blue = line.isEntryPoint ? 0.35 : kFgB;
 			if (isCursor) {
 				red = 1.0; green = 1.0; blue = 1.0;
 			}
+			float hexW = static_cast<float>(hexColCells);
+			if (selected || isCursor) {
+				paintSelection(layout.disasmX - 1,
+					layout.disasmX + hexW + 30);
+			}
+			std::string padded = line.opcodes;
+			if (padded.size() < hexColCells)
+				padded += std::string(hexColCells - padded.size(), ' ');
 			drawText(cr, layout.disasmX * app.cellW, rowBottom - 5,
-				text, red, green, blue);
+				padded, kOffR, kOffG, kOffB);
+			drawText(cr, (layout.disasmX + hexW) * app.cellW, rowBottom - 5,
+				line.disasm, red, green, blue);
 			continue;
 		}
 

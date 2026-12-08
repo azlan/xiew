@@ -44,6 +44,7 @@ struct LineView {
 	uint64_t address = 0; // VA when the file is an executable, else == offset
 	size_t length = 0; // bytes shown (row width in hex/text, instr size in disasm)
 	std::string disasm; // disasm mode only: "mnemonic operands"
+	std::string opcodes; // disasm mode only: raw bytes hex, e.g. "48 89 E5"
 	std::string text; // text mode only: the row's characters ('.' for non-printable)
 	std::string sectionName; // containing section, when known
 	bool isEntryPoint = false; // disasm mode: row is the executable entry

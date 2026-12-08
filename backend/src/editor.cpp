@@ -629,6 +629,17 @@ std::vector<LineView> Editor::visibleLines() {
 			line.disasm = instruction.mnemonic;
 			if (!instruction.operands.empty())
 				line.disasm += " " + instruction.operands;
+			{
+				char buf[4];
+				for (size_t b = 0; b < instruction.size; ++b) {
+					if (b)
+						line.opcodes += ' ';
+					std::snprintf(buf, sizeof(buf), "%02X",
+						static_cast<unsigned int>(doc_.byteAt(
+							instruction.offset + b)));
+					line.opcodes += buf;
+				}
+			}
 			if (const SectionInfo* sec =
 				executable_.sectionForOffset(instruction.offset))
 				line.sectionName = sec->name;
@@ -949,6 +960,18 @@ bool Editor::writeBlockTo(const std::string& path) {
 }
 
 std::vector<Editor::KeyBarItem> Editor::mainKeyBar() const {
+	if (mode_ == Mode::Disasm) {
+		// Hiew code-view bar (read mode shown; most are informational
+		// until FilBlk/CryBlk/Strings/OrdLdr land).
+		return {
+			{ 1, "Global", true }, { 2, "FilBlk", true },
+			{ 3, "CryBlk", true }, { 4, "ReLoad", true },
+			{ 5, "OrdLdr", true }, { 6, "String", true },
+			{ 7, "Direct", true }, { 8, "Table", true },
+			{ 9, "1byte", true }, { 10, "Leave", true },
+			{ 11, "Hem", false }, { 12, "Names", false },
+		};
+	}
 	if (editMode_) {
 		// Hiew edit-mode bar (Save on F9). Labels are short forms.
 		return {

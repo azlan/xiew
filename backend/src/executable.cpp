@@ -529,7 +529,10 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 bool looksLikePe(const std::vector<uint8_t>& d) {
 	if (d.size() < 0x40)
 		return false;
-	if (d[0] != 'M' || d[1] != 'Z' || d[2] != 0 || d[3] != 0)
+	// MZ signature only. Bytes 2..3 are part of the DOS header
+	// (e_cblp/e_cp) and are nonzero in real linkers' stubs
+	// (e.g. 4D 5A 90 00 ...), so do not require them to be zero.
+	if (d[0] != 'M' || d[1] != 'Z')
 		return false;
 	// PE signature offset (e_lfanew) is only trusted when it lands inside
 	// the file and the signature actually matches.
