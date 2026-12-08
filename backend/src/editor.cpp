@@ -7823,9 +7823,12 @@ void Editor::handleKey(const KeyEvent& event) {
 			ensureVisible();
 			message_ = std::string("Opcode size: ") + archName();
 		} else if (event.shift) {
-			// Shift+F1: toggle disassembler machine
-			// (x86 -> ARM -> ARM64 -> x86, as in Hiew).
-			disasmArch_ = (disasmArch_ + 1) % 3;
+			// Shift+F1: toggle disassembler machine between x86
+			// and ARM (Hiew's four top-bar modes are 16/32/64
+			// within x86 plus a32; the x86 size is preserved
+			// across the toggle). ARM64 is only auto-selected
+			// for ARM64 executables and toggles back to x86.
+			disasmArch_ = disasmArch_ == 0 ? 1 : 0;
 			thumbMode_ = false;
 			disasmCache_.clear();
 			topInstr_ = 0;

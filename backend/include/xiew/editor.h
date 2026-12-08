@@ -494,7 +494,7 @@ private:
 	bool asciiFocus_ = false; // false: hex pane, true: ascii pane
 	bool editMode_ = false; // F3 edit mode (was editEnabled_)
 	int disasmMode_ = 64; // opcode size 16/32/64 (Ctrl+F1 cycles)
-	int disasmArch_ = 0; // 0=x86, 1=ARM, 2=ARM64 (Shift+F1 cycles)
+	int disasmArch_ = 0; // 0=x86, 1=ARM, 2=ARM64 (Shift+F1 toggles x86<->ARM)
 	bool thumbMode_ = false; // ARM: Thumb instead of A32 (Ctrl+F1)
 	bool bitsEdit_ = false; // edit-mode F4/F5/F6 bit-edit mode
 	int bitsUnit_ = 1; // bit-edit unit in bytes: 1/2/4

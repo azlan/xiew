@@ -163,7 +163,7 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | `F10` | Quit (asks to save first when modified: `Y` saves+quits, `N` quits discarding, `Esc` cancels) |
 | `Shift+F9` / `Shift+F10` | Offsets-under-cursor table / follow the offset under the cursor |
 | `Ctrl+F1` | Cycle opcode size 16/32/64 (in ARM mode: toggle Thumb) |
-| `Shift+F1` | Cycle disassembler machine: x86 → ARM → ARM64 (auto-selected from the executable's machine type on open) |
+| `Shift+F1` | Toggle disassembler machine x86 ↔ ARM (four top-bar modes: 16/32/64/a32; ARM64 files auto-select ARM64) |
 | `Alt+F1` | Toggle VA / file-offset display |
 | `Alt+F6` | Strings dialog (see below) |
 | `Tab` | Next open file buffer |

@@ -337,8 +337,10 @@ until F3. Stray keystrokes must never corrupt bytes.
   keep the previous mode, overridable with Ctrl+F1 (16/32/64). F3
   edit works in disasm view for opcode-hex bytes (assembler text
   entry does not exist yet).
-- Disassembler machines (Shift+F1 cycles, Ctrl+F1 = Thumb toggle in
-  ARM): x86 (16/32/64), ARM (A32/Thumb), ARM64, all via the same
+- Disassembler machines (Shift+F1 toggles x86<->ARM, Ctrl+F1 cycles
+  x86 size 16/32/64 and toggles Thumb in ARM; Hiew's four top-bar
+  modes are 16/32/64/a32): x86 (16/32/64), ARM (A32/Thumb), ARM64
+  (auto-selected for ARM64 executables only), all via the same
   Capstone handle cache (`Disassembler::decodeArch`). Auto-selected
   from the executable machine on open (ELF EM_ARM/EM_AARCH64, PE
   ARM/ARM64, Mach-O CPU types) in `refreshExecutableMetadata()`.

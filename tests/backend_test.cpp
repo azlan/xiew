@@ -919,14 +919,10 @@ int main(int argc, char** argv) {
 					badIns.size == 4,
 					"ARM invalid word is 4-byte #UD");
 			}
-			arm.handleKey(sf1); // -> ARM64
-			check(arm.disasmArch() == 2 &&
-				std::string(arm.archName()) == "ARM64",
-				"Shift+F1 selects ARM64");
-			arm.handleKey(sf1); // -> x86 again
+			arm.handleKey(sf1); // ARM -> x86 (toggle, size kept)
 			check(arm.disasmArch() == 0 &&
 				std::string(arm.archName()) == "x86-64",
-				"Shift+F1 cycles back to x86");
+				"Shift+F1 toggles back to x86");
 			// Thumb via Ctrl+F1 in ARM mode.
 			writeBytes(samplePath + ".thumb",
 				{ 0x01, 0x20, 0x01, 0x30, 0x70, 0x47 });
@@ -967,6 +963,9 @@ int main(int argc, char** argv) {
 			pe2.handleKey(sf1b);
 			check(pe2.topBarRight().rfind("a32 PE ", 0) == 0,
 				"Shift+F1 top bar shows a32 PE");
+			pe2.handleKey(sf1b);
+			check(pe2.topBarRight().rfind("32 PE ", 0) == 0,
+				"Shift+F1 toggles back to 32 PE");
 		}
 		// Alt+F1 toggles VA / file-offset display.
 		xiew::KeyEvent af1 = key(xiew::Key::F1);
