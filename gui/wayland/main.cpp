@@ -268,7 +268,11 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 
 		// Selection background across the active pane.
 		auto paintSelection = [&](float x0, float x1) {
-			fillRect(cr, x0, rowY + 1, (x1 - x0) * app.cellW, kRowH - 2,
+			// x0/x1 are in cells (like Layout columns); convert to
+			// pixels here, exactly once — passing the raw cell value
+			// as pixels painted every selection over the gutter.
+			fillRect(cr, x0 * app.cellW, rowY + 1,
+				(x1 - x0) * app.cellW, kRowH - 2,
 				kSelR, kSelG, kSelB);
 		};
 
