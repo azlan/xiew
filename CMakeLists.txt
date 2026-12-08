@@ -112,6 +112,14 @@ add_library(xiew_backend STATIC
 	backend/src/executable.cpp)
 target_include_directories(xiew_backend PUBLIC backend/include)
 target_compile_options(xiew_backend PRIVATE -Wall -Wextra)
+if(WIN32)
+	# Target Windows XP (NT 5.1): headers expose only XP APIs, so
+	# anything newer fails to compile here instead of failing to
+	# load on XP (the DPI APIs in the frontend are resolved
+	# dynamically at runtime for exactly this reason).
+	target_compile_definitions(xiew_backend PRIVATE
+		_WIN32_WINNT=0x0501 WINVER=0x0501)
+endif()
 
 # ---------------------------------------------------------------------------
 # Frontend: Win32 (pure Windows API) on Windows/MinGW, Wayland elsewhere
@@ -119,12 +127,18 @@ target_compile_options(xiew_backend PRIVATE -Wall -Wextra)
 if(WIN32)
 	add_executable(xiew WIN32 gui/windows/main.cpp)
 	target_link_libraries(xiew PRIVATE xiew_backend shell32)
+	target_compile_definitions(xiew PRIVATE
+		_WIN32_WINNT=0x0501 WINVER=0x0501)
 	# Self-contained binary for Wine/portable use: no MinGW runtime DLLs.
 	# -s strips the DWARF debug sections the static MinGW libraries
 	# drag in (~13 MB of the unstripped 16 MB exe; real code is ~1.7 MB).
+	# Subsystem version 5.01 lets the loader accept the binary on XP.
 	if(MINGW)
 		target_link_options(xiew PRIVATE
-			-static -static-libgcc -static-libstdc++ -s)
+			-static -static-libgcc -static-libstdc++ -s
+			-Wl,--subsystem,windows:5.01)
+	elseif(MSVC)
+		target_link_options(xiew PRIVATE /SUBSYSTEM:WINDOWS,5.01)
 	endif()
 	target_compile_options(xiew PRIVATE -Wall -Wextra)
 else()
@@ -140,11 +154,16 @@ enable_testing()
 add_executable(xiew_backend_test tests/backend_test.cpp)
 target_link_libraries(xiew_backend_test PRIVATE xiew_backend)
 target_compile_options(xiew_backend_test PRIVATE -Wall -Wextra)
+if(WIN32)
+	target_compile_definitions(xiew_backend_test PRIVATE
+		_WIN32_WINNT=0x0501 WINVER=0x0501)
+endif()
 if(WIN32 AND MINGW)
 	# Same self-contained linking as the GUI, so the test runs under Wine
 	# without MinGW runtime DLLs next to it.
 	target_link_options(xiew_backend_test PRIVATE
-		-static -static-libgcc -static-libstdc++ -s)
+		-static -static-libgcc -static-libstdc++ -s
+		-Wl,--subsystem,console:5.01)
 endif()
 add_test(NAME backend COMMAND xiew_backend_test
 	${CMAKE_BINARY_DIR}/xiew_backend_test_sample.bin)

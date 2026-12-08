@@ -18,6 +18,11 @@ cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCM
 cmake --build build-win -j
 wine64 build-win/xiew_backend_test.exe build-win/xiew_backend_test_sample.bin  # 9 Capstone-dependent checks fail without capstone.dll
 timeout 8 wine64 build-win/xiew.exe build/xiew_backend_test_sample.bin         # GUI smoke; exit 124 (killed while in message loop) = OK
+# 32-bit Windows XP build (needs i686-w64-mingw32 toolchain; PE32, subsystem 5.01):
+cmake -S . -B build-win32 -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win32 -j
+wine64 build-win32/xiew_backend_test.exe build-win32/xiew_backend_test_sample.bin  # needs the 32-bit capstone.dll beside it for disasm checks
+timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin      # GUI smoke; exit 124 = OK
 ```
 
 - Deps: CMake ≥ 3.16, C++17, pkg-config `cairo`, `wayland-client`,
@@ -127,6 +132,20 @@ timeout 8 wine64 build-win/xiew.exe build/xiew_backend_test_sample.bin         #
   (WM_SIZE re-syncs the viewport). The initial window is sized
   `MulDiv(1024/640, dpi, 96)` after creation. Dynamic FARPROC casts
   there need the `-Wcast-function-type` GCC diagnostic pragma.
+  XP targeting (all WIN32 targets): `_WIN32_WINNT=0x0501` compile
+  definitions + subsystem version 5.01 (`-Wl,--subsystem,windows:5.01`
+  under MinGW, `/SUBSYSTEM:WINDOWS,5.01` under MSVC), verified by
+  import audit (only GDI32/KERNEL32/msvcrt/SHELL32/USER32, no
+  post-XP imports). Watch for the traps that produced warnings or
+  failures only in the 32-bit build: `GetTickCount64` (Vista+) —
+  use `tickCountMs64()` (`GetTickCount` extended); `WM_DPICHANGED`
+  is hidden by XP headers — numeric fallback `#define 0x02E0`;
+  FARPROC casts (stdcall vs Capstone cdecl) — route `GetProcAddress`
+  through `void*`; and never parse goto/VA values into `size_t`
+  (32-bit truncation broke `F5 VA goto on PE` for image bases
+  above 4 GB — `parseHex`/`parseNum` are `uint64_t`). The i686
+  toolchain file is `cmake/mingw-w64-i686.cmake`; a 32-bit
+  `capstone.dll` must be built with it separately.
   Files-dialog root is `fs::absolute("/")`
   (`C:\` on Windows) — backend guards `..`/Ctrl+PgUp at
   `root_path()` since `parent_path("C:\")` is `"C:"`, not empty.

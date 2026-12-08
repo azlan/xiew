@@ -25,6 +25,13 @@
 #include <windows.h>
 #include <shellapi.h>
 
+// WM_DPICHANGED is only declared for _WIN32_WINNT >= 0x0600; the XP
+// build (0x0501) still defines it numerically so the handler compiles
+// (the message simply never arrives on XP).
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -178,6 +185,23 @@ void createFontForDpi(App& app, HDC dc) {
 	SelectObject(dc, prev);
 	if (oldFont && oldFont != app.font)
 		DeleteObject(oldFont);
+}
+
+// GetTickCount64() is Vista+; extend the 32-bit GetTickCount()
+// (wraps every ~49.7 days) to 64 bits so the binary loads on XP.
+// UI-thread only (mouse timing), so plain statics are safe.
+uint64_t tickCountMs64() {
+	static uint64_t high = 0;
+	static DWORD last = 0;
+	static bool initialized = false;
+	DWORD now = GetTickCount();
+	if (!initialized) {
+		initialized = true;
+	} else if (now < last) {
+		high += 1ULL << 32;
+	}
+	last = now;
+	return high | static_cast<uint64_t>(now);
 }
 
 char hexDigitChar(unsigned int nibble) {
@@ -1086,7 +1110,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 			InvalidateRect(hwnd, nullptr, FALSE);
 			return 0;
 		}
-		uint64_t now = GetTickCount64();
+		uint64_t now = tickCountMs64();
 		bool isDouble = app.lastClickMs != 0
 			&& now - app.lastClickMs < 500
 			&& std::abs(x - app.lastClickX) < static_cast<int>(app.cellW)

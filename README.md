@@ -92,6 +92,30 @@ With that DLL present all backend checks pass under Wine too.
 `capstone` wheel for Windows also bundles one — but avoid random
 DLL-download sites.)
 
+#### 32-bit build for Windows XP
+
+With the 32-bit MinGW-w64 toolchain installed (Fedora:
+`mingw32-gcc-c++`; Debian/Ubuntu: `mingw32` / `g++-mingw-w64-i686`),
+the same commands with the i686 toolchain file produce a PE32
+`xiew.exe` (subsystem 5.01, statically linked) that runs on
+Windows XP and later:
+
+```sh
+cmake -S . -B build-win32 \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win32 -j
+```
+
+Build `capstone.dll` with the i686 toolchain file instead of the
+x86_64 one and drop the 32-bit DLL next to the 32-bit `xiew.exe`
+(the 64-bit DLL won't load). The XP target is enforced at compile
+time (`_WIN32_WINNT=0x0501`); post-XP APIs xiew needs (per-monitor
+DPI) are resolved dynamically and degrade gracefully, and
+`GetTickCount64` is replaced by a `GetTickCount`-based wrapper.
+Per-monitor DPI awareness doesn't exist on XP — the font follows
+the system DPI setting instead.
+
 ## Usage
 
 The screen echoes Hiew: a grey top bar (filename/flags left, format +
