@@ -44,6 +44,36 @@ timeout 8 wine64 build-win/xiew.exe build/xiew_backend_test_sample.bin         #
   them. The test writes its sample plus `.elf`/`.exe`/`.blk`
   sidecars next to the path it is given.
 - Trust code and tests over `README.md` where they disagree.
+- Wayland GUI input testing on KDE Plasma: use `wdotool` (the
+  xdotool-compatible Wayland tool; `wdotool --help`, `wdotool info`
+  shows the `kde-dbus`/libei-Portal backend). Workflow: launch
+  `./build/xiew <file>`, find the window with
+  `wdotool search --pid <xiew-pid>` (match by PID, not `--name` —
+  the title is the editor's `titleText()`, e.g. `PE .140000000`),
+  `wdotool windowactivate <id>`, send keys with `wdotool key F5`
+  etc., and screenshot with
+  `spectacle -b -a -n -o out.png` (active window; read the image
+  back). The F5 Goto dialog prefill is a precise cursor-offset
+  readout for repeat/navigation tests.
+  **Hold-key gotcha:** separate `wdotool keydown`/`keyup`
+  invocations do *not* hold a key on the libei backend — the
+  process exit tears down its virtual keyboard and the app sees
+  the release ~5 ms after the press (verified by event logging).
+  `wdotool replay` cannot hold either (`Key` trace events are
+  press+release taps) and `prime` is wlr-protocols-only (KWin
+  exposes no `zwp_virtual_keyboard` global). For held-key/repeat
+  tests use a *single process*: a small Rust probe against
+  `wdotool-core` 0.5.3 (path-depend on a clone of tag `v0.5.3`;
+  `detector::Environment::detect()` + `detector::build()`, then
+  `backend.key("Right", KeyDirection::Press)`, sleep,
+  `KeyDirection::Release`) — the device stays alive between press
+  and release. The probe used for the repeat-timing verification
+  lives outside the repo at `/tmp/opencode/wdoprobe`. Note the
+  libei virtual key was dropped by KWin after ~1.05 s in a 2 s
+  hold test (physical keyboards are unaffected) — keep synthetic
+  holds ≲1 s or interpret counts accordingly. Verified counts
+  for the repeat_info work: 350 ms hold → offset 3, 1000 ms →
+  offset 0x1C–0x1D, i.e. KDE's 300 ms delay / 40 repeats/s.
 
 ## Architecture: the backend/frontend seam
 
