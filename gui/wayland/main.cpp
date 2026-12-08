@@ -598,27 +598,45 @@ void drawStatus(App& app, cairo_t* cr) {
 		// cell of teal between items. Blank labels (unused
 		// F-keys) still draw their black number box. Each drawn
 		// item is recorded in statusHits for mouse clicks.
-		// Break at item boundaries: an item that does not fully
-		// fit before the 3-cell end-cap is not drawn at all (no
-		// clipped labels). When truncated, also drop trailing
-		// blank-label items: a lone number box at the edge
-		// looks exactly like a clipped item.
-		int fit = 0;
-		double fx = 0;
-		while (fit < static_cast<int>(bar.size())) {
-			const auto& item = bar[fit];
+		// Hiew lays the bar out in uniform-width slots: every
+		// F-key gets the same pitch (the widest item), so a
+		// blank-label slot keeps a full slot of teal instead
+		// of collapsing to the number box. When the bar does
+		// not fit at uniform pitch, fall back to tight
+		// per-item packing truncated at item boundaries (no
+		// clipped labels), dropping trailing blank-label
+		// items as a lone number box at the edge looks clipped.
+		double pitch = 0;
+		for (const auto& item : bar) {
 			double itemW = app.cellW *
 				static_cast<double>(
 					std::to_string(item.number).size() +
-					item.label.size() + 1);
-			if (fx + itemW > app.width - 3 * app.cellW)
-				break;
-			fx += itemW;
-			++fit;
+					item.label.size());
+			pitch = std::max(pitch, itemW);
 		}
-		while (fit > 0 && fit < static_cast<int>(bar.size()) &&
-			bar[fit - 1].label.empty())
-			--fit;
+		bool uniform = pitch > 0 &&
+			pitch * static_cast<double>(bar.size()) <=
+				app.width - 3 * app.cellW;
+		int fit = 0;
+		if (uniform) {
+			fit = static_cast<int>(bar.size());
+		} else {
+			double fx = 0;
+			while (fit < static_cast<int>(bar.size())) {
+				const auto& item = bar[fit];
+				double itemW = app.cellW *
+					static_cast<double>(
+						std::to_string(item.number).size() +
+						item.label.size() + 1);
+				if (fx + itemW > app.width - 3 * app.cellW)
+					break;
+				fx += itemW;
+				++fit;
+			}
+			while (fit > 0 && fit < static_cast<int>(bar.size()) &&
+				bar[fit - 1].label.empty())
+				--fit;
+		}
 		float x = 0;
 		for (int i = 0; i < fit; ++i) {
 			const auto& item = bar[i];
@@ -626,7 +644,7 @@ void drawStatus(App& app, cairo_t* cr) {
 			std::string label = item.label;
 			double nw = app.cellW * static_cast<double>(num.size());
 			double lw = app.cellW * static_cast<double>(label.size());
-			double itemW = nw + lw + app.cellW;
+			double step = uniform ? pitch : nw + lw + app.cellW;
 			(void)item.active; // Hiew's bar has no per-item highlight
 			fillRect(cr, x, y, nw, kStatusH, 0.0, 0.0, 0.0);
 			drawText(cr, x, y + kStatusH - 7, num, 1, 1, 1);
@@ -634,12 +652,12 @@ void drawStatus(App& app, cairo_t* cr) {
 			// only ~3.8:1 contrast; white reaches ~4.8:1.
 			drawText(cr, x + nw, y + kStatusH - 7, label, 1, 1, 1);
 			app.statusHits.push_back({
-				x, x + static_cast<float>(nw + lw + app.cellW),
+				x, x + static_cast<float>(step),
 				item.number,
 				shownMod == Editor::BarModifier::Alt,
 				shownMod == Editor::BarModifier::Ctrl,
 				shownMod == Editor::BarModifier::Shift });
-			x += static_cast<float>(itemW);
+			x += static_cast<float>(step);
 		}
 		checkerboard();
 		return;
