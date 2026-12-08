@@ -99,6 +99,23 @@ std::string fixedString(const std::vector<uint8_t>& d, size_t off,
 	return out;
 }
 
+// Length-prefixed (Pascal) string at off, capped at maxLen chars.
+std::string pascalAt(const std::vector<uint8_t>& d, size_t off,
+	size_t maxLen) {
+	if (off >= d.size())
+		return std::string();
+	size_t len = std::min<size_t>(d[off], maxLen);
+	std::string out;
+	for (size_t i = 1; i <= len && off + i < d.size(); ++i) {
+		uint8_t c = d[off + i];
+		if (c == 0)
+			break;
+		out.push_back(c >= 0x20 && c < 0x7f
+			? static_cast<char>(c) : '?');
+	}
+	return out;
+}
+
 // --- ELF -----------------------------------------------------------------
 
 bool nameOffValid(size_t strSize, uint32_t nameOff) {
@@ -1584,6 +1601,475 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 	return info;
 }
 
+// --- NE (16-bit new executable) -----------------------------------
+//
+// IMAGE_OS2_HEADER (64 bytes) at the MZ e_lfanew offset; all table
+// offsets are relative to the NE header start except the
+// non-resident name table (absolute file offset). Segment file
+// offsets are in units of 2^alignShift (shift 0 means 16 bytes).
+// Sections are reported MZ-style (VA == file offset) so the
+// editor's offset<->address mapping and entry jump work as for MZ.
+
+ExecutableInfo parseNe(const std::vector<uint8_t>& d, size_t peOff) {
+	ExecutableInfo info;
+	info.format = ExecutableFormat::Ne;
+	info.isLittleEndian = true;
+	info.arch = Arch::X86;
+	info.headerOffset = peOff;
+	info.description = "NE executable";
+	if (!rangeOk(d, peOff, 64))
+		return info;
+	auto u16 = [&](size_t rel) { return read16(d, peOff + rel, true); };
+	auto u32 = [&](size_t rel) { return read32(d, peOff + rel, true); };
+	uint16_t entryOff = u16(4), entryLen = u16(6);
+	uint16_t flags = u16(0xC);
+	uint16_t autoSeg = u16(0xE);
+	uint16_t heap = u16(0x10);
+	uint16_t entryIP = u16(0x14), entryCS = u16(0x16);
+	uint16_t stackSP = u16(0x18), stackSS = u16(0x1A);
+	uint16_t numSegs = u16(0x1C), numModRefs = u16(0x1E);
+	uint16_t segTblOff = u16(0x22), rsrcTblOff = u16(0x24);
+	uint16_t resNameOff = u16(0x26), modRefOff = u16(0x28);
+	uint16_t impNameOff = u16(0x2A);
+	uint32_t nonResOff = u32(0x2C);
+	uint16_t movableCount = u16(0x30);
+	uint16_t alignShiftRaw = u16(0x32);
+	uint16_t numResEntries = u16(0x34);
+	uint32_t targetOs = d[peOff + 0x36];
+	uint32_t shift = alignShiftRaw ? alignShiftRaw : 4;
+	if (shift > 24)
+		shift = 24;
+	// Segment table.
+	uint32_t segLimit = std::min<uint32_t>(numSegs, 0x800);
+	for (uint32_t i = 0; i < segLimit; ++i) {
+		size_t e = peOff + segTblOff + static_cast<size_t>(i) * 8;
+		if (!rangeOk(d, e, 8))
+			break;
+		uint32_t segOff = read16(d, e, true);
+		uint32_t segLen = read16(d, e + 2, true);
+		uint32_t segFlags = read16(d, e + 4, true);
+		uint32_t effLen = segLen ? segLen : 0x10000u;
+		uint64_t fileOff = static_cast<uint64_t>(segOff) << shift;
+		SectionInfo sec;
+		char buf[16];
+		std::snprintf(buf, sizeof(buf), "SEG%u",
+			static_cast<unsigned>(i + 1));
+		sec.name = buf;
+		sec.virtualAddress = fileOff;
+		sec.virtualSize = effLen;
+		sec.fileOffset = fileOff;
+		sec.fileSize = fileOff < d.size()
+			? std::min<uint64_t>(effLen, d.size() - fileOff) : 0;
+		sec.executable = (segFlags & 0x0001u) != 0;
+		sec.readable = true;
+		sec.writable = !(segFlags & 0x0001u) && !(segFlags & 0x0008u);
+		info.sections.push_back(sec);
+	}
+	// Entry point (CS:IP -> file offset in the MZ-style mapping).
+	if (entryCS >= 1 && entryCS <= info.sections.size()) {
+		uint64_t ep = info.sections[entryCS - 1].fileOffset + entryIP;
+		if (ep < d.size())
+			info.entryPoint = ep;
+	}
+	// Module references -> imported module names (needed libs).
+	uint32_t modLimit = std::min<uint32_t>(numModRefs, 256);
+	for (uint32_t i = 0; i < modLimit; ++i) {
+		size_t mo = peOff + modRefOff + static_cast<size_t>(i) * 2;
+		if (!rangeOk(d, mo, 2))
+			break;
+		size_t nameOff = peOff + read16(d, mo, true);
+		std::string name = pascalAt(d, nameOff, 255);
+		if (!name.empty())
+			info.neededLibs.push_back({ name, nameOff });
+	}
+	// Module name = first resident-names entry.
+	std::string moduleName = pascalAt(d, peOff + resNameOff, 255);
+	const char* osName = targetOs == 1 ? "OS/2"
+		: targetOs == 2 ? "Windows"
+		: targetOs == 3 ? "DOS 4.x"
+		: targetOs == 4 ? "Windows 386" : "";
+	if (osName[0])
+		info.description += std::string(" (") + osName + ")";
+	auto addTable = [&](int fk, const char* label, uint64_t off,
+		bool present) {
+		if (present)
+			info.headerTables.push_back({ fk, label,
+				static_cast<size_t>(off) });
+	};
+	addTable(2, "SegTbl", peOff + segTblOff, segTblOff != 0);
+	addTable(3, "RsrTbl", peOff + rsrcTblOff, rsrcTblOff != 0);
+	addTable(4, "ResNam", peOff + resNameOff, resNameOff != 0);
+	addTable(5, "ModRef", peOff + modRefOff, modRefOff != 0);
+	addTable(6, "ImpNam", peOff + impNameOff, impNameOff != 0);
+	addTable(7, "EntTab", peOff + entryOff, entryOff != 0);
+	addTable(8, "NonRes", nonResOff, nonResOff != 0);
+	auto csip = [](uint16_t seg, uint16_t off) {
+		return hexU(seg, 4) + ":" + hexU(off, 4);
+	};
+	info.headerLeft = {
+		{ "Linker version", hexU(d[peOff + 2], 2) + "." +
+			hexU(d[peOff + 3], 2) },
+		{ "Entry table", hexU(entryOff, 4) + "[" + hexU(entryLen, 4) + "]" },
+		{ "Flags", hexU(flags, 4) },
+		{ "Auto data segment", hexU(autoSeg, 4) },
+		{ "Init local heap", hexU(heap, 4) },
+		{ "Init stack", hexU(stackSP, 4) },
+		{ "CS:IP", csip(entryCS, entryIP) },
+		{ "Segments", std::to_string(numSegs) },
+		{ "Segment table", hexU(peOff + segTblOff, 8) },
+		{ "Resource table", hexU(peOff + rsrcTblOff, 8) },
+		{ "Resident names", hexU(peOff + resNameOff, 8) },
+		{ "Imported names", hexU(peOff + impNameOff, 8) },
+	};
+	info.headerRight = {
+		{ "Target OS", osName[0] ? std::string(osName)
+			: hexU(targetOs, 2) },
+		{ "SS:SP", csip(stackSS, stackSP) },
+		{ "Module references", std::to_string(numModRefs) },
+		{ "Module ref table", hexU(peOff + modRefOff, 8) },
+		{ "Nonresident names", hexU(nonResOff, 8) },
+		{ "Movable entries", std::to_string(movableCount) },
+		{ "Alignment shift", std::to_string(alignShiftRaw) },
+		{ "Resource entries", std::to_string(numResEntries) },
+		{ "Entry table off", hexU(peOff + entryOff, 8) },
+		{ "Min code memory", hexU(u16(0x3C), 4) },
+		{ "Min data memory", hexU(u16(0x3E), 4) },
+	};
+	if (!moduleName.empty())
+		info.headerRight.push_back({ "Module name", moduleName });
+	(void)u32(8); // file-load CRC (not displayed)
+	return info;
+}
+
+// --- LE/LX (linear executable) ------------------------------------
+//
+// Header layout per the IBM LX spec (Figure 2); LE uses the same
+// layout from the fixup-section fields on (Kaitai parity). Table
+// offsets are relative to the LX header start except data-pages,
+// object-iter-pages, and non-resident-name offsets (absolute file
+// offsets). Objects become sections (VA == first page file offset,
+// MZ-style); entry maps EIP-object/EIP through the page table.
+
+ExecutableInfo parseLeLx(const std::vector<uint8_t>& d, size_t peOff,
+	bool isLe) {
+	ExecutableInfo info;
+	info.format = ExecutableFormat::LeLx;
+	info.isLittleEndian = true;
+	info.arch = Arch::X86;
+	info.headerOffset = peOff;
+	info.description = isLe ? "LE executable" : "LX executable";
+	if (!rangeOk(d, peOff, 0xAC))
+		return info;
+	auto u16 = [&](size_t rel) { return read16(d, peOff + rel, true); };
+	auto u32 = [&](size_t rel) { return read32(d, peOff + rel, true); };
+	uint32_t formatLevel = u32(4);
+	uint32_t cpuType = u16(8), osType = u16(0xA);
+	uint32_t modVersion = u32(0xC), modFlags = u32(0x10);
+	uint32_t numPages = u32(0x14);
+	uint32_t eipObj = u32(0x18), eip = u32(0x1C);
+	uint32_t espObj = u32(0x20), esp = u32(0x24);
+	uint32_t pageSize = u32(0x28), pageShift = u32(0x2C);
+	if (pageShift > 24)
+		pageShift = 24;
+	uint32_t objTblOff = u32(0x40), objCount = u32(0x44);
+	uint32_t pageTblOff = u32(0x48), iterPagesOff = u32(0x4C);
+	uint32_t rsrcOff = u32(0x50), rsrcCount = u32(0x54);
+	uint32_t resNameOff = u32(0x58), entryTblOff = u32(0x5C);
+	uint32_t fixPageOff = u32(0x68), fixRecOff = u32(0x6C);
+	uint32_t impModOff = u32(0x70), impModCount = u32(0x74);
+	uint32_t impProcOff = u32(0x78);
+	uint32_t dataPagesOff = u32(0x80), preloadPages = u32(0x84);
+	uint32_t nonResOff = u32(0x88), nonResLen = u32(0x8C);
+	uint32_t heapSize = u32(0xA8);
+	info.isDynamic = (modFlags & 0x38000u) == 0x8000u; // library
+	// Page table (for object file extents and the entry point).
+	struct PageEnt {
+		uint32_t off = 0;
+		uint16_t size = 0;
+		uint16_t flags = 0;
+	};
+	std::vector<PageEnt> pages;
+	{
+		uint32_t lim = std::min<uint32_t>(numPages, 0x100000u);
+		for (uint32_t i = 0; i < lim; ++i) {
+			size_t e = peOff + pageTblOff +
+				static_cast<size_t>(i) * 8;
+			if (!rangeOk(d, e, 8))
+				break;
+			PageEnt p;
+			p.off = read32(d, e, true);
+			p.size = read16(d, e + 4, true);
+			p.flags = read16(d, e + 6, true);
+			pages.push_back(p);
+		}
+	}
+	auto pageFileOff = [&](const PageEnt& p) -> uint64_t {
+		uint64_t base = (p.flags & 0xFu) == 1 ? iterPagesOff
+			: dataPagesOff;
+		return base + (static_cast<uint64_t>(p.off) << pageShift);
+	};
+	struct ObjInfo {
+		uint32_t vsize = 0, flags = 0, pageIdx = 0, pageCount = 0;
+		uint64_t fileOff = 0, fileSize = 0;
+		bool hasFile = false;
+	};
+	std::vector<ObjInfo> objs;
+	uint32_t objLimit = std::min<uint32_t>(objCount, 0x800u);
+	for (uint32_t i = 0; i < objLimit; ++i) {
+		size_t e = peOff + objTblOff + static_cast<size_t>(i) * 24;
+		if (!rangeOk(d, e, 24))
+			break;
+		ObjInfo o;
+		o.vsize = read32(d, e, true);
+		o.flags = read32(d, e + 8, true);
+		o.pageIdx = read32(d, e + 12, true);
+		o.pageCount = read32(d, e + 16, true);
+		SectionInfo sec;
+		char buf[16];
+		std::snprintf(buf, sizeof(buf), "OBJ%u",
+			static_cast<unsigned>(i + 1));
+		sec.name = buf;
+		uint64_t minOff = UINT64_MAX, maxEnd = 0;
+		uint32_t pc = 0;
+		for (uint32_t pi = o.pageIdx;
+			pi < o.pageIdx + o.pageCount && pc < 0x100000u; ++pi, ++pc) {
+			if (pi >= pages.size())
+				break;
+			const PageEnt& p = pages[pi];
+			uint32_t kind = p.flags & 0xFu;
+			if ((kind == 0 || kind == 1) && p.size > 0) {
+				uint64_t fo = pageFileOff(p);
+				minOff = std::min(minOff, fo);
+				maxEnd = std::max(maxEnd, fo + p.size);
+			}
+		}
+		if (minOff != UINT64_MAX) {
+			o.hasFile = true;
+			o.fileOff = minOff;
+			o.fileSize = maxEnd - minOff;
+		}
+		sec.virtualAddress = o.hasFile ? o.fileOff : dataPagesOff;
+		sec.virtualSize = o.vsize;
+		sec.mappedSize = 0;
+		sec.fileOffset = o.hasFile ? o.fileOff : dataPagesOff;
+		sec.fileSize = o.hasFile ? o.fileSize : 0;
+		sec.readable = (o.flags & 0x1u) != 0 || o.flags == 0;
+		sec.writable = (o.flags & 0x2u) != 0;
+		sec.executable = (o.flags & 0x4u) != 0;
+		info.sections.push_back(sec);
+		objs.push_back(o);
+	}
+	// Entry point through the EIP object's page table.
+	if (eipObj >= 1 && eipObj <= objs.size()) {
+		const ObjInfo& o = objs[eipObj - 1];
+		uint32_t pg = pageSize ? eip / pageSize : 0;
+		uint32_t within = pageSize ? eip % pageSize : eip;
+		size_t pt = static_cast<size_t>(o.pageIdx) + pg;
+		if (pt < pages.size()) {
+			uint64_t fo = pageFileOff(pages[pt]) + within;
+			if (fo < d.size())
+				info.entryPoint = fo;
+		} else if (o.hasFile) {
+			uint64_t fo = o.fileOff + eip;
+			if (fo < d.size())
+				info.entryPoint = fo;
+		}
+	}
+	// Import module names (Pascal strings) -> needed libs.
+	{
+		size_t pos = peOff + impModOff;
+		uint32_t lim = std::min<uint32_t>(impModCount, 256);
+		for (uint32_t i = 0; i < lim; ++i) {
+			if (pos >= d.size())
+				break;
+			uint32_t len = d[pos];
+			std::string name = pascalAt(d, pos, 255);
+			if (!name.empty())
+				info.neededLibs.push_back({ name, pos });
+			pos += 1 + len;
+		}
+	}
+	std::string moduleName = pascalAt(d, peOff + resNameOff, 255);
+	auto addTable = [&](int fk, const char* label, uint64_t off,
+		bool present) {
+		if (present)
+			info.headerTables.push_back({ fk, label,
+				static_cast<size_t>(off) });
+	};
+	addTable(1, "ObjTbl", peOff + objTblOff, objTblOff != 0);
+	addTable(2, "PagTbl", peOff + pageTblOff, pageTblOff != 0);
+	addTable(3, "RsrTbl", peOff + rsrcOff, rsrcOff != 0);
+	addTable(4, "ResNam", peOff + resNameOff, resNameOff != 0);
+	addTable(5, "FxPage", peOff + fixPageOff, fixPageOff != 0);
+	addTable(6, "ImpNam", peOff + impModOff, impModOff != 0);
+	addTable(7, "EntTab", peOff + entryTblOff, entryTblOff != 0);
+	addTable(8, "NonRes", nonResOff, nonResOff != 0);
+	addTable(9, "ImpPrc", peOff + impProcOff, impProcOff != 0);
+	addTable(10, "FxRec", peOff + fixRecOff, fixRecOff != 0);
+	info.headerLeft = {
+		{ "Format level", hexU(formatLevel, 8) },
+		{ "Module version", hexU(modVersion, 8) },
+		{ "Module flags", hexU(modFlags, 8) },
+		{ "Pages", std::to_string(numPages) },
+		{ "EIP object:EIP", hexU(eipObj, 4) + ":" + hexU(eip, 8) },
+		{ "Page size", hexU(pageSize, 8) },
+		{ "Object table", hexU(peOff + objTblOff, 8) },
+		{ "Page table", hexU(peOff + pageTblOff, 8) },
+		{ "Resource table", hexU(peOff + rsrcOff, 8) + "[" +
+			std::to_string(rsrcCount) + "]" },
+		{ "Resident names", hexU(peOff + resNameOff, 8) },
+		{ "Entry table", hexU(peOff + entryTblOff, 8) },
+		{ "Import modules", hexU(peOff + impModOff, 8) + "[" +
+			std::to_string(impModCount) + "]" },
+	};
+	info.headerRight = {
+		{ "CPU type", hexU(cpuType, 4) },
+		{ "OS type", hexU(osType, 4) },
+		{ "ESP object:ESP", hexU(espObj, 4) + ":" + hexU(esp, 8) },
+		{ "Page offset shift", std::to_string(pageShift) },
+		{ "Objects", std::to_string(objCount) },
+		{ "Fixup page table", hexU(peOff + fixPageOff, 8) },
+		{ "Fixup records", hexU(peOff + fixRecOff, 8) },
+		{ "Import procedures", hexU(peOff + impProcOff, 8) },
+		{ "Data pages", hexU(dataPagesOff, 8) + "[" +
+			std::to_string(preloadPages) + "]" },
+		{ "Nonresident names", hexU(nonResOff, 8) + "[" +
+			std::to_string(nonResLen) + "]" },
+		{ "Heap size", hexU(heapSize, 8) },
+	};
+	if (!moduleName.empty())
+		info.headerRight.push_back({ "Module name", moduleName });
+	return info;
+}
+
+// --- NLM (NetWare Loadable Module) --------------------------------
+//
+// i386 fixed header (binutils include/nlm/i386-ext.h): 24-byte
+// signature "NetWare Loadable Module\x1A", version u32, 14-byte
+// module name (length-prefixed), then little-endian u32 fields.
+// Variable header follows: description length+text, stack size,
+// screen/thread names (only the description is surfaced here).
+
+ExecutableInfo parseNlm(const std::vector<uint8_t>& d) {
+	ExecutableInfo info;
+	info.format = ExecutableFormat::Nlm;
+	info.isLittleEndian = true;
+	info.arch = Arch::X86;
+	info.headerOffset = 0;
+	info.description = "NLM module";
+	if (!rangeOk(d, 0, 130))
+		return info;
+	auto u32 = [&](size_t off) { return read32(d, off, true); };
+	uint32_t version = u32(24);
+	std::string moduleName = pascalAt(d, 28, 13);
+	uint32_t codeOff = u32(42), codeSize = u32(46);
+	uint32_t dataOff = u32(50), dataSize = u32(54), uninitSize = u32(58);
+	uint32_t customOff = u32(62), customSize = u32(66);
+	uint32_t modDepOff = u32(70), modDepCount = u32(74);
+	uint32_t relocOff = u32(78), relocCount = u32(82);
+	uint32_t extRefOff = u32(86), extRefCount = u32(90);
+	uint32_t pubOff = u32(94), pubCount = u32(98);
+	uint32_t dbgOff = u32(102), dbgCount = u32(106);
+	uint32_t codeStart = u32(110), exitOff = u32(114);
+	uint32_t checkUnload = u32(118), modType = u32(122), flags = u32(126);
+	auto addSection = [&](const char* name, uint32_t off, uint32_t size,
+		uint32_t vsize, bool exec, bool write) {
+		if (off >= d.size() && size == 0)
+			return;
+		SectionInfo sec;
+		sec.name = name;
+		sec.virtualAddress = off;
+		sec.virtualSize = vsize;
+		sec.fileOffset = off;
+		sec.fileSize = off < d.size()
+			? std::min<uint64_t>(size, d.size() - off) : 0;
+		sec.executable = exec;
+		sec.writable = write;
+		sec.readable = true;
+		info.sections.push_back(sec);
+	};
+	addSection("CODE", codeOff, codeSize, codeSize, true, false);
+	addSection("DATA", dataOff, dataSize,
+		static_cast<uint32_t>(static_cast<uint64_t>(dataSize) +
+			uninitSize), false, true);
+	auto inCode = [&](uint32_t off) -> uint64_t {
+		if (codeSize && off < codeSize)
+			return static_cast<uint64_t>(codeOff) + off;
+		return off;
+	};
+	uint64_t entry = inCode(codeStart);
+	if (entry < d.size())
+		info.entryPoint = entry;
+	uint64_t exitP = inCode(exitOff);
+	if (exitOff && exitP < d.size())
+		info.exitPoint = exitP;
+	// Module dependencies (autpload libraries): Pascal strings.
+	{
+		size_t pos = modDepOff;
+		uint32_t lim = std::min<uint32_t>(modDepCount, 256);
+		for (uint32_t i = 0; i < lim; ++i) {
+			if (pos >= d.size())
+				break;
+			uint32_t len = d[pos];
+			std::string name = pascalAt(d, pos, 255);
+			if (!name.empty())
+				info.neededLibs.push_back({ name, pos });
+			pos += 1 + len;
+		}
+	}
+	// Description from the variable header (length-prefixed text).
+	std::string descr;
+	if (rangeOk(d, 130, 1)) {
+		uint32_t len = std::min<uint32_t>(d[130], 127);
+		descr = fixedString(d, 131, len);
+	}
+	auto addTable = [&](int fk, const char* label, uint32_t off) {
+		if (off)
+			info.headerTables.push_back({ fk, label, off });
+	};
+	addTable(2, "Custom", customOff);
+	addTable(3, "Public", pubOff);
+	addTable(4, "Fixup", relocOff);
+	addTable(5, "Import", extRefOff);
+	addTable(6, "Export", pubOff);
+	addTable(7, "Librar", modDepOff);
+	addTable(9, "Code", codeOff);
+	addTable(10, "Data", dataOff);
+	auto rangeStr = [](uint32_t off, uint32_t size) {
+		return hexU(off, 8) + "+" + hexU(size, 8);
+	};
+	info.headerLeft = {
+		{ "Header version", hexU(version, 8) },
+		{ "Module name", moduleName },
+		{ "Code image", rangeStr(codeOff, codeSize) },
+		{ "Data image", rangeStr(dataOff, dataSize) },
+		{ "Uninitialized data", hexU(uninitSize, 8) },
+		{ "Custom data", rangeStr(customOff, customSize) },
+		{ "Module dependencies", hexU(modDepOff, 8) + "[" +
+			std::to_string(modDepCount) + "]" },
+		{ "Relocation fixups", hexU(relocOff, 8) + "[" +
+			std::to_string(relocCount) + "]" },
+		{ "External references", hexU(extRefOff, 8) + "[" +
+			std::to_string(extRefCount) + "]" },
+	};
+	info.headerRight = {
+		{ "Publics", hexU(pubOff, 8) + "[" +
+			std::to_string(pubCount) + "]" },
+		{ "Debug records", hexU(dbgOff, 8) + "[" +
+			std::to_string(dbgCount) + "]" },
+		{ "Code start", hexU(codeStart, 8) },
+		{ "Exit procedure", hexU(exitOff, 8) },
+		{ "Check unload", hexU(checkUnload, 8) },
+		{ "Module type", hexU(modType, 8) },
+		{ "Flags", hexU(flags, 8) },
+	};
+	if (!descr.empty())
+		info.headerRight.push_back({ "Description", descr });
+	if (!moduleName.empty())
+		info.description = "NLM module (" + moduleName + ")";
+	return info;
+}
+
 bool looksLikePe(const std::vector<uint8_t>& d) {
 	if (d.size() < 0x40)
 		return false;
@@ -1670,6 +2156,34 @@ ExecutableInfo parseExecutable(const std::vector<uint8_t>& data) {
 				&& (data[3] == 0xCE || data[3] == 0xCF))
 			|| (data[0] == 0xCA && data[1] == 0xFE)))
 		return parseMachO(data);
+	// NE / LE / LX live behind an MZ stub (e_lfanew points at the
+	// new-format header); NLM files start with a text banner.
+	if (data.size() >= 0x40 && data[0] == 'M' && data[1] == 'Z') {
+		uint32_t legacyOff = read32(data, 0x3C, true);
+		if (legacyOff > 0 &&
+			static_cast<uint64_t>(legacyOff) + 2 <= data.size()) {
+			if (data[legacyOff] == 'N' && data[legacyOff + 1] == 'E')
+				return parseNe(data, legacyOff);
+			if (data[legacyOff] == 'L' &&
+				(data[legacyOff + 1] == 'E' ||
+					data[legacyOff + 1] == 'X'))
+				return parseLeLx(data, legacyOff,
+					data[legacyOff + 1] == 'E');
+		}
+	}
+	if (data.size() >= 24) {
+		static const char* const kNlmSig =
+			"NetWare Loadable Module\x1A";
+		bool isNlm = true;
+		for (size_t i = 0; i < 24; ++i) {
+			if (data[i] != static_cast<uint8_t>(kNlmSig[i])) {
+				isNlm = false;
+				break;
+			}
+		}
+		if (isNlm)
+			return parseNlm(data);
+	}
 	if (data.size() >= 28 && data[0] == 'M' && data[1] == 'Z')
 		return parseMz(data);
 	if (looksLikeCoff(data))

@@ -29,7 +29,19 @@ enum class ExecutableFormat {
 	Elf,
 	Pecoff, // PE32 / PE32+ (and plain COFF object files)
 	Mz, // DOS MZ executable (no PE signature)
+	Ne, // OS/2 / Windows NE (16-bit new executable)
+	LeLx, // OS/2 LE/LX linear executable
+	Nlm, // NetWare Loadable Module
 	MachO // Mach-O 32/64 (little-endian parsing, fat stub)
+};
+
+// One named header table (NE/LE/LX/NLM Ctrl+F* goto targets in
+// the F8 dialog): the F-key number (1..12), Hiew's short label
+// (SegTbl, RsrTbl, ...), and the table's file offset.
+struct HeaderTableRef {
+	int fkey = 0;
+	std::string label;
+	size_t fileOffset = 0;
 };
 
 enum class Arch {
@@ -162,6 +174,11 @@ struct ExecutableInfo {
 	// sorted by id).
 	std::vector<ResourceInfo> resources;
 	std::vector<ResourceStringInfo> resourceStrings;
+	// NE/LE/LX/NLM header tables for Ctrl+F* jumps in F8.
+	std::vector<HeaderTableRef> headerTables;
+	// NLM exit procedure file offset (0 = none); also used as
+	// the F6 Exit target in the F8 dialog.
+	uint64_t exitPoint = 0;
 	// ELF symbols from SHT_SYMTAB/DYNSYM sections.
 	std::vector<SymbolInfo> symbols;
 	// ELF DT_NEEDED library names + their string file offsets.
