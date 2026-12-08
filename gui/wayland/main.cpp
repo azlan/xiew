@@ -80,6 +80,9 @@ struct App {
 	uint64_t lastClickMs = 0; // double-click detection (mark block)
 	int lastClickX = 0;
 	int lastClickY = 0;
+	bool dragPending = false; // left button down, awaiting motion
+	bool dragging = false; // selection-extending drag in progress
+	size_t dragStart = 0;
 };
 
 char hexDigitChar(unsigned int nibble) {
@@ -971,6 +974,11 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 		finishEvent(app);
 		return;
 	}
+	if (!event->pressed && event->button == WGUI_MOUSE_LEFT) {
+		app.dragPending = false;
+		app.dragging = false;
+		return;
+	}
 	if (!event->pressed || event->button != WGUI_MOUSE_LEFT)
 		return;
 
@@ -1037,6 +1045,34 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 		finishEvent(app);
 		return;
 	}
+	// Arm a potential drag (not yet a selection: a plain click with
+	// no motion must behave exactly as before, and a double-click
+	// handled above must not become a drag anchor).
+	app.dragPending = true;
+	app.dragging = false;
+	app.dragStart = offset;
+	wgui_window_request_redraw(app.window);
+}
+
+void onPointerMotion(const wgui_pointer_event* event, void* userdata) {
+	App& app = *static_cast<App*>(userdata);
+	if (!app.dragPending && !app.dragging)
+		return;
+	size_t offset = app.editor.cursorOffset();
+	bool ascii = app.editor.asciiFocus();
+	int row = -1;
+	if (!pointerToOffset(app, event->x, event->y, &offset, &ascii, &row))
+		return;
+	if (!app.dragging && offset == app.dragStart)
+		return; // still on the press byte: not a drag yet
+	app.dragging = true;
+	if (app.editor.mode() == Mode::Disasm) {
+		app.editor.setCursorRow(row);
+	} else {
+		app.editor.setCursorOffset(offset);
+		app.editor.setAsciiFocus(ascii);
+	}
+	app.editor.setSelectionAnchor(app.dragStart);
 	wgui_window_request_redraw(app.window);
 }
 
@@ -1077,6 +1113,7 @@ int main(int argc, char** argv) {
 	callbacks.draw = onDraw;
 	callbacks.key = onKey;
 	callbacks.pointer_button = onPointerButton;
+	callbacks.pointer_motion = onPointerMotion;
 	callbacks.close = onClose;
 	wgui_window_set_callbacks(app.window, &callbacks, &app);
 	wgui_window_set_title(app.window, app.editor.titleText().c_str());

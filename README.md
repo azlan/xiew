@@ -144,7 +144,7 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | `/` (Code view) | Resynchronize disassembly at the cursor |
 | `F5` | Goto — hex (`2C`), decimal (`44t`), octal (`17o`), binary (`1010i`), `0x` prefix, leading-zero octal, relative (`+64`, `-10t`), virtual address (`.140001000`); `PgDn` in the dialog shows entry history |
 | `+` / `-` / `Alt+1..8` | Bookmarks (per view, max 8): save / restore current / jump by number (`Alt+-` delete, `Alt+0` clear) |
-| Mouse | Click to place the cursor / switch pane; wheel scrolls; PercentBar click jumps by percent, wheel on it pages, wheel-click returns, double-click marks a block |
+| Mouse | Click to place the cursor / switch pane; drag to select bytes; wheel scrolls; PercentBar click jumps by percent, wheel on it pages, wheel-click returns, double-click marks a block |
 
 ### Read-mode F-keys
 
@@ -319,7 +319,8 @@ edits that break an executable are reflected immediately.
 
 ### Mouse
 
-Click to place the cursor / switch pane, wheel scrolls one screen at
+Click to place the cursor / switch pane, drag with the left button
+held to select a byte range, wheel scrolls one screen at
 a time (three lines per notch). The right-edge PercentBar: click
 jumps to that percent of the file, wheel on it pages, wheel-click
 returns to the previous position, double-click marks a block.

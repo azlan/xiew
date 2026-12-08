@@ -95,6 +95,9 @@ struct App {
 	uint64_t lastClickMs = 0;
 	int lastClickX = 0;
 	int lastClickY = 0;
+	bool dragPending = false; // left button down, awaiting motion
+	bool dragging = false; // selection-extending drag in progress
+	size_t dragStart = 0;
 	std::string lastTitle;
 };
 
@@ -1137,9 +1140,47 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 			handleKeyEvent(app, star);
 			return 0;
 		}
+		// Arm a potential drag (only becomes a selection once the
+		// pointer moves off the press byte; see WM_MOUSEMOVE).
+		app.dragPending = true;
+		app.dragging = false;
+		app.dragStart = offset;
+		SetCapture(hwnd);
 		InvalidateRect(hwnd, nullptr, FALSE);
 		return 0;
 	}
+	case WM_MOUSEMOVE: {
+		if (!app.dragPending && !app.dragging)
+			return 0;
+		if ((wParam & MK_LBUTTON) == 0) {
+			app.dragPending = app.dragging = false;
+			return 0;
+		}
+		int x = static_cast<short>(LOWORD(lParam));
+		int y = static_cast<short>(HIWORD(lParam));
+		size_t offset = app.editor.cursorOffset();
+		bool ascii = app.editor.asciiFocus();
+		int row = -1;
+		if (!pointerToOffset(app, x, y, &offset, &ascii, &row))
+			return 0;
+		if (!app.dragging && offset == app.dragStart)
+			return 0; // still on the press byte: not a drag yet
+		app.dragging = true;
+		if (app.editor.mode() == Mode::Disasm) {
+			app.editor.setCursorRow(row);
+		} else {
+			app.editor.setCursorOffset(offset);
+			app.editor.setAsciiFocus(ascii);
+		}
+		app.editor.setSelectionAnchor(app.dragStart);
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
+	case WM_LBUTTONUP:
+		app.dragPending = app.dragging = false;
+		if (GetCapture() == hwnd)
+			ReleaseCapture();
+		return 0;
 	case WM_CLOSE: {
 		KeyEvent esc;
 		esc.key = Key::Escape;

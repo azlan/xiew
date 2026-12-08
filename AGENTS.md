@@ -112,6 +112,13 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   frontend applies changes via `Editor::setRepeatTiming(delay,
   1000/rate rounded)`, rate 0 → interval 0 = repeat disabled.
   Defaults stay 400/55 for frontends/compositors without repeat_info.
+  Mouse drag selection (both frontends): button-down in the editor
+  area arms a *pending* drag (no selection yet, so plain clicks and
+  double-click block-marking are unchanged); motion to a different
+  byte/instruction activates it by moving the cursor and applying
+  `Editor::setSelectionAnchor()` with the press offset. Wayland
+  uses `callbacks.pointer_motion` (register it — it was unset);
+  Win32 uses `WM_MOUSEMOVE`/`WM_LBUTTONUP` with `SetCapture`.
   Win32 specifics: never call
   `tickRepeat()` — Windows supplies repeats itself at the user's OS
   delay/rate as `WM_KEYDOWN` with `repeat=true`, and a local timer
