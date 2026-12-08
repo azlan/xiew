@@ -321,8 +321,9 @@ edits that break an executable are reflected immediately.
 
 Click to place the cursor / switch pane, drag with the left button
 held to select a byte range, wheel scrolls one screen at
-a time (three lines per notch). The right-edge PercentBar: click
-jumps to that percent of the file, wheel on it pages, wheel-click
+a time (three lines per notch). The right-edge PercentBar shows a
+white position marker at the cursor's percent through the file:
+click jumps to that percent of the file, wheel on it pages, wheel-click
 returns to the previous position, double-click marks a block.
 
 ### Known limitations

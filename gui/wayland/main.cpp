@@ -505,6 +505,23 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			};
 			arrow(x0 + 5, yTop, true);
 			arrow(x0 + 5, yBot, false);
+			// PercentBar position marker: white tick on the bar at
+			// the cursor's fraction of the file (the same mapping
+			// a PercentBar click uses), clamped between the arrows.
+			if (app.editor.size() > 1) {
+				double frac = static_cast<double>(
+						app.editor.cursorOffset()) /
+					static_cast<double>(app.editor.size() - 1);
+				int trackTop = yTop + 11;
+				int trackBot = yBot - 11;
+				int cy = trackTop;
+				if (trackBot > trackTop)
+					cy = trackTop + static_cast<int>(frac *
+						(trackBot - trackTop) + 0.5);
+				cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+				cairo_rectangle(cr, app.width - 13, cy - 2, 10, 4);
+				cairo_fill(cr);
+			}
 		}
 	}
 }

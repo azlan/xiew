@@ -596,6 +596,24 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			};
 			arrow(x0 + arrowR, yTop, true);
 			arrow(x0 + arrowR, yBot, false);
+			// PercentBar position marker: white tick on the bar at
+			// the cursor's fraction of the file (the same mapping
+			// a PercentBar click uses), clamped between the arrows.
+			if (app.editor.size() > 1) {
+				double frac = static_cast<double>(
+						app.editor.cursorOffset()) /
+					static_cast<double>(app.editor.size() - 1);
+				int trackTop = yTop + scaledPx(app, 11);
+				int trackBot = yBot - scaledPx(app, 11);
+				int cy = trackTop;
+				if (trackBot > trackTop)
+					cy = trackTop + static_cast<int>(frac *
+						(trackBot - trackTop) + 0.5);
+				int markerH = scaledPx(app, 4);
+				fillRect(dc, app.width - scaledPx(app, 13),
+					cy - markerH / 2, scaledPx(app, 10), markerH,
+					kFg);
+			}
 		}
 	}
 }
