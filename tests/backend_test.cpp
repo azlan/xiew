@@ -1106,6 +1106,24 @@ int main(int argc, char** argv) {
 		check(nav.cursorOffset() == 0x200, "branch key 1 jumps to entry");
 		nav.handleKey(ch(U'0'));
 		check(nav.cursorOffset() == 0x210, "branch key 0 returns");
+		// Branch to a target *before* the decode anchor: resync ('/')
+		// re-anchors decoding at the call (0x210), so the entry
+		// target (0x200) lies above the anchor. Following the branch
+		// must re-anchor and show the target page, not leave the
+		// view on the old page with an invisible cursor.
+		nav.handleKey(ch(U'/'));
+		lines = nav.visibleLines();
+		check(!lines.empty() && lines[0].offset == 0x210,
+			"resync anchors decoding at the call");
+		nav.handleKey(ch(U'1'));
+		check(nav.cursorOffset() == 0x200,
+			"branch to before-anchor target jumps");
+		lines = nav.visibleLines();
+		check(!lines.empty() && lines[0].offset == 0x200,
+			"page follows branch to before-anchor target");
+		nav.handleKey(ch(U'0'));
+		check(nav.cursorOffset() == 0x210,
+			"branch key 0 returns from before-anchor jump");
 		// Import name resolution: direct CALL to the IAT slot, the
 		// indirect thunk jmp [rip+..], and a jmp to that thunk all
 		// display the import name instead of raw addresses. Resync

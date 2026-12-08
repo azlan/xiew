@@ -300,6 +300,11 @@ until F3. Stray keystrokes must never corrupt bytes.
   point. Only an explicit `gotoEntryPoint()` (`F8`+`F5`) pre-anchors
   at the entry point. Up/PageUp at that anchor re-anchors at the
   containing executable section start so earlier code is reachable.
+  Any cursor landing *before* the anchor (branch keys `1`–`Z`,
+  `0` return, bookmarks) likewise re-anchors decoding at the cursor
+  in `instrIndexForOffset()` — without it the page stayed on the
+  old anchor and e.g. `--↑1` to an address above the entry anchor
+  looked like nothing happened (cursor invisibly moved).
 - The disassembly cache decodes linearly from `disasmStartOffset_`
   on demand — fine for typical binaries, not a streaming decoder.
   `/` in code view resyncs decoding at the cursor. Consecutive

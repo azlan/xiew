@@ -4508,6 +4508,17 @@ void Editor::decodeNext(size_t offset) {
 }
 
 size_t Editor::instrIndexForOffset(size_t offset) {
+	if (offset < disasmStartOffset_) {
+		// Cursor landed before the decode anchor (e.g. following a
+		// branch key --1 to an address above the entry-point anchor
+		// the cache was decoded from). Re-anchor decoding at the
+		// offset so the instruction is actually reachable/visible;
+		// without this the page stays on the old anchor and the
+		// jump looks like nothing happened.
+		disasmStartOffset_ = offset;
+		disasmCache_.clear();
+		topInstr_ = 0;
+	}
 	ensureDisasmUpTo(offset);
 	if (!disasmCache_.empty() && offset < disasmCache_[0].offset)
 		return 0; // before the current decode anchor
