@@ -1089,6 +1089,138 @@ int main(int argc, char** argv) {
 			check(vi.pdbPath == pdb,
 				"PE CodeView PDB path extracted");
 		}
+		{
+			// Resource tree in grown section space (file
+			// 0x440+, RVA 0x1240+): root(STRING, MANIFEST) ->
+			// name -> lang -> data. RT_STRING block decodes
+			// to "Hello" (id 0) and "Bye" (id 1).
+			std::vector<uint8_t> v = peBytes;
+			v.resize(0x500, 0);
+			put32(v, 0x188 + 8, 0x300); // grow .text mapping
+			put32(v, 0x188 + 16, 0x300);
+			put32(v, 0x98 + 112 + 2 * 8, 0x1240); // dir 2 RVA
+			put32(v, 0x98 + 112 + 2 * 8 + 4, 0xC0); // dir 2 size
+			auto resHdr = [&](size_t off, uint16_t nId) {
+				put16(v, off + 14, nId);
+			};
+			auto resEnt = [&](size_t off, uint32_t name,
+				uint32_t data) {
+				put32(v, off, name);
+				put32(v, off + 4, data);
+			};
+			resHdr(0x440, 2);
+			resEnt(0x450, 6, 0x80000020u); // STRING -> dir @0x460
+			resEnt(0x458, 24, 0x80000038u); // MANIFEST -> dir @0x478
+			resHdr(0x460, 1);
+			resEnt(0x470, 1, 0x80000050u); // block 1 -> lang @0x490
+			resHdr(0x478, 1);
+			resEnt(0x488, 0, 0x80000078u); // id 0 -> lang @0x4B8
+			resHdr(0x490, 1);
+			resEnt(0x4A0, 0x409, 0x68); // lang 1033 -> data entry
+			resHdr(0x4B8, 1);
+			resEnt(0x4C8, 0x409, 0x90);
+			put32(v, 0x4A8, 0x12E0); // string data RVA @0x4E0
+			put32(v, 0x4AC, 20); // size
+			put32(v, 0x4D0, 0x12F4); // manifest data RVA @0x4F4
+			put32(v, 0x4D4, 6);
+			put16(v, 0x4E0, 5);
+			const char* hello = "Hello";
+			for (size_t i = 0; hello[i]; ++i)
+				put16(v, 0x4E2 + i * 2,
+					static_cast<uint16_t>(hello[i]));
+			put16(v, 0x4EC, 3);
+			const char* bye = "Bye";
+			for (size_t i = 0; bye[i]; ++i)
+				put16(v, 0x4EE + i * 2,
+					static_cast<uint16_t>(bye[i]));
+			putText(v, 0x4F4, "<xml/>");
+			xiew::ExecutableInfo vi = xiew::parseExecutable(v);
+			bool sawString = false, sawManifest = false;
+			for (auto& r : vi.resources) {
+				if (r.typeId == 6 && r.id == 1 && !r.nameIsString &&
+					r.lang == 9 && r.sublang == 1 &&
+					r.size == 20 && r.hasFileOffset &&
+					r.fileOffset == 0x4E0)
+					sawString = true;
+				if (r.typeId == 24 && r.id == 0 && r.lang == 9 &&
+					r.size == 6 && r.hasFileOffset &&
+					r.fileOffset == 0x4F4)
+					sawManifest = true;
+			}
+			check(vi.resources.size() == 2 && sawString &&
+				sawManifest, "PE resources parsed (tree leaves)");
+			check(vi.resourceStrings.size() == 2 &&
+				vi.resourceStrings[0].id == 0 &&
+				vi.resourceStrings[0].text == "Hello" &&
+				vi.resourceStrings[1].id == 1 &&
+				vi.resourceStrings[1].text == "Bye",
+				"PE RT_STRING strings decoded");
+			// Editor: F8 -> F12 resources, Tab VA toggle,
+			// Enter jump, Alt+F6 strings page, F9 Store.
+			const std::string resPath = samplePath + ".res.exe";
+			check(writeBytes(resPath, v), "write PE with resources");
+			xiew::Editor re;
+			re.setViewport(16, 24);
+			check(re.openFile(resPath), "open PE with resources");
+			re.handleKey(key(xiew::Key::F8));
+			re.handleKey(key(xiew::Key::F12));
+			check(re.inResourceTable() && re.headerPage() == 6 &&
+				re.dialogText().find("STRING") != std::string::npos &&
+				re.dialogText().find("MANIFEST") != std::string::npos &&
+				re.dialogKeyBar()[1].label == "byType" &&
+				re.dialogKeyBar()[8].label == "Store",
+				"F8 F12 opens resource list");
+			bool offsetShown =
+				re.dialogText().find("000004E0") != std::string::npos;
+			re.handleKey(key(xiew::Key::Tab));
+			check(offsetShown && re.resourceShowOffset() == false &&
+				re.dialogText().find("0x1400012E0") != std::string::npos,
+				"resources Tab toggles offset/VA");
+			re.handleKey(key(xiew::Key::Enter));
+			check(re.cursorOffset() == 0x4E0,
+				"resource Enter jumps to data");
+			re.handleKey(key(xiew::Key::F8));
+			{
+				auto altF6 = key(xiew::Key::F6);
+				altF6.alt = true;
+				re.handleKey(altF6);
+			}
+			check(re.headerPage() == 7 &&
+				re.dialogText().find("Hello") != std::string::npos &&
+				re.dialogText().find("Bye") != std::string::npos,
+				"F8 Alt+F6 opens resource strings");
+			re.handleKey(key(xiew::Key::Enter));
+			check(re.cursorOffset() == 0x4E0,
+				"resource string Enter jumps to block");
+			re.handleKey(key(xiew::Key::F8));
+			re.handleKey(key(xiew::Key::F12));
+			re.handleKey(key(xiew::Key::F9)); // Store prompt
+			for (int i = 0; i < 32; ++i)
+				re.handleKey(key(xiew::Key::Backspace));
+			const std::string storedPath = samplePath + ".stored";
+			for (char c : storedPath)
+				re.handleKey(ch(static_cast<char32_t>(c)));
+			re.handleKey(key(xiew::Key::Enter));
+			check(re.headerPage() == 6,
+				"resource Store returns to resource list");
+			FILE* sf = std::fopen(storedPath.c_str(), "rb");
+			bool storeOk = false;
+			if (sf) {
+				uint8_t buf[20];
+				size_t got = std::fread(buf, 1, sizeof(buf), sf);
+				std::fclose(sf);
+				storeOk = got == sizeof(buf) && buf[0] == 5 &&
+					buf[1] == 0 && buf[2] == 'H' && buf[3] == 0;
+			}
+			check(storeOk, "resource Store writes block bytes");
+			// Self-referencing directory must terminate.
+			std::vector<uint8_t> cyc = v;
+			put32(cyc, 0x450 + 4, 0x80000000u); // STRING -> root
+			xiew::ExecutableInfo ci = xiew::parseExecutable(cyc);
+			check(ci.resources.size() == 1 &&
+				ci.resources[0].typeId == 24,
+				"PE resource cycle terminates");
+		}
 	}
 
 	// --- PE32 (i386) ---------------------------------------------

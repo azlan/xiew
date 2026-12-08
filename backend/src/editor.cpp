@@ -32,6 +32,35 @@ std::string hexOffset(size_t value) {
 	return buffer;
 }
 
+// RT_* resource type names (pefile RESOURCE_TYPE); unknown ids
+// display as "#<id>".
+std::string resourceTypeName(uint32_t typeId) {
+	switch (typeId) {
+	case 1: return "CURSOR";
+	case 2: return "BITMAP";
+	case 3: return "ICON";
+	case 4: return "MENU";
+	case 5: return "DIALOG";
+	case 6: return "STRING";
+	case 7: return "FONTDIR";
+	case 8: return "FONT";
+	case 9: return "ACCELERATOR";
+	case 10: return "RCDATA";
+	case 11: return "MESSAGETABLE";
+	case 12: return "GROUP_CURSOR";
+	case 14: return "GROUP_ICON";
+	case 16: return "VERSION";
+	case 17: return "DLGINCLUDE";
+	case 19: return "PLUGPLAY";
+	case 20: return "VXD";
+	case 21: return "ANICURSOR";
+	case 22: return "ANIICON";
+	case 23: return "HTML";
+	case 24: return "MANIFEST";
+	default: return "#" + std::to_string(typeId);
+	}
+}
+
 int hexDigitValue(char32_t ch) {
 	if (ch >= U'0' && ch <= U'9')
 		return static_cast<int>(ch - U'0');
@@ -1734,6 +1763,7 @@ std::string Editor::dialogTitle() const {
 	case Dialog::Sections: return executable_.description.empty()
 		? "Headers" : executable_.description;
 	case Dialog::WriteBlock: return "Write block";
+	case Dialog::ResourceStore: return "Store resource";
 	case Dialog::ModeMenu: return "Mode";
 	case Dialog::OpenFile: return "Open file";
 	case Dialog::Files: return filesHistoryMode_
@@ -1790,6 +1820,8 @@ std::string Editor::dialogPrompt() const {
 		return "File name (Enter=save, Esc=cancel): ";
 	case Dialog::WriteBlock:
 		return "Write block to file (Enter=write, Esc=cancel): ";
+	case Dialog::ResourceStore:
+		return "Save resource to file (Enter=save, Esc=cancel): ";
 	case Dialog::OpenFile:
 		return "Open file (Enter=open, Esc=cancel): ";
 	case Dialog::FileFilter:
@@ -1916,6 +1948,38 @@ std::vector<ExportInfo> Editor::visibleExports() const {
 	return out;
 }
 
+std::vector<size_t> Editor::resourceOrder() const {
+	std::vector<size_t> order;
+	order.reserve(executable_.resources.size());
+	for (size_t i = 0; i < executable_.resources.size(); ++i)
+		order.push_back(i);
+	auto& res = executable_.resources;
+	auto nameKey = [&](size_t i) {
+		return res[i].nameIsString
+			? lowerAscii(res[i].name)
+			: std::string(1, '\0') + std::to_string(res[i].id);
+	};
+	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+		if (resourceSort_ == 1) {
+			uint64_t oa = res[a].hasFileOffset ? res[a].fileOffset
+				: res[a].dataRva;
+			uint64_t ob = res[b].hasFileOffset ? res[b].fileOffset
+				: res[b].dataRva;
+			return oa != ob ? oa < ob : a < b;
+		}
+		if (resourceSort_ == 2)
+			return res[a].size != res[b].size
+				? res[a].size > res[b].size : a < b;
+		if (res[a].typeId != res[b].typeId)
+			return res[a].typeId < res[b].typeId;
+		if (nameKey(a) != nameKey(b))
+			return nameKey(a) < nameKey(b);
+		return res[a].lang != res[b].lang
+			? res[a].lang < res[b].lang : a < b;
+	});
+	return order;
+}
+
 const ImportInfo* Editor::selectedImport() const {
 	std::vector<size_t> order = importOrder();
 	if (order.empty())
@@ -2029,6 +2093,28 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 	if (dialog_ != Dialog::Sections)
 		return {};
 	bool pe = executable_.format == ExecutableFormat::Pecoff;
+	if (headerPage_ == 6) {
+		// PE resources page (Hiew F8 -> F12 Resour).
+		return {
+			{ 1, "Help", true },
+			{ 2, "byType", resourceSort_ == 0 },
+			{ 3, "byOffs", resourceSort_ == 1 },
+			{ 4, "bySize", resourceSort_ == 2 },
+			{ 5, "Entry", true }, { 6, "", false },
+			{ 7, "", false }, { 8, "", false },
+			{ 9, "Store", true },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
+		};
+	}
+	if (headerPage_ == 7) {
+		// Resource string table page (Hiew F8 Alt+F6 String).
+		return {
+			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
+			{ 4, "", false }, { 5, "Entry", true }, { 6, "", false },
+			{ 7, "", false }, { 8, "", false }, { 9, "", false },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
+		};
+	}
 	if (headerPage_ == 4) {
 		return {
 			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
@@ -2427,6 +2513,50 @@ std::string Editor::dialogText() const {
 	}
 	if (dialog_ == Dialog::Sections && headerPage_ >= 3) {
 		char buf[384];
+		if (headerPage_ == 6) {
+			auto order = resourceOrder();
+			if (order.empty())
+				return "No resources\n";
+			std::string out = resourceShowOffset_
+				? "Resources\n\n" : "Resources (VA)\n\n";
+			for (size_t pos = 0; pos < order.size(); ++pos) {
+				const ResourceInfo& r =
+					executable_.resources[order[pos]];
+				std::string nameLabel = r.nameIsString
+					? r.name : std::to_string(r.id);
+				std::string addr = resourceShowOffset_
+					? (r.hasFileOffset
+						? hexOffset(r.fileOffset)
+						: std::string("--------"))
+					: hexU64(r.address, true);
+				std::snprintf(buf, sizeof(buf),
+					"%c %-14s %-20s %04X %04X %08X %s\n",
+					pos == sectionsDialogIndex_ ? '>' : ' ',
+					resourceTypeName(r.typeId).c_str(),
+					nameLabel.c_str(), r.lang, r.sublang,
+					r.size, addr.c_str());
+				out += buf;
+			}
+			out += "\nEnter jump, Tab offset/VA, F2/F3/F4 sort, "
+				"F9 store, Esc close";
+			return out;
+		}
+		if (headerPage_ == 7) {
+			if (executable_.resourceStrings.empty())
+				return "No resource strings\n";
+			std::string out = "Resource strings\n\n";
+			for (size_t i = 0;
+				i < executable_.resourceStrings.size(); ++i) {
+				const ResourceStringInfo& rs =
+					executable_.resourceStrings[i];
+				std::snprintf(buf, sizeof(buf), "%c %5u %s\n",
+					i == sectionsDialogIndex_ ? '>' : ' ',
+					rs.id, rs.text.c_str());
+				out += buf;
+			}
+			out += "\nEnter jump to string block, Esc close";
+			return out;
+		}
 		if (headerPage_ == 4) {
 			if (executable_.tlsCallbacks.empty())
 				return "No TLS callbacks\n";
@@ -6019,6 +6149,19 @@ void Editor::submitDialog() {
 			} else if (headerPage_ == 5) {
 				if (sectionsDialogIndex_ < executable_.neededLibs.size())
 					target = executable_.neededLibs[sectionsDialogIndex_].second;
+			} else if (headerPage_ == 6) {
+				auto order = resourceOrder();
+				if (sectionsDialogIndex_ < order.size()) {
+					const ResourceInfo& r = executable_
+						.resources[order[sectionsDialogIndex_]];
+					if (r.hasFileOffset)
+						target = r.fileOffset;
+				}
+			} else if (headerPage_ == 7) {
+				if (sectionsDialogIndex_ <
+					executable_.resourceStrings.size())
+					target = executable_.resourceStrings[
+						sectionsDialogIndex_].fileOffset;
 			} else if (executable_.format == ExecutableFormat::Elf) {
 				std::string filter = lowerAscii(exportFilter_);
 				size_t seen = 0;
@@ -6085,6 +6228,35 @@ void Editor::submitDialog() {
 		else
 			showMessage("Cannot write block to: " + input);
 		break;
+	case Dialog::ResourceStore: {
+		bool ok = false;
+		auto order = resourceOrder();
+		if (!input.empty() && headerPage_ == 6 &&
+			sectionsDialogIndex_ < order.size()) {
+			const ResourceInfo& r = executable_
+				.resources[order[sectionsDialogIndex_]];
+			if (r.hasFileOffset) {
+				size_t begin = r.fileOffset;
+				size_t end = std::min(doc_.size(),
+					begin + static_cast<size_t>(r.size));
+				if (begin < end) {
+					std::ofstream out(input,
+						std::ios::binary | std::ios::trunc);
+					if (out) {
+						out.write(reinterpret_cast<const char*>(
+							doc_.data().data() + begin),
+							static_cast<std::streamsize>(end - begin));
+						out.flush();
+						ok = static_cast<bool>(out);
+					}
+				}
+			}
+		}
+		openDialog(Dialog::Sections);
+		message_ = ok ? "Resource stored to " + input
+			: "Cannot store resource to: " + input;
+		break;
+	}
 	case Dialog::OpenFile:
 		if (!input.empty() && openFile(input))
 			message_ = "Opened " + input;
@@ -6110,6 +6282,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			n = executable_.tlsCallbacks.size();
 		} else if (headerPage_ == 5) {
 			n = executable_.neededLibs.size();
+		} else if (headerPage_ == 6) {
+			n = executable_.resources.size();
+		} else if (headerPage_ == 7) {
+			n = executable_.resourceStrings.size();
 		} else if (executable_.format == ExecutableFormat::Elf) {
 			std::string filter = lowerAscii(exportFilter_);
 			for (const SymbolInfo& sym : executable_.symbols)
@@ -6119,6 +6295,16 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 					++n;
 		} else {
 			n = visibleExports().size();
+		}
+		if (event.alt && event.key == Key::F6 &&
+			executable_.format == ExecutableFormat::Pecoff) {
+			headerPage_ = 7; // String: resource string table
+			sectionsDialogIndex_ = 0;
+			return;
+		}
+		if (event.key == Key::Tab && headerPage_ == 6) {
+			resourceShowOffset_ = !resourceShowOffset_;
+			return;
 		}
 		switch (event.key) {
 		case Key::Escape:
@@ -6162,16 +6348,22 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			if (headerPage_ == 3
 				&& executable_.format == ExecutableFormat::Pecoff)
 				exportSort_ = 0;
+			else if (headerPage_ == 6)
+				resourceSort_ = 0; // byType
 			return;
 		case Key::F3:
 			if (headerPage_ == 3
 				&& executable_.format == ExecutableFormat::Pecoff)
 				exportSort_ = 1;
+			else if (headerPage_ == 6)
+				resourceSort_ = 1; // byOffs
 			return;
 		case Key::F4:
 			if (headerPage_ == 3
 				&& executable_.format == ExecutableFormat::Pecoff)
 				exportSort_ = 2;
+			else if (headerPage_ == 6)
+				resourceSort_ = 2; // bySize
 			return;
 		case Key::F5:
 			closeDialog();
@@ -6198,10 +6390,34 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		case Key::F9:
 			if (headerPage_ == 3)
 				openDialog(Dialog::ExportFilter, exportFilter_);
+			else if (headerPage_ == 6) {
+				// Store: save the selected resource's bytes.
+				auto order = resourceOrder();
+				if (sectionsDialogIndex_ < order.size()) {
+					const ResourceInfo& r = executable_
+						.resources[order[sectionsDialogIndex_]];
+					std::string base = r.nameIsString &&
+						!r.name.empty()
+						? r.name
+						: "resource" + std::to_string(r.id);
+					for (char& c : base) {
+						if (c == '/' || c == '\\' || c == ':' ||
+							c == '*' || c == '?' || c == '"' ||
+							c == '<' || c == '>' || c == '|')
+							c = '_';
+					}
+					openDialog(Dialog::ResourceStore,
+						base + ".bin");
+				}
+			}
 			return;
 		case Key::F10:
 			closeDialog();
 			requestQuit();
+			return;
+		case Key::F12:
+			if (headerPage_ == 7)
+				headerPage_ = 6; // Resour
 			return;
 		default:
 			return;
@@ -6280,6 +6496,19 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 					message_ = "No overlay";
 				return;
 			}
+			if (event.alt && headerPage_ == 0 &&
+				executable_.overlayOffset) {
+				// GoOvr: jump to the PE overlay.
+				closeDialog();
+				pushHistory(cursor_);
+				cursor_ = std::min(executable_.overlayOffset,
+					doc_.size() - 1);
+				topOffset_ = cursor_;
+				colShift_ = 0;
+				clearSelection();
+				ensureVisible();
+				return;
+			}
 			if (headerPage_ == 1 || headerPage_ == 2) {
 				headerPage_ = 0;
 				return;
@@ -6304,6 +6533,12 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			break;
 		case Key::F6:
+			if (event.alt && headerPage_ == 0 &&
+				executable_.format == ExecutableFormat::Pecoff) {
+				headerPage_ = 7; // String: resource string table
+				sectionsDialogIndex_ = 0;
+				return;
+			}
 			if (isMz && headerPage_ == 0) {
 				if (auto neo = mzNewExeOff())
 					mzJump(*neo);
@@ -6431,8 +6666,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			if (isMz)
 				message_ = "No next MZ header";
-			else
-				showMessage("Resource directory not available yet");
+			else if (executable_.format == ExecutableFormat::Pecoff) {
+				headerPage_ = 6; // Resour
+				sectionsDialogIndex_ = 0;
+			} else
+				showMessage("No resource directory");
 			return;
 		case Key::PageUp:
 			if (headerPage_ == 2) {
