@@ -669,6 +669,21 @@ int main(int argc, char** argv) {
 			pe.dialogText().find("KERNEL32.dll") != std::string::npos,
 			"DLLs toggle lists dll");
 		pe.handleKey(key(xiew::Key::F7));
+		// Enter jumps to the real import table (ILT) entry, aligned,
+		// not to the hint/name string it points to (0x402 in fixture).
+		pe.handleKey(key(xiew::Key::Enter));
+		check(pe.dialog() == xiew::Dialog::None &&
+			pe.cursorOffset() == 0x340 &&
+			!pe.visibleLines().empty() &&
+			pe.visibleLines()[0].offset == 0x340,
+			"import Enter jumps to the ILT entry, aligned");
+		pe.handleKey(key(xiew::Key::F8));
+		pe.handleKey(key(xiew::Key::F7));
+		pe.handleKey(key(xiew::Key::Down)); // by-ordinal import
+		pe.handleKey(key(xiew::Key::Enter));
+		check(pe.cursorOffset() == 0x348,
+			"import Enter jumps to the ordinal ILT entry");
+		pe.handleKey(key(xiew::Key::F8));
 		pe.handleKey(key(xiew::Key::Escape));
 	}
 

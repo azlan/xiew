@@ -91,7 +91,8 @@ extension, using a small bounds-checked parser in the backend
   section table and `F7` the PE import table (`ordinal Name | DLL`,
   `F3`/`F4`/`F5` sort modes, `F7` DLLs-only toggle, `F8` delay-only,
   `F9`/`F10` name/DLL filters, `F11`/`F12` find references); `Enter`
-  jumps to the selected section/import name. `F9` shows PE exports,
+  jumps to the selected section start / import lookup-table entry.
+  `F9` shows PE exports,
   `F11` TLS callbacks; for ELF, `F8` shows the symbol table and `F7`
   the needed libraries.
 - `F5` accepts a VA (`.140001000`) as well as a raw file offset.

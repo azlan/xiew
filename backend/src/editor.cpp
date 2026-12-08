@@ -3715,7 +3715,16 @@ void Editor::submitDialog() {
 			}
 		} else if (headerPage_ == 2) {
 			if (const ImportInfo* imp = selectedImport()) {
-				size_t target = imp->nameFileOffset;
+				// Jump to the real import table entry (ILT/IAT slot),
+				// not the hint/name string it points to.
+				size_t target = imp->lookupFileOffset;
+				if (!target && imp->address) {
+					if (auto off = addressToFileOffset(executable_,
+						imp->address))
+						target = *off;
+				}
+				if (!target)
+					target = imp->nameFileOffset;
 				if (target && target < doc_.size()) {
 					cursor_ = target;
 					topOffset_ = cursor_;

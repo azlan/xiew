@@ -54,6 +54,7 @@ struct ImportInfo {
 	std::string dll; // importing DLL name, e.g. "KERNEL32.dll"
 	uint64_t address = 0; // IAT VA slot holding this import
 	size_t nameFileOffset = 0; // file offset of the hint/name string (0 if none)
+	size_t lookupFileOffset = 0; // file offset of the ILT/IAT slot for this import
 	bool byOrdinal = false;
 	bool delay = false; // delay-loaded import
 };

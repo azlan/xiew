@@ -179,7 +179,8 @@ until F3. Stray keystrokes must never corrupt bytes.
 - F8 header dialog pages: fields (0), sections (F6 → page 1), PE
   imports (F7 → page 2, sort F3/F4/F5, DLLs-only toggle F7). Inside
   F8: `F5` = entry point jump (the `F8`+`F5` idiom), `F3` = edit
-  header bytes, `Enter` jumps to the selected section/import name,
+  header bytes, `Enter` jumps to the selected section start / import
+  lookup-table (ILT) entry (not the hint/name string),
   `F10` = Quit. Many bottom-bar labels are placeholders that only
   show a message — wire `handleDialogKey`, `dialogKeyBar()`, and
   tests together when implementing one.

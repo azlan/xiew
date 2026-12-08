@@ -678,6 +678,8 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 					ImportInfo imp;
 					imp.dll = dll;
 					imp.delay = delayLoad;
+					imp.lookupFileOffset = lookOff +
+						static_cast<size_t>(ti) * thunkSize;
 					uint32_t iatRva = ft + ti * static_cast<uint32_t>(thunkSize);
 					imp.address = info.imageBase + iatRva;
 					if (ft == 0)
