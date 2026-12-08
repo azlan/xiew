@@ -1,26 +1,44 @@
 # xiew
 
-A Hiew clone — hex editor and x86/x86-64 disassembler with the look and
-feel of the DOS original — built as a native Wayland GUI on top of the
-bundled [wlgui](wlgui/) library on Linux, with a pure Win32 (GDI)
-frontend for Windows in [gui/windows/](gui/windows/). The editor core
-is platform-independent and shared unchanged by both frontends.
+A Hiew clone — hex editor and multi-architecture disassembler
+(x86/x86-64, ARM, ARM64) with the look and feel of the DOS original.
+It ships three frontends over one shared, platform-independent editor
+core: a native Wayland GUI on Linux (built on the bundled
+[wlgui](wlgui/) library), a pure Win32 (GDI) frontend for Windows
+([gui/windows/](gui/windows/); cross-builds with MinGW from Linux,
+and the 32-bit build even runs on Windows XP), and a Linux terminal
+frontend ([gui/terminal/](gui/terminal/)) that needs nothing but
+POSIX termios/ANSI.
 
 **Highlights**
 
 - Three views (Hex / Code disassembly / Text) with Hiew's read-mode
-  safety model, exact Hiew F-key bars, and syntax-colored disassembly
-  (cyan mnemonics, white registers, magenta immediates, green memory
-  operands, yellow import names).
-- ELF and PE/COFF header browser: sections, imports (with filters and
-  reference search), exports, TLS callbacks, ELF symbols and needed
-  libraries — imports resolve to names in code view, including through
-  import thunks.
-- Working set of Hiew power tools: block operations, per-view
-  bookmarks, search with wildcards + replace, a subset assembler,
-  the Crypt interpreter, keyboard macros, names/comments, a strings
-  browser, and a 64-bit calculator.
+  safety model, exact Hiew 8.x F-key bars (including the Alt/Ctrl/
+  Shift variants while a modifier is held), and syntax-colored
+  disassembly (cyan mnemonics, white registers, magenta immediates,
+  green memory operands, yellow import names). Code view uses
+  Hiew's fixed-width continuous opcode column, branch keys
+  (`1`–`9`, `A`–`Z`), destination markers, and the `; -^-^…`
+  separator after `ret`.
+- Executable parser and `F8` header browser for ELF, PE/COFF
+  (PE32/PE32+ and plain `.obj`), DOS MZ, NE, LE/LX, NLM, and Mach-O:
+  sections, imports (with filters and reference search), exports,
+  TLS callbacks, resources and their string tables, PE base
+  relocations, load-config (SEH/CFG) fields, Rich header and PDB
+  path, ELF symbols and needed libraries — imports resolve to names
+  in code view, including through import thunks. Parsing follows
+  pefile's edge-case rules and never chokes on truncated or hostile
+  input.
+- Working set of Hiew power tools: block operations and block
+  colors, per-view bookmarks, search with wildcards + replace, a
+  subset assembler, the Crypt interpreter, keyboard macros (with
+  timed playback), names/comments, a strings browser, Xlat
+  translation tables with a glyph-chart dialog, and a 64-bit
+  calculator.
 - Multi-file buffers (`Tab` to cycle, `Ctrl+BkSp` history manager).
+- The same backend runs headless: `ctest` exercises it with
+  synthetic fixtures built entirely in code — no display or binary
+  test files needed.
 
 ## Build
 
@@ -39,7 +57,9 @@ ctest --test-dir build        # backend logic test (no display needed)
 
 Running with no argument opens an empty editor; pass one or more file
 paths to open them as buffers (`Ctrl+F11`/`Ctrl+F12` cycle the
-command-line files).
+command-line files). Hiew's `/o` switches are honored too — `/oh`
+(hex), `/oc` (code), `/ot` (text), `/oep` (open at the entry point),
+`/oc=oep` — e.g. `./build/xiew-term /oc=oep path/to/binary`.
 
 ### Windows (MinGW cross-compile from Linux)
 
@@ -66,7 +86,8 @@ as on Linux without `libcapstone.so.5`. (The few backend checks that
 assert on decoded instructions need that DLL to pass under Wine.)
 Capstone ships no official v5 Windows binary (the v6-alpha installers
 have a different ABI), so build the DLL from source with the same
-toolchain — x86-only is plenty for xiew:
+toolchain (x86 + ARM + ARM64 enabled, matching xiew's disassembler
+machines):
 
 ```sh
 git clone --depth 1 --branch 5.0.6 \
@@ -305,14 +326,19 @@ Every opened file is a buffer with its own cursor/view state:
 (LF/CRLF/CR) used for wrapping, `F8`/`Alt+F8` (any view) selects a
 translation table — As Is, CP437, Latin1, CP1251, Unicode
 even/odd, or UTF-8 — affecting Text view and the Hex ASCII pane.
-In wrap mode `Ctrl+Left`/`Ctrl+Right` move by 20 characters.
+Search/replace text converts through the active table. `F9` in the
+table dialog opens a 16×16 glyph-chart dialog (arrows pick the
+foreground/background color indices, `PgUp`/`PgDn` switch table),
+and `F4` on Unicode tables applies a custom single-byte codepage
+remap. In wrap mode `Ctrl+Left`/`Ctrl+Right` move by 20 characters.
 
-### Executables (ELF / PE)
+### Executables (ELF / PE / legacy formats)
 
 xiew detects Linux ELF (32/64-bit, either endianness), Windows
 PE/COFF (PE32/PE32+, plus plain `.obj` files), DOS MZ executables,
-and Mach-O (32/64-bit segments + `LC_MAIN` entry) by content, not by
-extension, using a small bounds-checked parser in the backend
+OS/2 NE and LE/LX, NetWare NLM, and Mach-O (32/64-bit segments +
+`LC_MAIN` entry) by content, not by extension, using a small
+bounds-checked parser in the backend
 (`backend/src/executable.cpp`). For recognized files:
 
 - The title bar and status line show the format, the section under the
@@ -321,8 +347,9 @@ extension, using a small bounds-checked parser in the backend
   viewport when entered (`F8` then `F5` jumps to/re-anchors at the
   entry point, as do section-table jumps — such jumps align the
   screen to the target), decoding with the file's architecture
-  (x86 vs x86-64; `Ctrl+F1` cycles 16/32/64). Consecutive `90` bytes
-  pack into a single `nop` row.
+  (x86 16/32/64, ARM/Thumb, ARM64 auto-selected for matching files;
+  `Ctrl+F1` cycles the x86 size, `Shift+F1` toggles x86 ↔ ARM).
+  Consecutive `90` bytes pack into a single `nop` row.
 - `F8` opens the header dialog with Hiew's bottom F-key bar:
   `F1` Help, `F3` Edit header, `F5` Entry, `F6` Sections/ObjTbl,
   `F7` Imports, `F10` Quit. `F6` shows the section table and `F7`
@@ -331,7 +358,15 @@ extension, using a small bounds-checked parser in the backend
   filters, `F11`/`F12` find references); `Enter` jumps to the
   selected section start or import lookup-table entry. `F9` shows
   PE exports, `F11` TLS callbacks; for ELF, `F8` shows the symbol
-  table and `F7` the needed libraries. MZ files get their DOS header
+  table and `F7` the needed libraries. PE files also get a resources
+  page (`F12`, sort by type/offset/size, `F9` stores a resource to
+  disk; `Alt+F6` inside `F8` lists its decoded string table), a
+  relocations + load-config page (`Alt+F11`: base relocations with
+  jump-to-target, SEH/CFG table pointers and guard flags), and
+  Rich-header / PDB-path / overlay fields on the fields page. NE,
+  LE/LX and NLM files get fields + segment/object tables and
+  module/import lists, with `Ctrl+F1`–`F12` inside `F8` jumping to
+  the named header tables. MZ files get their DOS header
   page (`F2` overlay, `F4` image top, `F5` entry, `F6`/`F8`
   new-executable header if present, `F10` header offset); Mach-O
   segments appear in the section table and `F5` jumps to the
@@ -365,22 +400,28 @@ it is open.
 
 ### Known limitations
 
-No inline assembler beyond the subset described above (assembler
-focus in Code edit opens the assembler line on typing), no PE
-resources view, no NE/LE/LX/NLM header support, no Xlat
-*chart* dialog, macro playback delay is stored but not timed (and
-looping playback stops after 100 iterations), and Text-view
-wrap/line-feed interaction with Unicode tables is approximate.
+HEM plugins (`F11`) are not supported (message only). The assembler
+is a subset (assembler focus in Code edit opens the assembler line
+on typing); Crypt Trace steps a single command on the first unit of
+the block; macro looping stops after 100 iterations (timed playback
+itself is implemented). NE exports/entry table, the LX EntDDB page
+and import-procedure name listing, and Mach-O fat-binary arch
+selection are not parsed. The disassembly cache decodes linearly
+from its anchor on demand — fine for typical binaries, not yet a
+streaming decoder. Text-view wrap/line-feed interaction with
+Unicode tables is approximate.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Executable` parser (ELF + PE/COFF, VA↔offset mapping), `Disassembler` (Capstone via dlopen/`LoadLibrary`), `Editor` controller (modes, cursor, selection, dialogs, macros, names), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — shared unchanged by both frontends. |
+| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Executable` parser (ELF, PE/COFF, NE/LE/LX/NLM, MZ, Mach-O; VA↔offset mapping), `Disassembler` (Capstone via dlopen/`LoadLibrary`), `Editor` controller (modes, cursor, selection, dialogs, macros, names), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — shared unchanged by all three frontends. |
 | `gui/wayland/main.cpp` | The Linux Wayland frontend. Translates wlgui events into backend `KeyEvent`s, derives the viewport geometry, and draws the DOS-style screen with Cairo. |
 | `gui/windows/main.cpp` | The Windows frontend: pure Win32/GDI. Translates `WM_KEYDOWN`/`WM_CHAR`/mouse messages into the same backend `KeyEvent`s and draws the same screen; cross-builds with MinGW (see above). |
+| `gui/terminal/` | The Linux terminal frontend (`xiew-term`): termios/ANSI only, SGR mouse, Kitty keyboard protocol negotiation, OSC 52 clipboard. Its escape-sequence parser is a pure state machine shared with the unit tests. |
 | `wlgui/` | Local copy of the custom Wayland widget library (window, input, widgets). |
-| `tests/backend_test.cpp` | Headless backend test suite (synthetic ELF/PE fixtures built in code). |
+| `tests/backend_test.cpp` | Headless backend test suite (synthetic ELF/PE/NE/LX/NLM fixtures built in code). |
+| `tests/terminal_input_test.cpp` | Headless tests for the terminal input parser (byte stream → key/mouse events). |
 
 ## Porting notes (frontends)
 
@@ -407,3 +448,9 @@ screenshot that motivated this) via wlgui's
 with `setRepeatTiming(delay, 1000/rate)`; a rate of 0 disables
 repeat. Compositor-generated repeated key events, when a compositor
 sends them, still pass through and take over from the timer.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Capstone is loaded at runtime and is
+not bundled; it carries its own license
+([capstone-engine.org](https://www.capstone-engine.org/)).
