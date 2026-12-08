@@ -196,7 +196,29 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   byte-by-byte ELF/PE-COFF parser detected by content, not extension.
   Truncated/hostile input must yield "not an executable", never UB.
   It supplies VA↔offset mapping, sections, PE imports, and the F8
-  header fields.
+  header fields. PE parsing follows pefile's (Ero Carrera) edge-case
+  rules: optional-header fields clamp to SizeOfOptionalHeader/
+  available bytes (zero-padded, tiny PEs still parse); directory
+  count corrected upward from SizeOfOptionalHeader (delta rule,
+  ≤16); PointerToRawData rounds down to 0x200 when
+  SectionAlignment ≥ 0x1000, section VA rounds down to
+  SectionAlignment/FileAlignment; section mapped spans use
+  VirtualSize-vs-raw truncation semantics cut at the next section;
+  section scan caps at 0x800, stops at all-zero headers and after
+  3 simultaneous sanity errors; COFF string-table section names
+  (`/123`) resolved. RVA→offset for directories falls back to
+  header/raw file bytes (pefile get_data parity). Imports: ILT
+  preferred over IAT, delay-load uses its own 32-byte descriptor
+  layout (name +4, pIAT +12, pINT +16) with pre-VS6 VA
+  normalization (32-bit, grAttrs=0), thunk scan bounded by the
+  descriptor end, guards against repeated hint/name RVAs (>15),
+  >128 MiB address spread, ordinal values >0xFFFF, and thunks
+  pointing into their own table; invalid DLL/function names
+  rejected (DLL → `*invalid*`, function → entry skipped).
+  Exports: function RVAs inside the export directory become
+  forwarders (recorded in `ExportInfo.forwarder`), duplicate
+  guards (named >10, ordinal addr >120). Synthetic PE32/PE32+
+  fixtures live in `tests/backend_test.cpp` (in-code only).
 - **Layout units (frontend):** `Layout` column positions are in
   *cells*; multiply by `cellW` at draw time only. Pixel constants
   (`kMarginX`) must be converted to cells exactly once in
