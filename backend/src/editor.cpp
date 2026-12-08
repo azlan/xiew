@@ -3562,7 +3562,7 @@ void Editor::applyInsertBytes(const std::string& input) {
 	size_t count = 0;
 	bool ok = !text.empty();
 	for (char c : text) {
-		int digit;
+		int digit = 0;
 		if (c >= '0' && c <= '9')
 			digit = c - '0';
 		else if (base == 16 && c >= 'a' && c <= 'f')
@@ -6392,6 +6392,8 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			if (event.ctrl && event.key == Key::F10) {
 				const char* home = std::getenv("HOME");
+				if (!home || !*home)
+					home = std::getenv("USERPROFILE"); // Windows
 				goDir(home && *home ? home : "/");
 				return;
 			}
@@ -6408,8 +6410,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			}
 			if (event.ctrl && event.key == Key::PageUp) {
-				fs::path parent = fs::path(filesDir_).parent_path();
-				if (!parent.empty())
+				fs::path cur = fs::path(filesDir_);
+				fs::path parent = cur.parent_path();
+				// At the root ("/" on POSIX, "C:\" on Windows, where
+				// parent_path() is "C:" rather than empty) stay put.
+				if (!parent.empty() && cur != cur.root_path())
 					goDir(parent.string());
 				return;
 			}
@@ -6440,8 +6445,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			}
 			if (e.isUp) {
-				fs::path parent = fs::path(filesDir_).parent_path();
-				loadFilesDir(parent.string());
+				fs::path cur = fs::path(filesDir_);
+				fs::path parent = cur.parent_path();
+				if (!parent.empty() && cur != cur.root_path())
+					loadFilesDir(parent.string());
 				return;
 			}
 			fs::path target = fs::path(filesDir_) / e.name;

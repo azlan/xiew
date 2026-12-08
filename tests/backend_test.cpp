@@ -1930,11 +1930,14 @@ int main(int argc, char** argv) {
 		xiew::KeyEvent cBs = ch(U'\\');
 		cBs.ctrl = true;
 		fl.handleKey(cBs);
-		check(fl.filesDirectory() == "/", "Ctrl+\\ goes to root");
+		// "/" on POSIX, the current drive's root ("C:\") on Windows.
+		std::string rootDir =
+			fs::absolute(fs::path("/"), ec).lexically_normal().string();
+		check(fl.filesDirectory() == rootDir, "Ctrl+\\ goes to root");
 		xiew::KeyEvent cPgUp = key(xiew::Key::PageUp);
 		cPgUp.ctrl = true;
 		fl.handleKey(cPgUp);
-		check(fl.filesDirectory() == "/", "Ctrl+PgUp at root stays");
+		check(fl.filesDirectory() == rootDir, "Ctrl+PgUp at root stays");
 		const char* homeEnv = std::getenv("HOME");
 		if (homeEnv && *homeEnv) {
 			xiew::KeyEvent cf10 = key(xiew::Key::F10);
@@ -2041,12 +2044,12 @@ int main(int argc, char** argv) {
 		files.handleKey(key(xiew::Key::Home));
 		files.handleKey(key(xiew::Key::Down)); // -> sub
 		files.handleKey(key(xiew::Key::Enter));
-		check(files.filesDirectory().find("/sub") != std::string::npos &&
+		check(fs::path(files.filesDirectory()).filename() == "sub" &&
 			files.fileList().size() == 2,
 			"Files Enter enters subdirectory");
 		files.handleKey(key(xiew::Key::Home)); // -> ..
 		files.handleKey(key(xiew::Key::Enter));
-		check(files.filesDirectory().find("/sub") == std::string::npos,
+		check(fs::path(files.filesDirectory()).filename() != "sub",
 			"Files .. goes to parent");
 		// Type-ahead to a.ex, Enter opens it.
 		files.handleKey(ch(U'a'));

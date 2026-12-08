@@ -7,7 +7,14 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 namespace xiew {
 
@@ -66,20 +73,38 @@ struct CapstoneApi {
 
 CapstoneApi loadCapstone() {
 	CapstoneApi api;
+#ifdef _WIN32
+	const char* candidates[] = { "capstone.dll", "libcapstone.dll" };
+	auto loadLib = [](const char* name) -> HMODULE {
+		return LoadLibraryA(name);
+	};
+	auto symOf = [](HMODULE lib, const char* name) -> FARPROC {
+		return GetProcAddress(lib, name);
+	};
+	auto freeLib = [](HMODULE lib) { FreeLibrary(lib); };
+#else
 	const char* candidates[] = { "libcapstone.so.5", "libcapstone.so" };
+	auto loadLib = [](const char* name) -> void* {
+		return dlopen(name, RTLD_LAZY);
+	};
+	auto symOf = [](void* lib, const char* name) -> void* {
+		return dlsym(lib, name);
+	};
+	auto freeLib = [](void* lib) { dlclose(lib); };
+#endif
 	for (const char* name : candidates) {
-		void* library = dlopen(name, RTLD_LAZY);
+		auto library = loadLib(name);
 		if (!library)
 			continue;
 		api.library = library;
-		api.open = reinterpret_cast<CsOpenFn>(dlsym(library, "cs_open"));
-		api.disasm = reinterpret_cast<CsDisasmFn>(dlsym(library, "cs_disasm"));
-		api.close = reinterpret_cast<CsCloseFn>(dlsym(library, "cs_close"));
-		api.freeInsn = reinterpret_cast<CsFreeFn>(dlsym(library, "cs_free"));
+		api.open = reinterpret_cast<CsOpenFn>(symOf(library, "cs_open"));
+		api.disasm = reinterpret_cast<CsDisasmFn>(symOf(library, "cs_disasm"));
+		api.close = reinterpret_cast<CsCloseFn>(symOf(library, "cs_close"));
+		api.freeInsn = reinterpret_cast<CsFreeFn>(symOf(library, "cs_free"));
 		api.ok = api.open && api.disasm && api.close && api.freeInsn;
 		if (api.ok)
 			return api;
-		dlclose(library);
+		freeLib(library);
 		api = CapstoneApi();
 	}
 	return api;
