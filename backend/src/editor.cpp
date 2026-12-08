@@ -4676,6 +4676,7 @@ void Editor::moveBy(long long delta, const KeyEvent& event) {
 }
 
 void Editor::setCursorOffset(size_t offset) {
+	message_.clear(); // mouse action dismisses the status message
 	if (doc_.empty()) {
 		cursor_ = 0;
 		return;
@@ -4788,6 +4789,7 @@ std::vector<Editor::BranchMark> Editor::visibleBranches() {
 }
 
 void Editor::setCursorRow(int visibleRow) {
+	message_.clear(); // mouse action dismisses the status message
 	if (mode_ != Mode::Disasm || doc_.empty())
 		return;
 	ensureDisasmVisible();
@@ -4800,6 +4802,7 @@ void Editor::setCursorRow(int visibleRow) {
 }
 
 void Editor::scrollLines(int delta) {
+	message_.clear(); // mouse action dismisses the status message
 	if (doc_.empty() || visibleRows_ <= 0)
 		return;
 	if (mode_ == Mode::Disasm) {
@@ -7570,6 +7573,11 @@ bool Editor::tickRepeat(uint64_t nowMs) {
 }
 
 void Editor::handleKey(const KeyEvent& event) {
+	// Any action dismisses the previous transient status message
+	// (the yellow bottom-line notification); the action itself may
+	// set a new one below. Mouse entry points clear it likewise in
+	// their setters (setCursorOffset/setCursorRow/scrollLines).
+	message_.clear();
 	// Held-key repeat bookkeeping. The initial press arms the timer;
 	// compositor repeats (event.repeat) just pass through and mark
 	// the compositor as the repeater so tickRepeat stays out of the

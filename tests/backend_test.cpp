@@ -539,6 +539,35 @@ int main(int argc, char** argv) {
 		check(!editor.isSelected(10), "click clears drag selection");
 	}
 
+	// Transient status message ("Section .data" style line) is
+	// dismissed by the next action, keyboard or mouse alike.
+	{
+		xiew::KeyEvent af1 = key(xiew::Key::F1);
+		af1.alt = true; // Alt+F1: "Addressing: file offset"
+		editor.handleKey(af1);
+		check(!editor.message().empty(),
+			"action sets status message");
+		editor.setCursorOffset(0); // mouse click path
+		check(editor.message().empty(),
+			"mouse click clears status message");
+		editor.handleKey(af1); // "Addressing: VA"
+		editor.scrollLines(1); // mouse wheel path
+		check(editor.message().empty(),
+			"mouse wheel clears status message");
+		editor.handleKey(key(xiew::Key::Right));
+		editor.handleKey(af1);
+		editor.handleKey(key(xiew::Key::Right)); // keyboard path
+		check(editor.message().empty(),
+			"key press clears status message");
+		editor.handleKey(key(xiew::Key::Enter)); // -> Code view
+		editor.handleKey(af1);
+		editor.setCursorRow(0); // mouse click in code view
+		check(editor.message().empty(),
+			"code mouse click clears status message");
+		editor.handleKey(key(xiew::Key::Enter)); // -> Text
+		editor.handleKey(key(xiew::Key::Enter)); // -> Hex
+	}
+
 	// Hiew default-view keys.
 	{
 		auto bar = editor.mainKeyBar();
