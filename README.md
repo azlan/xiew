@@ -51,7 +51,7 @@ press `F3` for edit mode. `Esc` discards an edit session, `F9` saves it.
 | `F7` | Search (hex pattern like `DE AD` or plain text, e.g. `xiew`) |
 | `Ctrl+Enter` / `Shift+F7` | Repeat last search (`Alt+F7` toggles direction) |
 | `F6` | DatRef (Hex/Text: find cursor address stored as data) / Refer (Code: find call/jmp to cursor); `Ctrl+F6` = next |
-| Edit-mode F-keys | `F3` Undo, `F4`/`F5`/`F6` Byte/Word/Dword entry unit, `F8` Xor, `F9` Update (save+exit), `F10` Trunc; `Ctrl+F1` cycles opcode size 16/32/64, `Alt+F1` VA/offset display, `Shift+F9` follow offset at cursor |
+| Edit-mode F-keys | `F3` Undo, `F4`/`F5`/`F6` Byte/Word/Dword entry unit, `F8` Xor, `F9` Update (save+exit), `F10` Trunc; `Ctrl+F1` cycles opcode size 16/32/64, `Alt+F1` VA/offset display, `Shift+F9` offsets-under-cursor table, `Shift+F10` follow offset at cursor; in Code view `1`–`9`/`A`–`Z` follow the annotated branch, `0` returns; `Tab` cycles open files, `Ctrl+BkSp` file-history manager, `Alt+F10` closes the current buffer |
 | `F8` | ELF/PE header dialog (`F5` entry, `F6` sections, `F7` imports, `F10` quit) |
 | `F10` | Save As (edit mode) / Quit (read mode) |
 | `F1` | Help |

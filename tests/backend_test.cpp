@@ -837,11 +837,11 @@ int main(int argc, char** argv) {
 		refs.handleKey(key(xiew::Key::F6)); // DatRef in Hex
 		check(refs.cursorOffset() == 0x215,
 			"Hex F6 DatRef finds the entry VA as data");
-		xiew::KeyEvent sf9 = key(xiew::Key::F9);
-		sf9.shift = true;
-		refs.handleKey(sf9); // follow the VA under the cursor
+		xiew::KeyEvent sf10 = key(xiew::Key::F10);
+		sf10.shift = true;
+		refs.handleKey(sf10); // Shift+F10 GoCurs: follow VA under cursor
 		check(refs.cursorOffset() == 0x200,
-			"Shift+F9 follows the offset under the cursor");
+			"Shift+F10 follows the offset under the cursor");
 		refs.handleKey(key(xiew::Key::Enter)); // -> Code
 		refs.gotoEntryPoint();
 		refs.handleKey(key(xiew::Key::F6)); // Refer in Code
@@ -859,7 +859,139 @@ int main(int argc, char** argv) {
 			"Alt+F2 NOPs the current instruction");
 	}
 
+	// --- Navigation: branch keys, OffsetsTable/GoCurs, buffers,
+	// percent goto, screen shifts -------------------------------
+	{
+		makePe64(samplePath + ".exe");
+		xiew::Editor nav;
+		nav.setViewport(16, 24);
+		check(nav.openFile(samplePath + ".exe"), "open PE for navigation");
+		check(nav.gotoEntryPoint(), "nav goto entry");
+		nav.handleKey(key(xiew::Key::Enter)); // -> Code
+		auto lines = nav.visibleLines();
+		bool sawBranch = false;
+		for (const auto& l : lines) {
+			if (l.offset == 0x210)
+				sawBranch = l.branchKey == '1' && l.branchUp;
+		}
+		check(sawBranch, "Code view annotates branch key 1 (up)");
+		nav.setCursorOffset(0x210); // stand on the CALL itself
+		nav.handleKey(ch(U'1'));
+		check(nav.cursorOffset() == 0x200, "branch key 1 jumps to entry");
+		nav.handleKey(ch(U'0'));
+		check(nav.cursorOffset() == 0x210, "branch key 0 returns");
+		xiew::KeyEvent cRight = key(xiew::Key::Right);
+		cRight.ctrl = true;
+		nav.handleKey(cRight);
+		check(nav.disasmOpcodePad() == 1, "Ctrl+Right grows opcode column");
+		xiew::KeyEvent cLeft = key(xiew::Key::Left);
+		cLeft.ctrl = true;
+		nav.handleKey(cLeft);
+		check(nav.disasmOpcodePad() == 0, "Ctrl+Left shrinks opcode column");
+		// Back to Hex for the offsets table at the data ref (0x215).
+		nav.handleKey(key(xiew::Key::Enter)); // Text
+		nav.handleKey(key(xiew::Key::Enter)); // Hex
+		nav.setCursorOffset(0x215);
+		xiew::KeyEvent sf9 = key(xiew::Key::F9);
+		sf9.shift = true;
+		nav.handleKey(sf9);
+		check(nav.dialog() == xiew::Dialog::OffsetsTable &&
+			nav.dialogText().find("VA") != std::string::npos,
+			"Shift+F9 opens offsets table with the VA row");
+		nav.handleKey(key(xiew::Key::Tab)); // 8 -> 2 bytes
+		check(nav.dialogText().find("(2 bytes)") != std::string::npos,
+			"Offsets table Tab cycles the value size");
+		nav.handleKey(key(xiew::Key::Escape));
+		nav.handleKey(sf9);
+		nav.handleKey(key(xiew::Key::Enter));
+		check(nav.dialog() == xiew::Dialog::None &&
+			nav.cursorOffset() == 0x200,
+			"Offsets table Enter goes to the VA target");
+		xiew::KeyEvent sf10 = key(xiew::Key::F10);
+		sf10.shift = true;
+		nav.setCursorOffset(0x215);
+		nav.handleKey(sf10);
+		check(nav.cursorOffset() == 0x200,
+			"Shift+F10 follows the offset under the cursor");
+	}
+
+	{
+		makeElf64(samplePath + ".elf");
+		xiew::Editor buf;
+		buf.setViewport(16, 24);
+		check(buf.openFile(samplePath), "open first buffer file");
+		buf.setCursorOffset(10);
+		check(buf.openFile(samplePath + ".elf"), "open second buffer");
+		check(buf.bufferCount() == 2, "two buffers registered");
+		buf.setCursorOffset(0x100);
+		buf.handleKey(key(xiew::Key::Tab)); // next buffer -> sample
+		check(buf.size() == 50 && buf.cursorOffset() == 10,
+			"Tab cycles back with cursor restored");
+		buf.handleKey(key(xiew::Key::Tab)); // -> ELF again
+		check(buf.cursorOffset() == 0x100, "Tab cycles forward");
+		xiew::KeyEvent af10 = key(xiew::Key::F10);
+		af10.alt = true;
+		buf.handleKey(af10); // Leave ELF buffer
+		check(buf.bufferCount() == 1 && buf.size() == 50,
+			"Alt+F10 leaves the current buffer");
+		xiew::KeyEvent cbk = key(xiew::Key::Backspace);
+		cbk.ctrl = true;
+		buf.handleKey(cbk);
+		check(buf.dialog() == xiew::Dialog::Files && buf.filesHistoryMode(),
+			"Ctrl+BkSp opens the file history manager");
+		buf.handleKey(key(xiew::Key::Escape));
+		check(buf.dialog() == xiew::Dialog::Files && !buf.filesHistoryMode(),
+			"Esc leaves history mode first");
+		buf.handleKey(key(xiew::Key::Escape));
+		check(buf.dialog() == xiew::Dialog::None, "Esc closes history");
+		// Percent goto + screen shifts on the raw sample.
+		buf.gotoPercent(0.0);
+		check(buf.cursorOffset() == 0, "percent goto 0");
+		buf.gotoPercent(1.0);
+		check(buf.cursorOffset() == 49, "percent goto 100");
+		buf.setCursorOffset(0);
+		xiew::KeyEvent cPgDn = key(xiew::Key::PageDown);
+		cPgDn.ctrl = true;
+		buf.handleKey(cPgDn);
+		check(!buf.visibleLines().empty() &&
+			buf.visibleLines()[0].offset == 16,
+			"Ctrl+PgDn shifts screen down one line");
+		xiew::KeyEvent cPgUp = key(xiew::Key::PageUp);
+		cPgUp.ctrl = true;
+		buf.handleKey(cPgUp);
+		check(!buf.visibleLines().empty() &&
+			buf.visibleLines()[0].offset == 0,
+			"Ctrl+PgUp shifts screen up one line");
+		buf.setCursorOffset(0);
+		xiew::KeyEvent cRight = key(xiew::Key::Right);
+		cRight.ctrl = true;
+		buf.handleKey(cRight);
+		check(!buf.visibleLines().empty() &&
+			buf.visibleLines()[0].offset == 4 &&
+			buf.cursorOffset() == 4,
+			"Ctrl+Right shifts Hex screen right");
+		xiew::KeyEvent cLeft = key(xiew::Key::Left);
+		cLeft.ctrl = true;
+		buf.handleKey(cLeft);
+		check(!buf.visibleLines().empty() &&
+			buf.visibleLines()[0].offset == 0 &&
+			buf.cursorOffset() == 0,
+			"Ctrl+Left shifts Hex screen back");
+		// Search-dialog F5 GoLast.
+		buf.setCursorOffset(0);
+		buf.handleKey(key(xiew::Key::F7));
+		for (char c : std::string("78 69 65 77"))
+			buf.handleKey(ch(static_cast<char32_t>(c)));
+		buf.handleKey(key(xiew::Key::Enter));
+		buf.setCursorOffset(30);
+		buf.handleKey(key(xiew::Key::F7));
+		buf.handleKey(key(xiew::Key::F5));
+		check(buf.dialog() == xiew::Dialog::None &&
+			buf.cursorOffset() == 7, "search dialog F5 goes to last found");
+	}
+
 	// --- F9 Files dialog (Hiew-style explorer) -----------------------
+
 	{
 		namespace fs = std::filesystem;
 		const std::string dirPath = samplePath + "_files";

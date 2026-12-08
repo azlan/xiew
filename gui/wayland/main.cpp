@@ -67,6 +67,9 @@ struct App {
 	int visibleRows = 24;
 	int width = 0;
 	int height = 0;
+	uint64_t lastClickMs = 0; // double-click detection (mark block)
+	int lastClickX = 0;
+	int lastClickY = 0;
 };
 
 char asciiGlyph(uint8_t byte) {
@@ -256,7 +259,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 	if (mode == Mode::Disasm) {
 		for (const auto& l : lines)
 			hexColCells = std::max(hexColCells, l.opcodes.size());
-		hexColCells += 2;
+		hexColCells += 2 + static_cast<size_t>(app.editor.disasmOpcodePad());
 		if (hexColCells < 8)
 			hexColCells = 8;
 	}
@@ -474,7 +477,8 @@ void drawDialog(App& app, cairo_t* cr) {
 	bool isFiles = dialog == Dialog::Files;
 	bool isTextDialog = dialog == Dialog::Message ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
-		dialog == Dialog::ModeMenu || isFiles;
+		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
+		isFiles;
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
@@ -856,11 +860,32 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 
 	if (event->wheel != 0) {
 		int delta = event->wheel > 0 ? 1 : -1;
+		Layout layout = computeLayout(app);
+		bool onPercentBar = event->x >= app.width - 18
+			&& event->y >= layout.firstRowY
+			&& event->y < layout.firstRowY
+				+ layout.visibleRows * kRowH;
+		if (onPercentBar) {
+			// Wheel on the PercentBar: page up/down.
+			KeyEvent page;
+			page.key = delta > 0 ? Key::PageDown : Key::PageUp;
+			app.editor.handleKey(page);
+			finishEvent(app);
+			return;
+		}
 		int notches = std::abs(event->wheel) / 120;
 		if (notches == 0)
 			notches = 1;
 		app.editor.scrollLines(delta * notches * 3);
 		wgui_window_request_redraw(app.window);
+		return;
+	}
+	if (event->pressed && event->button == WGUI_MOUSE_MIDDLE) {
+		// Wheel click: return to the previous position (BkSp).
+		KeyEvent bk;
+		bk.key = Key::Backspace;
+		app.editor.handleKey(bk);
+		finishEvent(app);
 		return;
 	}
 	if (!event->pressed || event->button != WGUI_MOUSE_LEFT)
@@ -884,6 +909,30 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 		return;
 	}
 
+	{
+		// Click on the PercentBar (right-edge scrollbar): percent goto.
+		Layout layout = computeLayout(app);
+		if (event->x >= app.width - 18
+			&& event->y >= layout.firstRowY
+			&& event->y < layout.firstRowY
+				+ layout.visibleRows * kRowH) {
+			double frac = static_cast<double>(event->y - layout.firstRowY)
+				/ std::max(1, layout.visibleRows * kRowH);
+			app.editor.gotoPercent(frac);
+			wgui_window_request_redraw(app.window);
+			return;
+		}
+	}
+
+	uint64_t now = nowMsMono();
+	bool isDouble = app.lastClickMs != 0
+		&& now - app.lastClickMs < 500
+		&& std::abs(event->x - app.lastClickX) < static_cast<int>(app.cellW)
+		&& std::abs(event->y - app.lastClickY) < kRowH;
+	app.lastClickMs = now;
+	app.lastClickX = event->x;
+	app.lastClickY = event->y;
+
 	size_t offset = app.editor.cursorOffset();
 	bool ascii = app.editor.asciiFocus();
 	int row = -1;
@@ -894,6 +943,16 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 	} else {
 		app.editor.setCursorOffset(offset);
 		app.editor.setAsciiFocus(ascii);
+	}
+	if (isDouble) {
+		// Double-click: mark/unmark block at the clicked offset.
+		app.lastClickMs = 0;
+		KeyEvent star;
+		star.key = Key::Char;
+		star.ch = U'*';
+		app.editor.handleKey(star);
+		finishEvent(app);
+		return;
 	}
 	wgui_window_request_redraw(app.window);
 }

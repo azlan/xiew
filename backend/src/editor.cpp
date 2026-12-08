@@ -176,23 +176,146 @@ bool filterMatches(const std::string& name, const std::string& mask) {
 
 Editor::Editor() = default;
 
+std::string Editor::bufferKeyFor(const std::string& path) const {
+	if (path.empty())
+		return std::string();
+	std::error_code ec;
+	fs::path ap = fs::absolute(fs::path(path), ec);
+	return ec ? path : ap.lexically_normal().string();
+}
+
+void Editor::saveBufferState(const std::string& key) {
+	if (key.empty())
+		return;
+	buffers_[key] = BufferState{ doc_, cursor_, mode_, topOffset_, asciiFocus_ };
+	if (std::find(bufferOrder_.begin(), bufferOrder_.end(), key)
+		== bufferOrder_.end())
+		bufferOrder_.push_back(key);
+}
+
 bool Editor::openFile(const std::string& path) {
+	std::string newKey = bufferKeyFor(path);
+	if (!doc_.path().empty()) {
+		std::string curKey = bufferKeyFor(doc_.path());
+		if (curKey != newKey)
+			saveBufferState(curKey);
+	}
 	if (!doc_.load(path))
 		return false;
 	refreshExecutableMetadata();
 	resetAfterOpen();
+	// Register as the current open buffer (Tab cycling / Leave).
+	currentBufferKey_ = newKey;
+	saveBufferState(newKey);
 	// Remember for the Files dialog's FilHis (F9 inside Files) list.
-	std::string abs;
-	std::error_code ec;
-	fs::path ap = fs::absolute(fs::path(path), ec);
-	abs = ec ? path : ap.lexically_normal().string();
-	auto it = std::find(fileHistory_.begin(), fileHistory_.end(), abs);
+	auto it = std::find(fileHistory_.begin(), fileHistory_.end(), newKey);
 	if (it != fileHistory_.end())
 		fileHistory_.erase(it);
-	fileHistory_.insert(fileHistory_.begin(), abs);
+	fileHistory_.insert(fileHistory_.begin(), newKey);
 	if (fileHistory_.size() > 32)
 		fileHistory_.resize(32);
 	return true;
+}
+
+bool Editor::switchToBuffer(const std::string& key) {
+	auto it = buffers_.find(key);
+	if (it == buffers_.end())
+		return openFile(key);
+	if (key == currentBufferKey_)
+		return true;
+	if (!currentBufferKey_.empty())
+		saveBufferState(currentBufferKey_);
+	doc_ = it->second.doc;
+	cursor_ = it->second.cursor;
+	mode_ = it->second.mode;
+	topOffset_ = it->second.topOffset;
+	asciiFocus_ = it->second.asciiFocus;
+	refreshExecutableMetadata();
+	if (mode_ == Mode::Disasm)
+		disasmStartOffset_ = preferredDisasmStart();
+	editMode_ = false;
+	editSnapshot_.reset();
+	undoStack_.clear();
+	anchor_.reset();
+	pendingHex_.clear();
+	history_.clear();
+	colShift_ = 0;
+	dialog_ = Dialog::None;
+	dialogInput_.clear();
+	messageText_.clear();
+	clipboardRequest_.reset();
+	quitRequested_ = false;
+	currentBufferKey_ = key;
+	if (std::find(bufferOrder_.begin(), bufferOrder_.end(), key)
+		== bufferOrder_.end())
+		bufferOrder_.push_back(key);
+	clampCursor();
+	ensureVisible();
+	return true;
+}
+
+bool Editor::openOrSwitchToFile(const std::string& path) {
+	std::string key = bufferKeyFor(path);
+	if (key == currentBufferKey_) {
+		closeDialog();
+		return true;
+	}
+	if (buffers_.find(key) != buffers_.end()) {
+		if (!switchToBuffer(key))
+			return false;
+		closeDialog();
+		return true;
+	}
+	return openFile(path);
+}
+
+void Editor::leaveCurrentBuffer() {
+	// Alt+F10: close the current file buffer, fall to the next one
+	// (or an empty editor when none remain).
+	std::string leaving = currentBufferKey_;
+	if (leaving.empty()) {
+		message_ = "No file to leave";
+		return;
+	}
+	size_t idx = 0;
+	for (size_t i = 0; i < bufferOrder_.size(); ++i)
+		if (bufferOrder_[i] == leaving)
+			idx = i;
+	buffers_.erase(leaving);
+	bufferOrder_.erase(std::remove(bufferOrder_.begin(),
+		bufferOrder_.end(), leaving), bufferOrder_.end());
+	fileHistory_.erase(std::remove(fileHistory_.begin(),
+		fileHistory_.end(), leaving), fileHistory_.end());
+	markedHistory_.erase(std::remove(markedHistory_.begin(),
+		markedHistory_.end(), leaving), markedHistory_.end());
+	currentBufferKey_.clear();
+	if (bufferOrder_.empty()) {
+		doc_ = Document();
+		resetAfterOpen();
+		refreshExecutableMetadata();
+		message_ = "Buffer closed";
+		return;
+	}
+	std::string next = bufferOrder_[std::min(idx, bufferOrder_.size() - 1)];
+	doc_ = Document(); // so switchToBuffer does not re-save the leaving doc
+	switchToBuffer(next);
+	message_ = "Buffer closed";
+}
+
+void Editor::reloadCurrentFile() {
+	// Alt+F4 ReLoad / Ctrl+F4 ReRead: discard buffer edits, reload
+	// the file from disk.
+	if (doc_.path().empty()) {
+		message_ = "No file to reload";
+		return;
+	}
+	std::string path = doc_.path();
+	if (openFile(path)) {
+		saveBufferState(currentBufferKey_);
+		message_ = "Reloaded " + path;
+	} else {
+		showMessage("Cannot reload: " + path);
+	}
 }
 
 void Editor::refreshExecutableMetadata() {
@@ -296,6 +419,7 @@ void Editor::resetAfterOpen() {
 	asciiFocus_ = false;
 	anchor_.reset();
 	pendingHex_.clear();
+	colShift_ = 0;
 	editMode_ = false;
 	editSnapshot_.reset();
 	undoStack_.clear();
@@ -467,6 +591,7 @@ std::string Editor::dialogTitle() const {
 	case Dialog::FillBlock: return "Fill block";
 	case Dialog::ReadBlock: return "Read block";
 	case Dialog::InsertBytes: return "Insert bytes";
+	case Dialog::OffsetsTable: return "Offsets under cursor";
 	case Dialog::Message: return "xiew";
 	case Dialog::Help: return "Help";
 	case Dialog::Quit: return "Quit";
@@ -709,6 +834,25 @@ std::vector<FileEntry> Editor::fileList() const {
 }
 
 std::string Editor::dialogText() const {
+	if (dialog_ == Dialog::OffsetsTable) {
+		uint64_t value = 0;
+		size_t width = static_cast<size_t>(std::max(1, offsetsWinSize_));
+		for (size_t i = 0; i < width && cursor_ + i < doc_.size(); ++i)
+			value |= static_cast<uint64_t>(doc_.byteAt(cursor_ + i)) << (8 * i);
+		std::string out = "Value at cursor (" + std::to_string(width)
+			+ " bytes): " + hexU64(value, true) + "\n\n";
+		auto rows = offsetTableRows();
+		for (size_t i = 0; i < rows.size(); ++i) {
+			char buf[128];
+			std::snprintf(buf, sizeof(buf), "%c %-24s %s\n",
+				i == offsetsIndex_ ? '>' : ' ',
+				rows[i].first.c_str(),
+				hexOffset(rows[i].second).c_str());
+			out += buf;
+		}
+		out += "\nEnter go, Ctrl+Enter go reverse mode, Tab size, Esc close";
+		return out;
+	}
 	if (dialog_ == Dialog::Files) {
 		// F9 Files dialog (Hiew): name | size | Attr | Date | Time.
 		// Selected row carries a leading '>' marker (the frontend
@@ -719,10 +863,19 @@ std::string Editor::dialogText() const {
 		if (list.empty())
 			return filesHistoryMode_ ? "No file history\n"
 				: "(empty directory)\n";
-		auto row = [](const FileEntry& e, bool selected) {
+		auto row = [&](const FileEntry& e, bool selected) {
 			std::string name = e.name;
+			if (filesHistoryMode_ && !filesFullPath_) {
+				size_t slash = name.find_last_of("/\\");
+				if (slash != std::string::npos)
+					name = name.substr(slash + 1);
+			}
 			if (name.size() > 30)
 				name = name.substr(name.size() - 30);
+			bool marked = filesHistoryMode_
+				&& std::find(markedHistory_.begin(),
+					markedHistory_.end(), e.name)
+					!= markedHistory_.end();
 			std::string sizeText;
 			if (e.isUp)
 				sizeText = ">UP---DIR<";
@@ -732,7 +885,8 @@ std::string Editor::dialogText() const {
 				sizeText = std::to_string(e.size);
 			char buf[256];
 			std::snprintf(buf, sizeof(buf), "%c %-30s %12s %-4s %-10s %s\n",
-				selected ? '>' : ' ', name.c_str(), sizeText.c_str(),
+				selected ? '>' : (marked ? '*' : ' '),
+				name.c_str(), sizeText.c_str(),
 				e.attributes.c_str(), e.date.c_str(), e.time.c_str());
 			return std::string(buf);
 		};
@@ -916,7 +1070,8 @@ std::string Editor::dialogText() const {
 			"Ctrl+Enter / Shift+F7  Repeat search; Alt+F7 direction\n"
 			"F8     Headers/sections (ELF/PE); F8 then F5 = entry\n"
 			"Ctrl+F1  Cycle opcode size 16/32/64; Alt+F1 VA/offset\n"
-			"Shift+F9  Follow the offset under the cursor\n"
+			"Shift+F9  Offsets table under cursor; Shift+F10 go to it\n"
+			"Code branches: 1-9/A-Z follow annotated branch, 0 returns\n"
 			"Esc    Cancel / discard edit / quit (no timestamp update)\n"
 			"*      Mark block; Ctrl+* whole file; Alt+* resize; [ ] ends\n"
 			"Tab    Edit mode: hex/ascii (code: hex/asm) focus\n"
@@ -1103,7 +1258,7 @@ bool Editor::findCodeRef(bool fromCursor) {
 }
 
 bool Editor::followOffsetAtCursor() {
-	// Shift+F9: interpret the value at the cursor as an offset/VA
+	// Shift+F10 GoCurs: interpret the value at the cursor as an offset/VA
 	// and jump to it.
 	if (doc_.empty())
 		return false;
@@ -1133,6 +1288,26 @@ bool Editor::followOffsetAtCursor() {
 	}
 	message_ = "No offset to follow at cursor";
 	return false;
+}
+
+std::vector<std::pair<std::string, size_t>> Editor::offsetTableRows() const {
+	std::vector<std::pair<std::string, size_t>> rows;
+	if (doc_.empty())
+		return rows;
+	uint64_t value = 0;
+	size_t width = static_cast<size_t>(std::max(1, offsetsWinSize_));
+	for (size_t i = 0; i < width && cursor_ + i < doc_.size(); ++i)
+		value |= static_cast<uint64_t>(doc_.byteAt(cursor_ + i)) << (8 * i);
+	if (value < doc_.size())
+		rows.push_back({ "Offset " + hexOffset(static_cast<size_t>(value)),
+			static_cast<size_t>(value) });
+	if (executable_.valid()) {
+		if (auto off = addressToFileOffset(executable_, value))
+			rows.push_back({ "VA " + hexU64(value, true), *off });
+	}
+	if (rows.empty())
+		rows.push_back({ "No valid offset", cursor_ });
+	return rows;
 }
 
 namespace {
@@ -1384,6 +1559,7 @@ std::vector<LineView> Editor::visibleLines() {
 	if (mode_ == Mode::Disasm) {
 		ensureDisasmVisible();
 		auto entry = entryFileOffset();
+		std::vector<BranchMark> branches = visibleBranches();
 		for (int row = 0; row < visibleRows_; ++row) {
 			size_t index = topInstr_ + static_cast<size_t>(row);
 			if (index >= disasmCache_.size())
@@ -1396,6 +1572,17 @@ std::vector<LineView> Editor::visibleLines() {
 			line.disasm = instruction.mnemonic;
 			if (!instruction.operands.empty())
 				line.disasm += " " + instruction.operands;
+			for (const BranchMark& mark : branches) {
+				if (mark.instrOffset == instruction.offset) {
+					line.branchKey = mark.key;
+					line.branchUp = mark.target < instruction.offset;
+					// Hiew annotates branches " --<dir><key>".
+					line.disasm += std::string(" --")
+						+ (line.branchUp ? u8"\u2191" : u8"\u2193")
+						+ mark.key;
+					break;
+				}
+			}
 			{
 				char buf[4];
 				for (size_t b = 0; b < instruction.size; ++b) {
@@ -1417,14 +1604,18 @@ std::vector<LineView> Editor::visibleLines() {
 	}
 
 	for (int row = 0; row < visibleRows_; ++row) {
-		size_t offset = topOffset_ +
+		// Ctrl+Left/Right horizontal screen shift: rows start
+		// colShift_ bytes into each row and show correspondingly fewer.
+		size_t rowStart = topOffset_ +
 			static_cast<size_t>(row) * static_cast<size_t>(bytesPerRow_);
+		size_t offset = rowStart + std::min(colShift_,
+			static_cast<size_t>(std::max(0, bytesPerRow_ - 1)));
 		if (offset >= doc_.size())
 			break;
 		LineView line;
 		line.offset = offset;
 		line.address = displayAddressForOffset(offset);
-		line.length = std::min(static_cast<size_t>(bytesPerRow_),
+		line.length = std::min(static_cast<size_t>(bytesPerRow_) - colShift_,
 			doc_.size() - offset);
 		if (const SectionInfo* sec =
 			executable_.sectionForOffset(offset))
@@ -1607,6 +1798,13 @@ void Editor::ensureVisible() {
 		topOffset_ = row * bpr;
 	else if (row > lastRow)
 		topOffset_ = (row - static_cast<size_t>(visibleRows_) + 1) * bpr;
+	// Keep the cursor inside the horizontally shifted window.
+	size_t col = cursor_ % bpr;
+	size_t vis = bpr - std::min(colShift_, bpr - 1);
+	if (col < colShift_)
+		colShift_ = col;
+	else if (col >= colShift_ + vis)
+		colShift_ = col - vis + 1;
 }
 
 void Editor::moveBy(long long delta, const KeyEvent& event) {
@@ -1635,6 +1833,72 @@ void Editor::setCursorOffset(size_t offset) {
 	cursor_ = std::min(offset, doc_.size() - 1);
 	clearSelection();
 	ensureVisible();
+}
+
+void Editor::gotoPercent(double fraction) {
+	if (doc_.empty())
+		return;
+	double f = std::max(0.0, std::min(1.0, fraction));
+	setCursorOffset(static_cast<size_t>(
+		f * static_cast<double>(doc_.size() - 1)));
+}
+
+std::optional<size_t> Editor::branchTarget(const Instruction& ins) const {
+	if (!ins.valid || doc_.empty())
+		return std::nullopt;
+	const std::string& m = ins.mnemonic;
+	bool isBranch = m == "call" || m == "jmp"
+		|| (!m.empty() && m[0] == 'j')
+		|| m.rfind("loop", 0) == 0;
+	if (!isBranch)
+		return std::nullopt;
+	// Direct branches only: operand starts with an absolute 0x target
+	// (indirect/memory operands are displacements, not targets).
+	const std::string& ops = ins.operands;
+	size_t b = ops.find_first_not_of(" \t");
+	if (b == std::string::npos || (ops.compare(b, 2, "0x") != 0
+		&& ops.compare(b, 2, "0X") != 0))
+		return std::nullopt;
+	uint64_t va = 0;
+	for (size_t i = b + 2; i < ops.size(); ++i) {
+		char c = ops[i];
+		int digit;
+		if (c >= '0' && c <= '9')
+			digit = c - '0';
+		else if (c >= 'a' && c <= 'f')
+			digit = c - 'a' + 10;
+		else if (c >= 'A' && c <= 'F')
+			digit = c - 'A' + 10;
+		else
+			break;
+		va = va * 16 + static_cast<uint64_t>(digit);
+	}
+	if (executable_.valid()) {
+		if (auto off = addressToFileOffset(executable_, va))
+			return *off;
+		return std::nullopt;
+	}
+	if (va < doc_.size())
+		return static_cast<size_t>(va);
+	return std::nullopt;
+}
+
+std::vector<Editor::BranchMark> Editor::visibleBranches() {
+	std::vector<BranchMark> out;
+	if (mode_ != Mode::Disasm || doc_.empty() || visibleRows_ <= 0)
+		return out;
+	ensureDisasmVisible();
+	static const char* kKeys = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+	size_t ki = 0;
+	for (size_t idx = topInstr_;
+		idx < disasmCache_.size()
+		&& idx < topInstr_ + static_cast<size_t>(visibleRows_)
+		&& ki < 35;
+		++idx) {
+		if (auto t = branchTarget(disasmCache_[idx]))
+			out.push_back({ kKeys[ki++], disasmCache_[idx].offset, *t });
+	}
+	return out;
 }
 
 void Editor::setCursorRow(int visibleRow) {
@@ -2028,6 +2292,7 @@ void Editor::runSearch(const std::string& input) {
 	}
 	pushHistory(cursor_);
 	cursor_ = *found;
+	lastFoundOffset_ = *found;
 	clearSelection();
 	ensureVisible();
 	message_ = "Found at " + hexOffset(cursor_);
@@ -2105,6 +2370,7 @@ void Editor::runSearchAssembler(const std::string& input) {
 	}
 	pushHistory(cursor_);
 	cursor_ = *found;
+	lastFoundOffset_ = *found;
 	mode_ = Mode::Disasm;
 	disasmStartOffset_ = preferredDisasmStart();
 	disasmCache_.clear();
@@ -2414,7 +2680,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			const FileEntry& e = list[filesIndex_];
 			if (filesHistoryMode_) {
-				if (openFile(e.name))
+				if (openOrSwitchToFile(e.name))
 					message_ = "Opened " + e.name;
 				else
 					showMessage("Cannot open: " + e.name);
@@ -2430,7 +2696,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				loadFilesDir(target.string());
 				return;
 			}
-			if (openFile(target.string()))
+			if (openOrSwitchToFile(target.string()))
 				message_ = "Opened " + e.name;
 			else
 				showMessage("Cannot open: " + e.name);
@@ -2468,6 +2734,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			openDialog(Dialog::Help);
 			return;
 		case Key::F2:
+			if (filesHistoryMode_) {
+				filesFullPath_ = !filesFullPath_;
+				return;
+			}
 			filesShowHidden_ = !filesShowHidden_;
 			restoreFilesSelection(selName, selUp);
 			return;
@@ -2476,6 +2746,24 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		case Key::F5:
 		case Key::F6:
 		case Key::F7:
+			if (filesHistoryMode_ && event.key == Key::F5) {
+				// FilHis marks: F5 toggle, Ctrl+F5 all, Alt+F5 none.
+				if (event.ctrl) {
+					markedHistory_ = fileHistory_;
+				} else if (event.alt) {
+					markedHistory_.clear();
+				} else if (n) {
+					std::string key =
+						list[std::min(filesIndex_, n - 1)].name;
+					auto mit = std::find(markedHistory_.begin(),
+						markedHistory_.end(), key);
+					if (mit != markedHistory_.end())
+						markedHistory_.erase(mit);
+					else
+						markedHistory_.push_back(key);
+				}
+				return;
+			}
 			filesSort_ = event.key == Key::F3 ? 0
 				: event.key == Key::F4 ? 1
 				: event.key == Key::F5 ? 2
@@ -2483,6 +2771,38 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			restoreFilesSelection(selName, selUp);
 			return;
 		case Key::F8:
+			if (filesHistoryMode_) {
+				if (event.ctrl) {
+					fileHistory_.clear();
+					markedHistory_.clear();
+					filesIndex_ = 0;
+					return;
+				}
+				if (n) {
+					std::string key =
+						list[std::min(filesIndex_, n - 1)].name;
+					fileHistory_.erase(std::remove(
+						fileHistory_.begin(), fileHistory_.end(), key),
+						fileHistory_.end());
+					markedHistory_.erase(std::remove(
+						markedHistory_.begin(),
+						markedHistory_.end(), key),
+						markedHistory_.end());
+					if (key != currentBufferKey_) {
+						buffers_.erase(key);
+						bufferOrder_.erase(std::remove(
+							bufferOrder_.begin(),
+							bufferOrder_.end(), key),
+							bufferOrder_.end());
+					}
+					size_t nn = fileList().size();
+					if (nn)
+						filesIndex_ = std::min(filesIndex_, nn - 1);
+					else
+						filesIndex_ = 0;
+				}
+				return;
+			}
 			filesReverse_ = !filesReverse_;
 			restoreFilesSelection(selName, selUp);
 			return;
@@ -2599,6 +2919,14 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				: searchParity_ == 1 ? "UTF-16 odd offset"
 				: "UTF-16 any offset";
 			return;
+		case Key::F5:
+			if (lastFoundOffset_) {
+				closeDialog();
+				cursor_ = std::min(*lastFoundOffset_,
+					doc_.empty() ? 0 : doc_.size() - 1);
+				ensureVisible();
+			}
+			return;
 		case Key::F7: {
 			std::string input = dialogInput_;
 			closeDialog();
@@ -2607,6 +2935,50 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		}
 		default:
 			break;
+		}
+	}
+	if (dialog_ == Dialog::OffsetsTable) {
+		auto rows = offsetTableRows();
+		size_t n = rows.size();
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Tab:
+			offsetsWinSize_ = offsetsWinSize_ == 2 ? 4
+				: offsetsWinSize_ == 4 ? 8 : 2;
+			offsetsIndex_ = 0;
+			return;
+		case Key::Up:
+			if (n)
+				offsetsIndex_ = (offsetsIndex_ + n - 1) % n;
+			return;
+		case Key::Down:
+			if (n)
+				offsetsIndex_ = (offsetsIndex_ + 1) % n;
+			return;
+		case Key::Enter:
+		case Key::Backspace: {
+			if (n == 0)
+				return;
+			size_t target = rows[std::min(offsetsIndex_, n - 1)].second;
+			bool reverse = event.key == Key::Enter && event.ctrl;
+			closeDialog();
+			pushHistory(cursor_);
+			if (reverse) {
+				if (mode_ == Mode::Hex)
+					setMode(Mode::Disasm);
+				else if (mode_ == Mode::Disasm)
+					setMode(Mode::Hex);
+			}
+			cursor_ = std::min(target, doc_.empty() ? 0 : doc_.size() - 1);
+			clearSelection();
+			ensureVisible();
+			message_ = "Offset " + hexOffset(cursor_);
+			return;
+		}
+		default:
+			return;
 		}
 	}
 	if (dialog_ == Dialog::Goto && event.key == Key::PageDown
@@ -2755,6 +3127,19 @@ void Editor::handleKey(const KeyEvent& event) {
 		repeatSearch();
 		return;
 	}
+	if (event.ctrl && event.key == Key::Backspace) {
+		// Ctrl+BkSp: file history manager (Files dialog in FilHis mode).
+		std::error_code ec;
+		fs::path dir = doc_.path().empty()
+			? fs::current_path(ec)
+			: fs::absolute(fs::path(doc_.path()), ec).parent_path();
+		loadFilesDir(dir.string());
+		filesHistoryMode_ = true;
+		filesFullPath_ = true;
+		filesIndex_ = 0;
+		openDialog(Dialog::Files);
+		return;
+	}
 	if (editMode_) {
 		// Hiew edit-mode F-bar differs completely from read mode:
 		// 1Help 2Asm(code only) 3Undo 4Byte 5Word 6Dword 7Crypt
@@ -2863,7 +3248,9 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F4:
-		if (!event.ctrl && !event.alt && !event.shift) {
+		if (event.alt || event.ctrl) {
+			reloadCurrentFile(); // Alt+F4 ReLoad / Ctrl+F4 ReRead
+		} else if (!event.shift) {
 			sectionsDialogIndex_ = mode_ == Mode::Hex ? 0
 				: mode_ == Mode::Disasm ? 1 : 2;
 			openDialog(Dialog::ModeMenu);
@@ -2917,7 +3304,11 @@ void Editor::handleKey(const KeyEvent& event) {
 		return;
 	case Key::F9:
 		if (event.shift) {
-			followOffsetAtCursor();
+			// Shift+F9 OffTbl: table of offsets under the cursor.
+			offsetsWinSize_ = disasmMode_ == 64 ? 8
+				: disasmMode_ == 32 ? 4 : 2;
+			offsetsIndex_ = 0;
+			openDialog(Dialog::OffsetsTable);
 		} else {
 			// Hiew Files dialog (read mode): browse the current
 			// file's directory (or the working directory).
@@ -2931,8 +3322,13 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F10:
-		if (!event.ctrl && !event.alt && !event.shift)
+		if (event.shift) {
+			followOffsetAtCursor(); // Shift+F10 GoCurs
+		} else if (event.alt) {
+			leaveCurrentBuffer(); // Alt+F10 Leave
+		} else if (!event.ctrl) {
 			requestQuit();
+		}
 		return;
 	case Key::F11:
 		showMessage("HEM plugins are not supported yet");
@@ -2961,6 +3357,41 @@ void Editor::handleKey(const KeyEvent& event) {
 
 	if (doc_.empty())
 		return;
+
+	// Screen-shift navigation (Hiew): Ctrl+PgDn/PgUp scrolls the
+	// screen by one line; Ctrl+Right/Left shifts horizontally in
+	// Hex/Text and grows/shrinks the opcode column in Code.
+	if (event.ctrl && event.key == Key::PageDown) {
+		scrollLines(1);
+		return;
+	}
+	if (event.ctrl && event.key == Key::PageUp) {
+		scrollLines(-1);
+		return;
+	}
+	if (event.ctrl && (event.key == Key::Right || event.key == Key::Left)) {
+		int dir = event.key == Key::Right ? 1 : -1;
+		if (mode_ == Mode::Disasm) {
+			opcodePad_ = std::max(0, std::min(40, opcodePad_ + dir));
+			message_ = "Opcode show length +" + std::to_string(opcodePad_);
+		} else {
+			size_t bpr = static_cast<size_t>(bytesPerRow_);
+			long long ns = static_cast<long long>(colShift_) + dir * 4;
+			ns = std::max(0LL, std::min(ns, static_cast<long long>(bpr) - 1));
+			long long actual = ns - static_cast<long long>(colShift_);
+			if (actual != 0) {
+				colShift_ = static_cast<size_t>(ns);
+				size_t rowStart = (cursor_ / bpr) * bpr;
+				size_t rowEnd = std::min(rowStart + bpr, doc_.size()) - 1;
+				long long nc = static_cast<long long>(cursor_) + actual;
+				cursor_ = static_cast<size_t>(std::max(
+					static_cast<long long>(rowStart),
+					std::min(nc, static_cast<long long>(rowEnd))));
+				ensureVisible();
+			}
+		}
+		return;
+	}
 
 	if (event.ctrl && event.key == Key::Home) {
 		if (!event.shift)
@@ -3088,9 +3519,20 @@ void Editor::handleKey(const KeyEvent& event) {
 	}
 	case Key::Tab:
 		// Hiew: Tab switches the edit focus (hex pane <-> ascii pane;
-		// in code view between opcode hex and assembler text).
-		if (editMode_)
+		// in code view between opcode hex and assembler text). In
+		// read mode Tab opens the next file from the buffer list.
+		if (editMode_) {
 			asciiFocus_ = !asciiFocus_;
+		} else if (bufferOrder_.size() > 1) {
+			size_t idx = 0;
+			for (size_t i = 0; i < bufferOrder_.size(); ++i)
+				if (bufferOrder_[i] == currentBufferKey_)
+					idx = i;
+			std::string next =
+				bufferOrder_[(idx + 1) % bufferOrder_.size()];
+			if (switchToBuffer(next))
+				message_ = "File: " + baseName(doc_.path());
+		}
 		return;
 	case Key::Backspace:
 		if (editMode_) {
@@ -3227,6 +3669,37 @@ void Editor::handleKey(const KeyEvent& event) {
 				ensureVisible();
 			}
 			return;
+		}
+		if (mode_ == Mode::Disasm && !editMode_) {
+			// Hiew code-view branch keys: 1-9/A-Z follow the branch
+			// annotated on the visible page, 0 returns.
+			if (event.ch == U'0') {
+				if (!history_.empty()) {
+					cursor_ = std::min(history_.back(),
+						doc_.size() - 1);
+					history_.pop_back();
+					clearSelection();
+					ensureVisible();
+				}
+				return;
+			}
+			if ((event.ch >= U'1' && event.ch <= U'9')
+				|| (event.ch >= U'A' && event.ch <= U'Z')
+				|| (event.ch >= U'a' && event.ch <= U'z')) {
+				char32_t c = event.ch;
+				if (c >= U'a' && c <= U'z')
+					c = c - U'a' + U'A';
+				for (const BranchMark& mark : visibleBranches()) {
+					if (mark.key == static_cast<char>(c)) {
+						pushHistory(cursor_);
+						cursor_ = mark.target;
+						clearSelection();
+						ensureVisible();
+						break;
+					}
+				}
+				return;
+			}
 		}
 		handleCharInput(event);
 		return;

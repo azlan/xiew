@@ -11,7 +11,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -39,6 +41,7 @@ enum class Dialog {
 	FillBlock,
 	ReadBlock,
 	InsertBytes,
+	OffsetsTable,
 	Message,
 	Help,
 	Quit
@@ -67,6 +70,8 @@ struct LineView {
 	std::string text; // text mode only: the row's characters ('.' for non-printable)
 	std::string sectionName; // containing section, when known
 	bool isEntryPoint = false; // disasm mode: row is the executable entry
+	char branchKey = 0; // disasm: assigned branch shortcut ('1'..'9','A'..), 0 if none
+	bool branchUp = false; // disasm: branch target is above this instruction
 };
 
 class Editor {
@@ -148,6 +153,8 @@ public:
 	int searchParity() const { return searchParity_; } // -1 any, 0 even, 1 odd
 	bool displayVa() const { return displayVa_; }
 	bool insertMode() const { return insertMode_; } // Ins toggles insert/overwrite
+	int disasmOpcodePad() const { return opcodePad_; } // Ctrl+Left/Right in code view
+	size_t bufferCount() const { return bufferOrder_.size(); }
 
 	Dialog dialog() const { return dialog_; }
 	std::string dialogTitle() const;
@@ -194,6 +201,8 @@ public:
 	// Mouse support: the frontend maps pixels to a document offset (or,
 	// in disasm mode, to a visible row) and reports it here.
 	void setCursorOffset(size_t offset);
+	// PercentBar mouse navigation: jump to a fraction of the file.
+	void gotoPercent(double fraction);
 	void setAsciiFocus(bool ascii) { asciiFocus_ = ascii; }
 	void setCursorRow(int visibleRow);
 	void scrollLines(int delta);
@@ -267,6 +276,28 @@ private:
 	void deleteBlock(); // Shift+F2
 	void copyBlock(); // Shift+F5 (overwrite at cursor)
 	void moveBlock(); // Shift+F6 (copy + delete)
+	// Code-view branch keys: direct-branch target of an instruction
+	// and the assignments for the currently visible page.
+	struct BranchMark {
+		char key = 0;
+		size_t instrOffset = 0;
+		size_t target = 0;
+	};
+	std::optional<size_t> branchTarget(const Instruction& ins) const;
+	std::vector<BranchMark> visibleBranches();
+
+	// Multi-file buffers (Tab cycling, Alt+F10 Leave): switching
+	// files saves/restores per-file document + view state.
+	std::string bufferKeyFor(const std::string& path) const;
+	void saveBufferState(const std::string& key);
+	bool switchToBuffer(const std::string& key);
+	bool openOrSwitchToFile(const std::string& path);
+	void leaveCurrentBuffer();
+	void reloadCurrentFile();
+
+	// Shift+F9 offsets table under the cursor.
+	std::vector<std::pair<std::string, size_t>> offsetTableRows() const;
+
 	// Per-view bookmark stacks (max 8 each), Hiew '+'/'-'/Alt+digit.
 	std::vector<size_t>& bookmarks() {
 		return bookmarks_[mode_ == Mode::Hex ? 0
@@ -349,6 +380,26 @@ private:
 	bool filesHistoryMode_ = false; // F9 inside Files: recent-files list
 	std::string filesFilter_; // "*.txt"-style mask (see fileList())
 	std::vector<std::string> fileHistory_; // recently opened paths, newest first
+	std::vector<std::string> markedHistory_; // FilHis marks (F5/Ctrl+F5)
+	bool filesFullPath_ = true; // FilHis F2: full path vs basename rows
+
+	int opcodePad_ = 0; // Ctrl+Left/Right: extra opcode-column cells
+	size_t colShift_ = 0; // Ctrl+Left/Right in Hex/Text: first column shown
+	size_t offsetsIndex_ = 0; // Shift+F9 dialog selection
+	int offsetsWinSize_ = 4; // Shift+F9 value size under cursor (Tab cycles)
+	std::optional<size_t> lastFoundOffset_; // search-dialog F5 GoLast
+
+	// Open-file buffers for Tab cycling / Alt+F10 Leave.
+	struct BufferState {
+		Document doc;
+		size_t cursor = 0;
+		Mode mode = Mode::Hex;
+		size_t topOffset = 0;
+		bool asciiFocus = false;
+	};
+	std::map<std::string, BufferState> buffers_;
+	std::vector<std::string> bufferOrder_;
+	std::string currentBufferKey_;
 
 	std::string message_; // transient status-bar message
 	bool quitRequested_ = false;

@@ -106,7 +106,7 @@ until F3. Stray keystrokes must never corrupt bytes.
   sorted before files. Keys: Enter opens/enters/goes up, Esc closes,
   F2 toggles dotfiles, F3–F7 sort byName/byExt/byTime/Size/Unsort,
   F8 Revers, F9 FilHis (session recent-files, newest first, capped
-  32; opening replaces the document — still no multi-file buffers),
+  32; buffers are kept per file — see navigation below),
   F10 Filter prompt (`*.txt` suffix, trailing `*` prefix, else
   substring; dirs always pass). Selection is preserved across
   sort/hidden/reverse changes by entry name.
@@ -117,7 +117,8 @@ until F3. Stray keystrokes must never corrupt bytes.
   `F4` Mode menu, `F5` Goto (`Shift+F5` Copy block), `F6` DatRef/Refer
   (`Ctrl+F6` next, `Shift+F6` Move block), `F7` Search (`Shift+F7` /
   `Ctrl+Enter` repeat, `Alt+F7` direction), `F8` Headers (only for
-  ELF/PE), `F9` Files (`Shift+F9` follow offset at cursor), `F10`
+  ELF/PE), `F9` Files (`Shift+F9` offsets table, `Shift+F10` follow
+  offset at cursor), `F10`
   Quit, `Ctrl+C` copy block as hex. Modified variants must dispatch
   to their own actions — never fall through to the plain-F-key action.
 - `F6` refs are best-effort byte scans: DatRef searches for the
@@ -147,6 +148,21 @@ until F3. Stray keystrokes must never corrupt bytes.
   Backspace back-jump `history_`: `+` saves, `-` restores the current
   bookmark, `Alt+1..8` jumps by number, `Alt+-` deletes current,
   `Alt+0` clears. The top-bar dashes show the current view's stack.
+- Navigation extras: code-view branch keys `1`–`9`/`A`–`Z` follow
+  the branch annotated `--↓n`/`--↑n` on the visible page (`0`
+  returns via the back-jump stack; assignments are per visible page
+  via `visibleBranches()`); `Shift+F9` offsets table (Tab cycles
+  value size 2/4/8, Enter go, Ctrl+Enter go in reverse view);
+  screen shifts `Ctrl+PgDn`/`Ctrl+PgUp` (±1 line) and
+  `Ctrl+Right`/`Ctrl+Left` (Hex/Text horizontal shift with cursor,
+  Code opcode-column pad). Multi-file buffers: every opened file is
+  a buffer (document+cursor+view saved on switch), read-mode `Tab`
+  cycles them, `Ctrl+BkSp` opens the FilHis manager (F2 path toggle,
+  F5/Ctrl+F5/Alt+F5 marks, F8 delete entry, Ctrl+F8 clear),
+  `Alt+F10` closes the current buffer, `Alt+F4`/`Ctrl+F4` reloads
+  from disk. Mouse: PercentBar click = percent goto
+  (`gotoPercent`), wheel on it = page up/down, wheel click = BkSp,
+  double-click = mark block.
 - F8 header dialog pages: fields (0), sections (F6 → page 1), PE
   imports (F7 → page 2, sort F3/F4/F5, DLLs-only toggle F7). Inside
   F8: `F5` = entry point jump (the `F8`+`F5` idiom), `F3` = edit
@@ -167,7 +183,9 @@ until F3. Stray keystrokes must never corrupt bytes.
   `/` in code view resyncs decoding at the cursor.
 - Navigation in code view is by instruction, not byte (arrows =
   ±1 instruction, PgUp/PgDn = a page, Home/End first/last) — byte
-  movement lands mid-instruction.
+  movement lands mid-instruction. Branch keys are assigned per
+  visible page in row order (`1`–`9`, then `A`–`Z`); direct branches
+  only (absolute `0x…` operands).
 - Arch (x86 vs x86-64) comes from the parsed executable; raw files
   keep the previous mode, overridable with Ctrl+F1 (16/32/64). F3
   edit works in disasm view for opcode-hex bytes (assembler text
@@ -175,15 +193,14 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-Inline assembler (code-view Asm focus is state only), branch-key
-following (`1`–`9`/`A` in code view), names/comments persistence
-(`F12` shows "not supported yet"; `;`/`Shift+F12` unwired),
-calculator, macros, Crypt (edit-mode `F7` shows "not supported yet"),
-strings dialog (`Alt+F6`), HEM plugins (`F11` message only),
-multi-file buffers / `Tab` cycling in read mode (Files FilHis is a
-recent-files list that *replaces* the document), block colours,
-`/oc=oep`-style switches, Ctrl+F3 search-and-replace, Ctrl+F5 goto
-origin, and Shift+F1 architecture selection (x86 family only).
+Inline assembler (code-view Asm focus is state only),
+names/comments persistence (`F12` shows "not supported yet";
+`;`/`Shift+F12` unwired), calculator, macros, Crypt (edit-mode `F7`
+shows "not supported yet"), strings dialog (`Alt+F6`), HEM plugins
+(`F11` message only), block colours, `/oc=oep`-style switches,
+Ctrl+F3 search-and-replace, Ctrl+F5 goto origin, Ctrl+F11/F12
+command-line file cycling (single-file argv only), and Shift+F1
+architecture selection (x86 family only).
 
 ## Conventions
 
