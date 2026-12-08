@@ -432,6 +432,174 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 	return info;
 }
 
+// --- DOS MZ --------------------------------------------------------------
+
+ExecutableInfo parseMz(const std::vector<uint8_t>& d) {
+	ExecutableInfo info;
+	info.format = ExecutableFormat::Mz;
+	info.isLittleEndian = true;
+	if (!rangeOk(d, 0, 28))
+		return info;
+	auto u16 = [&](size_t off) { return read16(d, off, true); };
+	uint16_t bytesLastPage = u16(2);
+	uint16_t pages = u16(4);
+	uint16_t relocCount = u16(6);
+	uint16_t headerParas = u16(8);
+	uint16_t minAlloc = u16(10);
+	uint16_t maxAlloc = u16(12);
+	uint16_t ss = u16(14);
+	uint16_t sp = u16(16);
+	uint16_t checksum = u16(18);
+	uint16_t ip = u16(20);
+	uint16_t cs = u16(22);
+	uint16_t relocOff = u16(24);
+	uint16_t overlayNum = u16(26);
+	size_t headerBytes = static_cast<size_t>(headerParas) * 16;
+	size_t entryOff = headerBytes + static_cast<size_t>(cs) * 16 + ip;
+	info.entryPoint = entryOff < d.size() ? entryOff : 0;
+	info.description = "MZ executable";
+	auto add = [](std::vector<HeaderField>& cols, const char* label,
+		const std::string& value) {
+		cols.push_back({ label, value });
+	};
+	add(info.headerLeft, "Bytes in last page", hexU(bytesLastPage, 4));
+	add(info.headerRight, "Pages", hexU(pages, 4));
+	add(info.headerLeft, "Relocations", hexU(relocCount, 4));
+	add(info.headerRight, "Header size", hexU(headerParas, 4));
+	add(info.headerLeft, "Min alloc", hexU(minAlloc, 4));
+	add(info.headerRight, "Max alloc", hexU(maxAlloc, 4));
+	add(info.headerLeft, "SS", hexU(ss, 4));
+	add(info.headerRight, "SP", hexU(sp, 4));
+	add(info.headerLeft, "Checksum", hexU(checksum, 4));
+	add(info.headerRight, "IP", hexU(ip, 4));
+	add(info.headerLeft, "CS", hexU(cs, 4));
+	add(info.headerRight, "Reloc table off", hexU(relocOff, 4));
+	add(info.headerLeft, "Overlay number", hexU(overlayNum, 4));
+	add(info.headerRight, "Header bytes", hexU(headerBytes, 8));
+	SectionInfo sec;
+	sec.name = "IMAGE";
+	sec.virtualAddress = 0;
+	sec.virtualSize = d.size();
+	sec.fileOffset = 0;
+	sec.fileSize = d.size();
+	sec.readable = true;
+	info.sections.push_back(sec);
+	if (pages) {
+		size_t total = bytesLastPage
+			? (static_cast<size_t>(pages) - 1) * 512 + bytesLastPage
+			: static_cast<size_t>(pages) * 512;
+		if (total > 0 && total < d.size()) {
+			info.overlayOffset = total;
+			info.description += " (overlay)";
+		}
+	}
+	return info;
+}
+
+// --- Mach-O --------------------------------------------------------------
+
+ExecutableInfo parseMachO(const std::vector<uint8_t>& d) {
+	ExecutableInfo info;
+	info.format = ExecutableFormat::MachO;
+	// Fat binaries: record the arch count and stop (single-arch only).
+	if (d.size() >= 8 && d[0] == 0xCA && d[1] == 0xFE) {
+		info.description = "Mach-O fat binary";
+		info.headerLeft.push_back(
+			{ "Architectures", std::to_string(read32(d, 4, false)) });
+		return info;
+	}
+	bool be = d[0] == 0xFE && d[1] == 0xED;
+	bool little = !be;
+	bool is64 = d[3] == 0xCF || d[0] == 0xCF; // BE64 / LE64 magic
+	info.is64Bit = is64;
+	info.isLittleEndian = little;
+	size_t headerSize = is64 ? 32 : 28;
+	if (!rangeOk(d, 0, headerSize)) {
+		info.description = "Mach-O executable";
+		return info;
+	}
+	uint32_t cpuType = read32(d, 4, little);
+	uint32_t cpuSub = read32(d, 8, little);
+	uint32_t fileType = read32(d, 12, little);
+	uint32_t ncmds = read32(d, 16, little);
+	uint32_t sizeofcmds = read32(d, 20, little);
+	uint32_t flags = read32(d, 24, little);
+	info.arch = cpuType == 7 ? Arch::X86
+		: cpuType == 0x01000007 ? Arch::X86_64 : Arch::Unknown;
+	info.description = is64 ? "Mach-O 64 executable" : "Mach-O 32 executable";
+	auto add = [](std::vector<HeaderField>& cols, const char* label,
+		const std::string& value) {
+		cols.push_back({ label, value });
+	};
+	add(info.headerLeft, "CPU type", hexU(cpuType, 8));
+	add(info.headerRight, "Subtype", hexU(cpuSub, 8));
+	add(info.headerLeft, "File type", hexU(fileType, 4));
+	add(info.headerRight, "Load commands", hexU(ncmds, 4));
+	add(info.headerLeft, "Commands size", hexU(sizeofcmds, 8));
+	add(info.headerRight, "Flags", hexU(flags, 8));
+	uint64_t entryFileOff = 0;
+	size_t off = headerSize;
+	size_t cmdEnd = std::min(d.size(), headerSize + sizeofcmds);
+	for (uint32_t i = 0; i < ncmds && off + 8 <= cmdEnd; ++i) {
+		uint32_t cmd = read32(d, off, little);
+		uint32_t cmdsize = read32(d, off + 4, little);
+		if (cmdsize < 8)
+			break;
+		if (is64 && cmd == 0x19 && rangeOk(d, off, 72)) { // LC_SEGMENT_64
+			SectionInfo sec;
+			sec.name = fixedString(d, off + 8, 16);
+			if (sec.name.empty())
+				sec.name = "SEG";
+			sec.virtualAddress = read64(d, off + 24, little);
+			sec.virtualSize = read64(d, off + 32, little);
+			sec.fileOffset = static_cast<size_t>(read64(d, off + 40, little));
+			uint64_t filesz = read64(d, off + 48, little);
+			uint32_t initprot = read32(d, off + 60, little);
+			sec.writable = (initprot & 0x2) != 0;
+			sec.executable = (initprot & 0x4) != 0;
+			sec.readable = (initprot & 0x1) != 0;
+			if (sec.fileOffset < d.size())
+				sec.fileSize = static_cast<size_t>(std::min<uint64_t>(
+					filesz, d.size() - sec.fileOffset));
+			if (sec.fileSize > 0 || sec.virtualSize > 0)
+				info.sections.push_back(sec);
+		} else if (!is64 && cmd == 0x1 && rangeOk(d, off, 56)) { // LC_SEGMENT
+			SectionInfo sec;
+			sec.name = fixedString(d, off + 8, 16);
+			if (sec.name.empty())
+				sec.name = "SEG";
+			sec.virtualAddress = read32(d, off + 24, little);
+			sec.virtualSize = read32(d, off + 28, little);
+			sec.fileOffset = read32(d, off + 32, little);
+			uint32_t filesz = read32(d, off + 36, little);
+			uint32_t initprot = read32(d, off + 44, little);
+			sec.writable = (initprot & 0x2) != 0;
+			sec.executable = (initprot & 0x4) != 0;
+			sec.readable = (initprot & 0x1) != 0;
+			if (sec.fileOffset < d.size())
+				sec.fileSize = std::min<size_t>(filesz,
+					d.size() - sec.fileOffset);
+			if (sec.fileSize > 0 || sec.virtualSize > 0)
+				info.sections.push_back(sec);
+		} else if (cmd == 0x80000028 && rangeOk(d, off, 24)) { // LC_MAIN
+			entryFileOff = read64(d, off + 8, little);
+		}
+		off += cmdsize;
+	}
+	if (entryFileOff) {
+		uint64_t va = entryFileOff;
+		for (const SectionInfo& sec : info.sections) {
+			if (entryFileOff >= sec.fileOffset
+				&& entryFileOff < sec.fileOffset + sec.fileSize) {
+				va = sec.virtualAddress + (entryFileOff - sec.fileOffset);
+				break;
+			}
+		}
+		info.entryPoint = va;
+	}
+	return info;
+}
+
 // --- PE/COFF -------------------------------------------------------------
 
 ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
@@ -877,6 +1045,15 @@ ExecutableInfo parseExecutable(const std::vector<uint8_t>& data) {
 		uint32_t peOff = read32(data, 0x3c, true);
 		return parsePe(data, static_cast<size_t>(peOff) + 4);
 	}
+	if (data.size() >= 4
+		&& (((data[0] == 0xCE || data[0] == 0xCF) && data[1] == 0xFA
+				&& data[2] == 0xED && (data[3] == 0xFE || data[3] == 0xCF))
+			|| (data[0] == 0xFE && data[1] == 0xED && data[2] == 0xFA
+				&& (data[3] == 0xCE || data[3] == 0xCF))
+			|| (data[0] == 0xCA && data[1] == 0xFE)))
+		return parseMachO(data);
+	if (data.size() >= 28 && data[0] == 'M' && data[1] == 'Z')
+		return parseMz(data);
 	if (looksLikeCoff(data))
 		return parsePe(data, 0);
 	return empty;
