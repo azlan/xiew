@@ -182,6 +182,64 @@ int main() {
 		CHECK(ev.size() == 1 && ev[0].isMouse &&
 			ev[0].mouse.button == 2, "SGR right press");
 	}
+	{ // Kitty CSI u: plain/shifted chars, keypad, functional keys
+		InputParser p;
+		auto ev = feed(p, "\x1b[97u"); // a
+		CHECK(ev.size() == 1 && isChar(ev[0], U'a') &&
+			!ev[0].key.alt && !ev[0].key.ctrl, "kitty plain a");
+		ev = feed(p, "\x1b[97:65;2u"); // Shift+A (alternate key)
+		CHECK(ev.size() == 1 && isChar(ev[0], U'A') &&
+			ev[0].key.shift, "kitty Shift+A uses alternate");
+		ev = feed(p, "\x1b[99;5u"); // Ctrl+C
+		CHECK(ev.size() == 1 && isChar(ev[0], U'c') &&
+			ev[0].key.ctrl, "kitty ctrl+c");
+		CHECK(isKey(feed(p, "\x1b[13u")[0], Key::Enter),
+			"kitty Enter");
+		CHECK(isKey(feed(p, "\x1b[127u")[0], Key::Backspace),
+			"kitty Backspace");
+		CHECK(isKey(feed(p, "\x1b[27u")[0], Key::Escape),
+			"kitty Escape");
+		ev = feed(p, "\x1b[57400u"); // KP_1
+		CHECK(ev.size() == 1 && isChar(ev[0], U'1'), "kitty KP_1");
+		CHECK(isKey(feed(p, "\x1b[57414u")[0], Key::Enter),
+			"kitty KP_ENTER");
+	}
+	{ // Kitty modifier-only events (press/release) drive bar state
+		InputParser p;
+		auto ev = feed(p, "\x1b[57443;3:1u"); // Alt_L press
+		CHECK(ev.size() == 1 && ev[0].isKittyModifier &&
+			ev[0].modifierKind == 2 && ev[0].key.alt &&
+			ev[0].key.pressed && !ev[0].key.repeat,
+			"kitty Alt_L press");
+		ev = feed(p, "\x1b[57443;1:3u"); // Alt_L release
+		CHECK(ev.size() == 1 && ev[0].isKittyModifier &&
+			!ev[0].key.alt && !ev[0].key.pressed,
+			"kitty Alt_L release");
+		ev = feed(p, "\x1b[57441;2:2u"); // Shift_L repeat
+		CHECK(ev.size() == 1 && ev[0].isKittyModifier &&
+			ev[0].modifierKind == 0 && ev[0].key.shift &&
+			ev[0].key.repeat, "kitty Shift_L repeat");
+		ev = feed(p, "\x1b[57448;5:1u"); // Right Ctrl press
+		CHECK(ev.size() == 1 && ev[0].isKittyModifier &&
+			ev[0].modifierKind == 1 && ev[0].key.ctrl,
+			"kitty Right Ctrl press");
+	}
+	{ // Kitty query response is not a key event
+		InputParser p;
+		auto ev = feed(p, "\x1b[?15u");
+		CHECK(ev.size() == 1 && ev[0].isKittyQuery &&
+			ev[0].kittyFlags == 15, "kitty query response");
+	}
+	{ // Event types on legacy letter/tilde forms (flag 2)
+		InputParser p;
+		auto ev = feed(p, "\x1b[1;5:3A"); // Ctrl+Up release
+		CHECK(ev.size() == 1 && !ev[0].isMouse &&
+			ev[0].key.key == Key::Up && ev[0].key.ctrl &&
+			!ev[0].key.pressed, "legacy Ctrl+Up release");
+		ev = feed(p, "\x1b[1;1:2P"); // F1 repeat
+		CHECK(ev.size() == 1 && isKey(ev[0], Key::F1) &&
+			ev[0].key.repeat, "legacy F1 repeat");
+	}
 	{ // bracketed paste markers are consumed, content passes through
 		InputParser p;
 		auto ev = feed(p, "\x1b[200~ab\x1b[201~");

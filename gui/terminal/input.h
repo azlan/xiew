@@ -31,6 +31,11 @@ struct InputEvent {
 	bool isMouse = false;
 	xiew::KeyEvent key;
 	MouseEvent mouse;
+	// Kitty keyboard protocol (CSI u) extras:
+	bool isKittyQuery = false; // terminal replied to CSI ? u
+	int kittyFlags = 0; // flags from that reply
+	bool isKittyModifier = false; // event for a modifier key itself
+	int modifierKind = -1; // 0=shift, 1=ctrl, 2=alt, 3=super
 };
 
 class InputParser {
@@ -69,6 +74,8 @@ private:
 		std::vector<InputEvent>& out);
 	void finishCsi(uint8_t finalByte, std::vector<InputEvent>& out);
 	void finishMouseCsi(uint8_t finalByte, std::vector<InputEvent>& out);
+	void finishKittyU(std::vector<InputEvent>& out, bool alt, bool ctrl,
+		bool shift, int eventType);
 };
 
 } // namespace xiewterm

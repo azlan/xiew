@@ -228,33 +228,79 @@ void InputParser::finishCsi(uint8_t finalByte,
 	}
 	bool alt = altPending_;
 	altPending_ = false;
-	if (linuxF_ && finalByte >= 'A' && finalByte <= 'E') {
-		emitKey(out, static_cast<xiew::Key>(
-			static_cast<int>(xiew::Key::F1) +
-			(finalByte - 'A')), alt, false, false);
+	// Split fields on ';', subfields on ':' (Kitty CSI u form:
+	// keycode[:alt[:base]] ; modifiers[:event] ; text). The event
+	// subfield (1=press, 2=repeat, 3=release) also applies to the
+	// legacy letter/tilde finals when REPORT_EVENT_TYPES is on.
+	std::vector<std::vector<int>> fields;
+	{
+		size_t start = 0;
+		while (start <= csiParams_.size()) {
+			size_t semi = csiParams_.find(';', start);
+			std::string field = csiParams_.substr(start,
+				semi == std::string::npos
+					? std::string::npos : semi - start);
+			std::vector<int> subs;
+			size_t s2 = 0;
+			while (s2 <= field.size()) {
+				size_t colon = field.find(':', s2);
+				std::string part = field.substr(s2,
+					colon == std::string::npos
+						? std::string::npos
+						: colon - s2);
+				subs.push_back(
+					part.empty() ? 0 : std::atoi(part.c_str()));
+				if (colon == std::string::npos)
+					break;
+				s2 = colon + 1;
+			}
+			fields.push_back(std::move(subs));
+			if (semi == std::string::npos)
+				break;
+			start = semi + 1;
+		}
+	}
+	int first = (!fields.empty() && !fields[0].empty())
+		? fields[0][0] : 0;
+	int modParam = (fields.size() >= 2 && !fields[1].empty())
+		? fields[1][0] : 1;
+	int eventType = (fields.size() >= 2 && fields[1].size() >= 2)
+		? fields[1][1] : 1;
+	if (eventType < 1 || eventType > 3)
+		eventType = 1;
+	Mods mods = modsFromParam(modParam);
+	mods.alt = mods.alt || alt;
+	auto emitMapped = [&](xiew::Key k, bool shiftFlag) {
+		emitKey(out, k, mods.alt, mods.ctrl, shiftFlag);
+		out.back().key.pressed = eventType != 3;
+		out.back().key.repeat = eventType == 2;
+	};
+	if (finalByte == 'u') {
+		finishKittyU(out, mods.alt, mods.ctrl, mods.shift, eventType);
 		return;
 	}
-	std::vector<int> p = splitParams(csiParams_);
-	int first = p.empty() ? 0 : p[0];
-	Mods mods = modsFromParam(p.size() >= 2 ? p[1] : 1);
-	mods.alt = mods.alt || alt;
+	if (linuxF_ && finalByte >= 'A' && finalByte <= 'E') {
+		emitMapped(static_cast<xiew::Key>(
+			static_cast<int>(xiew::Key::F1) +
+			(finalByte - 'A')), false);
+		return;
+	}
 	switch (finalByte) {
-	case 'A': emitKey(out, xiew::Key::Up, mods.alt, mods.ctrl, mods.shift); return;
-	case 'B': emitKey(out, xiew::Key::Down, mods.alt, mods.ctrl, mods.shift); return;
-	case 'C': emitKey(out, xiew::Key::Right, mods.alt, mods.ctrl, mods.shift); return;
-	case 'D': emitKey(out, xiew::Key::Left, mods.alt, mods.ctrl, mods.shift); return;
-	case 'H': emitKey(out, xiew::Key::Home, mods.alt, mods.ctrl, mods.shift); return;
-	case 'F': emitKey(out, xiew::Key::End, mods.alt, mods.ctrl, mods.shift); return;
-	case 'E': emitKey(out, xiew::Key::Other, mods.alt, mods.ctrl, mods.shift); return;
+	case 'A': emitMapped(xiew::Key::Up, mods.shift); return;
+	case 'B': emitMapped(xiew::Key::Down, mods.shift); return;
+	case 'C': emitMapped(xiew::Key::Right, mods.shift); return;
+	case 'D': emitMapped(xiew::Key::Left, mods.shift); return;
+	case 'H': emitMapped(xiew::Key::Home, mods.shift); return;
+	case 'F': emitMapped(xiew::Key::End, mods.shift); return;
+	case 'E': emitMapped(xiew::Key::Other, mods.shift); return;
 	case 'Z':
-		emitKey(out, xiew::Key::Tab, mods.alt, mods.ctrl, true);
+		emitMapped(xiew::Key::Tab, true);
 		return;
 	case 'P': case 'Q': case 'R': case 'S':
 		if (first == 0 || first == 1)
-			emitKey(out, static_cast<xiew::Key>(
+			emitMapped(static_cast<xiew::Key>(
 				static_cast<int>(xiew::Key::F1) +
-				(finalByte - 'P')),
-				mods.alt, mods.ctrl, mods.shift);
+				(finalByte - 'P')), mods.shift);
 		return;
 	case '~': {
 		if (first == 200) { pasteMode_ = true; return; }
@@ -281,12 +327,122 @@ void InputParser::finishCsi(uint8_t finalByte,
 		case 24: k = xiew::Key::F12; break;
 		default: return; // unknown tilde code: ignore
 		}
-		emitKey(out, k, mods.alt, mods.ctrl, mods.shift);
+		emitMapped(k, mods.shift);
 		return;
 	}
 	default:
 		return; // unknown final byte: ignore
 	}
+}
+
+void InputParser::finishKittyU(std::vector<InputEvent>& out, bool alt,
+	bool ctrl, bool shift, int eventType) {
+	// Terminal reply to CSI ? u: CSI ?<flags>u.
+	if (!csiParams_.empty() && csiParams_[0] == '?') {
+		InputEvent ev;
+		ev.isKittyQuery = true;
+		ev.kittyFlags = std::atoi(csiParams_.c_str() + 1);
+		out.push_back(ev);
+		return;
+	}
+	// Re-split field 1 for keycode/alternate subfields.
+	std::vector<int> codes;
+	{
+		std::string field1 = csiParams_.substr(0,
+			csiParams_.find(';'));
+		size_t start = 0;
+		while (start <= field1.size()) {
+			size_t colon = field1.find(':', start);
+			std::string part = field1.substr(start,
+				colon == std::string::npos
+					? std::string::npos : colon - start);
+			codes.push_back(
+				part.empty() ? 0 : std::atoi(part.c_str()));
+			if (colon == std::string::npos)
+				break;
+			start = colon + 1;
+		}
+	}
+	int code = codes.empty() ? 0 : codes[0];
+	auto applyEvent = [&](InputEvent& ev) {
+		ev.key.pressed = eventType != 3;
+		ev.key.repeat = eventType == 2;
+	};
+	// Modifier keys themselves (REPORT_ALL_KEYS): surface as
+	// dedicated events so the frontend can track held state even
+	// for a bare modifier tap (legacy terminals send nothing).
+	int modKind = -1;
+	switch (code) {
+	case 57441: case 57447: modKind = 0; break; // Shift L/R
+	case 57442: case 57448: modKind = 1; break; // Ctrl L/R
+	case 57443: case 57449: case 57453: modKind = 2; break; // Alt (+ISO3)
+	case 57444: case 57450: modKind = 3; break; // Super L/R
+	default: break;
+	}
+	if (modKind >= 0) {
+		InputEvent ev;
+		ev.isKittyModifier = true;
+		ev.modifierKind = modKind;
+		ev.key.key = xiew::Key::Other;
+		ev.key.alt = alt;
+		ev.key.ctrl = ctrl;
+		ev.key.shift = shift;
+		applyEvent(ev);
+		out.push_back(ev);
+		return;
+	}
+	auto emitKeyEv = [&](xiew::Key k) {
+		emitKey(out, k, alt, ctrl, shift);
+		applyEvent(out.back());
+	};
+	auto emitCharEv = [&](char32_t cp) {
+		emitChar(out, cp, alt, ctrl, shift);
+		applyEvent(out.back());
+	};
+	switch (code) {
+	case 27: emitKeyEv(xiew::Key::Escape); return;
+	case 13: emitKeyEv(xiew::Key::Enter); return;
+	case 9: emitKeyEv(xiew::Key::Tab); return;
+	case 127: emitKeyEv(xiew::Key::Backspace); return;
+	case 57414: emitKeyEv(xiew::Key::Enter); return; // KP_ENTER
+	case 57417: emitKeyEv(xiew::Key::Left); return;
+	case 57418: emitKeyEv(xiew::Key::Right); return;
+	case 57419: emitKeyEv(xiew::Key::Up); return;
+	case 57420: emitKeyEv(xiew::Key::Down); return;
+	case 57421: emitKeyEv(xiew::Key::PageUp); return;
+	case 57422: emitKeyEv(xiew::Key::PageDown); return;
+	case 57423: emitKeyEv(xiew::Key::Home); return;
+	case 57424: emitKeyEv(xiew::Key::End); return;
+	case 57425: emitKeyEv(xiew::Key::Insert); return;
+	case 57426: emitKeyEv(xiew::Key::Delete); return;
+	default: break;
+	}
+	if (code >= 57399 && code <= 57408) {
+		emitCharEv(static_cast<char32_t>(U'0' + (code - 57399)));
+		return;
+	}
+	switch (code) {
+	case 57409: emitCharEv(U'.'); return;
+	case 57410: emitCharEv(U'/'); return;
+	case 57411: emitCharEv(U'*'); return;
+	case 57412: emitCharEv(U'-'); return;
+	case 57413: emitCharEv(U'+'); return;
+	case 57415: emitCharEv(U'='); return;
+	case 57416: emitCharEv(U','); return;
+	default: break;
+	}
+	if (code <= 0) {
+		emitKeyEv(xiew::Key::Other);
+		return;
+	}
+	// Printable/Unicode key: prefer the shifted alternate key
+	// subfield when Shift is held, else uppercase ASCII letters.
+	char32_t cp = static_cast<char32_t>(code);
+	if (shift && codes.size() > 1 && codes[1] > 0)
+		cp = static_cast<char32_t>(codes[1]);
+	else if (shift && cp >= U'a' && cp <= U'z')
+		cp = static_cast<char32_t>(cp - U'a' + U'A');
+	emitCharEv(cp);
 }
 
 static xiew::Key ss3Key(uint8_t b) {
