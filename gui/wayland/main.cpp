@@ -73,10 +73,6 @@ struct App {
 	int lastClickY = 0;
 };
 
-char asciiGlyph(uint8_t byte) {
-	return byte >= 0x20 && byte < 0x7f ? static_cast<char>(byte) : '.';
-}
-
 char hexDigitChar(unsigned int nibble) {
 	return nibble < 10 ? static_cast<char>('0' + nibble)
 		: static_cast<char>('A' + nibble - 10);
@@ -440,7 +436,8 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			} else if (app.editor.isSelected(offset)) {
 				paintSelection(cellX, cellX + 1);
 			}
-			char glyph[2] = { asciiGlyph(app.editor.byteAt(offset)), '\0' };
+			std::string glyph = app.editor.xlatGlyph(
+				app.editor.byteAt(offset));
 			drawText(cr, cellX * app.cellW, rowBottom - 5, glyph,
 				kFgR, kFgG, kFgB);
 		}
@@ -528,6 +525,7 @@ void drawDialog(App& app, cairo_t* cr) {
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
 		dialog == Dialog::Names || dialog == Dialog::Strings ||
 		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
+		dialog == Dialog::Xlat || dialog == Dialog::BlockColor ||
 		isFiles;
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();

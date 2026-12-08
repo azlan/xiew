@@ -62,6 +62,10 @@ enum class Dialog {
 	MacroManager,
 	MacroPrompt,
 	MacroFile,
+	Xlat,
+	BlockColor,
+	DeviceInput,
+	NewFile,
 	Message,
 	Help,
 	Quit
@@ -202,6 +206,10 @@ public:
 	int searchParity() const { return searchParity_; } // -1 any, 0 even, 1 odd
 	bool displayVa() const { return displayVa_; }
 	bool insertMode() const { return insertMode_; } // Ins toggles insert/overwrite
+	bool textWrap() const { return textWrap_; }
+	int textLineFeedMode() const { return lineFeedMode_; } // 0 LF, 1 CRLF, 2 CR
+	int xlatIndex() const { return xlatIndex_; }
+	std::string xlatGlyph(uint8_t byte) const;
 	int disasmOpcodePad() const { return opcodePad_; } // Ctrl+Left/Right in code view
 	size_t bufferCount() const { return bufferOrder_.size(); }
 
@@ -359,6 +367,17 @@ private:
 	bool loadMacroFromText(int idx, const std::string& path);
 	std::vector<ExportInfo> visibleExports() const;
 	std::vector<size_t> importOrder() const; // imports[] indices, sorted+filtered
+	// Block colours (Alt+M): coloured ranges persist in a
+	// "<path>.cmarkers" sidecar and per buffer.
+	struct BlockColor {
+		size_t lo = 0, hi = 0;
+		int color = 0;
+	};
+	int blockColorAt(size_t offset) const;
+	void applyBlockColor(int color);
+	void clearBlockColors();
+	bool saveBlockColorsToText(const std::string& path) const;
+	bool loadBlockColorsFromText(const std::string& path);
 	bool loadNamesFromText(const std::string& path);
 	bool saveNamesToText(const std::string& path);
 	std::vector<size_t> namesRows() const; // offsets in Names-window order
@@ -389,6 +408,14 @@ private:
 	bool openOrSwitchToFile(const std::string& path);
 	void leaveCurrentBuffer();
 	void reloadCurrentFile();
+
+	// Text wrap / line-feed helpers (Text view F2/F6).
+	size_t textLineStart(size_t pos) const;
+	size_t textLineContentEnd(size_t lineStart) const;
+	size_t textNextLineStart(size_t lineStart) const;
+	size_t wrappedRowStart(size_t offset) const;
+	size_t nextWrappedRowStart(size_t rowStart) const;
+	size_t prevWrappedRowStart(size_t rowStart) const;
 
 	// Shift+F9 offsets table under the cursor.
 	std::vector<std::pair<std::string, size_t>> offsetTableRows() const;
@@ -443,6 +470,10 @@ private:
 	size_t argIndex_ = 0;
 	bool displayVa_ = true; // Alt+F1: show VA (true) or file offset
 	bool insertMode_ = false; // Ins: insert (true) vs overwrite typing/block ops
+	bool textWrap_ = false; // Text view F2: wrap long lines
+	int lineFeedMode_ = 0; // Text F6: 0 LF, 1 CRLF, 2 CR
+	int xlatIndex_ = 0; // Alt+F8 table: 0 AsIs 1 CP437 2 Latin1 3 CP1251 4 UnicodeEven 5 UnicodeOdd 6 Utf8
+	int xlatDialogIndex_ = 0; // Xlat dialog selection
 	int asmContext_ = 0; // Assembler dialog: 0 = assemble at cursor, 1 = search
 	bool searchFailed_ = false; // set by runSearch miss (macro FailSr)
 	// Crypt dialog state (program lines are plain text, parsed on apply).
@@ -513,6 +544,10 @@ private:
 	// Names/comments for the current file (per-buffer, persisted to
 	// a "<path>.names" text sidecar when saved/loaded explicitly).
 	std::map<size_t, NameEntry> names_;
+	std::vector<BlockColor> blockColors_;
+	int blockColorDialogIndex_ = 0; // Alt+M colour selection
+	std::vector<std::string> storedDirs_ = { "", "", "", "" }; // FileList Ctrl+F1..F8
+	bool filesKeepState_ = false; // FileList Ctrl+F9 Sta___ toggle (state kept)
 	size_t namesIndex_ = 0; // Names window selection
 	int namesSort_ = 0; // 0 local offset, 1 global VA, 2 by name
 	bool namesShowComments_ = true; // Names window F2
@@ -542,6 +577,7 @@ private:
 		size_t topOffset = 0;
 		bool asciiFocus = false;
 		std::map<size_t, NameEntry> names;
+		std::vector<BlockColor> colors;
 	};
 	std::map<std::string, BufferState> buffers_;
 	std::vector<std::string> bufferOrder_;

@@ -26,7 +26,9 @@ namespace xiew {
 enum class ExecutableFormat {
 	None,
 	Elf,
-	Pecoff // PE32 / PE32+ (and plain COFF object files)
+	Pecoff, // PE32 / PE32+ (and plain COFF object files)
+	Mz, // DOS MZ executable (no PE signature)
+	MachO // Mach-O 32/64 (little-endian parsing, fat stub)
 };
 
 enum class Arch {
@@ -97,6 +99,7 @@ struct ExecutableInfo {
 	std::vector<HeaderField> headerLeft;
 	std::vector<HeaderField> headerRight;
 	size_t headerOffset = 0; // file offset of the header structure (F3 edit target)
+	size_t overlayOffset = 0; // MZ: offset past the load image; 0 = none
 	// Data directories (PE): [export, import, resource, exception, cert,
 	// reloc, debug, arch, globalptr, TLS, loadcfg, boundimp, IAT, delay,
 	// CLR, reserved]; ELF leaves these empty.

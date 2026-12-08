@@ -1158,6 +1158,10 @@ bool assembleLine(const std::string& text, int modeBits, uint64_t addr,
 
 namespace fs = std::filesystem;
 
+const char* const kXlatNames[] = { "As Is", "CP437", "Latin1", "CP1251",
+	"Unicode OEM/Even", "Unicode OEM/Odd", "Utf-8" };
+constexpr int kXlatCount = 7;
+
 std::string lowerAscii(const std::string& s) {
 	std::string out = s;
 	for (char& c : out)
@@ -1713,6 +1717,10 @@ std::string Editor::dialogTitle() const {
 	case Dialog::MacroManager: return "Macros";
 	case Dialog::MacroPrompt: return macroPromptKind_ == 1 ? "Macro delay" : "Macro name";
 	case Dialog::MacroFile: return "Macro file";
+	case Dialog::Xlat: return "Translation table";
+	case Dialog::BlockColor: return "Block color";
+	case Dialog::DeviceInput: return "Open device";
+	case Dialog::NewFile: return "New file";
 	case Dialog::Message: return "xiew";
 	case Dialog::Help: return "Help";
 	case Dialog::Quit: return "Quit";
@@ -1789,6 +1797,10 @@ std::string Editor::dialogPrompt() const {
 	case Dialog::MacroFile:
 		return macroFileStore_ ? "Store macro to file: "
 			: "Load macro from file: ";
+	case Dialog::DeviceInput:
+		return "Device/path to open: ";
+	case Dialog::NewFile:
+		return "Create/open file: ";
 	default:
 		return "";
 	}
@@ -1882,6 +1894,16 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 10, "Filter", !filesFilter_.empty() },
 			{ 11, "", false },
 			{ 12, "", false },
+		};
+	}
+	if (dialog_ == Dialog::Xlat) {
+		return {
+			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
+			{ 4, "CodePg", xlatDialogIndex_ >= 4 },
+			{ 5, "", false },
+			{ 6, "Even/Odd", xlatDialogIndex_ == 4 || xlatDialogIndex_ == 5 },
+			{ 7, "", false }, { 8, "Next", true }, { 9, "Table", false },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
 		};
 	}
 	if (dialog_ == Dialog::MacroManager) {
@@ -2263,6 +2285,17 @@ std::string Editor::dialogText() const {
 		}
 		out += "\nEnter play, F2 copy Macro0, F4 delay, F5 rename, "
 			"F8 unload, Alt+F1 loop, Alt+F2 fail-search";
+		return out;
+	}
+	if (dialog_ == Dialog::Xlat) {
+		std::string out;
+		for (int i = 0; i < kXlatCount; ++i) {
+			char buf[128];
+			std::snprintf(buf, sizeof(buf), "%c %s\n",
+				i == xlatDialogIndex_ ? '>' : ' ', kXlatNames[i]);
+			out += buf;
+		}
+		out += "\nEnter select, F6 even/odd unicode, F8 next, Esc close";
 		return out;
 	}
 	if (dialog_ == Dialog::Files) {
@@ -3033,6 +3066,168 @@ std::vector<Editor::StringHit> Editor::visibleStrings() const {
 		if (lowerAscii(h.text).find(f) != std::string::npos)
 			out.push_back(h);
 	return out;
+}
+
+std::string Editor::xlatGlyph(uint8_t byte) const {
+	auto ascii = [&]() {
+		return byte >= 0x20 && byte < 0x7f
+			? std::string(1, static_cast<char>(byte))
+			: std::string(".");
+	};
+	if (xlatIndex_ == 0 || xlatIndex_ >= 4)
+		return ascii();
+	std::string out;
+	auto enc = [&](uint32_t cp) {
+		if (cp < 0x80) {
+			out.push_back(static_cast<char>(cp));
+		} else if (cp < 0x800) {
+			out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+		} else {
+			out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+			out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+		}
+	};
+	if (xlatIndex_ == 1) { // CP437
+		if (byte < 0x80)
+			return ascii();
+		static const uint32_t kCp437[128] = {
+			0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7,
+			0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
+			0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
+			0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
+			0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA,
+			0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+			0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+			0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+			0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F,
+			0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
+			0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B,
+			0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+			0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4,
+			0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+			0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248,
+			0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+		};
+		enc(kCp437[byte - 0x80]);
+		return out;
+	}
+	if (xlatIndex_ == 2) { // Latin1
+		if (byte < 0x80)
+			return ascii();
+		enc(byte);
+		return out;
+	}
+	// CP1251 (subset: Cyrillic А-я sequential + Ё/ё).
+	if (byte < 0x80)
+		return ascii();
+	if (byte == 0xA8)
+		enc(0x0401);
+	else if (byte == 0xB8)
+		enc(0x0451);
+	else if (byte >= 0xC0)
+		enc(0x0410 + (byte - 0xC0));
+	else
+		return ".";
+	return out;
+}
+
+size_t Editor::textLineStart(size_t pos) const {
+	if (doc_.empty())
+		return 0;
+	size_t i = std::min(pos, doc_.size());
+	while (i > 0) {
+		uint8_t prev = doc_.byteAt(i - 1);
+		bool term = false;
+		if (lineFeedMode_ == 0)
+			term = prev == '\n';
+		else if (lineFeedMode_ == 2)
+			term = prev == '\r';
+		else
+			term = prev == '\n'
+				|| (prev == '\r'
+					&& (i >= doc_.size() || doc_.byteAt(i) != '\n'));
+		if (term)
+			break;
+		--i;
+	}
+	return i;
+}
+
+size_t Editor::textLineContentEnd(size_t lineStart) const {
+	size_t i = lineStart;
+	while (i < doc_.size()) {
+		uint8_t b = doc_.byteAt(i);
+		if (lineFeedMode_ == 0) {
+			if (b == '\r' && i + 1 < doc_.size()
+				&& doc_.byteAt(i + 1) == '\n')
+				return i;
+			if (b == '\n')
+				return i;
+		} else if (lineFeedMode_ == 2) {
+			if (b == '\r')
+				return i;
+		} else {
+			if (b == '\r' || b == '\n')
+				return i;
+		}
+		++i;
+	}
+	return doc_.size();
+}
+
+size_t Editor::textNextLineStart(size_t lineStart) const {
+	size_t t = textLineContentEnd(lineStart);
+	if (t >= doc_.size())
+		return doc_.size() + 1;
+	if (lineFeedMode_ == 1 || lineFeedMode_ == 0) {
+		if (doc_.byteAt(t) == '\r' && t + 1 < doc_.size()
+			&& doc_.byteAt(t + 1) == '\n')
+			return t + 2;
+	}
+	return t + 1;
+}
+
+size_t Editor::wrappedRowStart(size_t offset) const {
+	if (doc_.empty())
+		return 0;
+	size_t ls = textLineStart(offset);
+	size_t ce = textLineContentEnd(ls);
+	if (ce <= ls)
+		return ls;
+	size_t bpr = static_cast<size_t>(std::max(1, bytesPerRow_));
+	size_t rel = std::min(offset, ce) - ls;
+	if (rel >= ce - ls)
+		rel = ce - ls - 1;
+	return ls + (rel / bpr) * bpr;
+}
+
+size_t Editor::nextWrappedRowStart(size_t rowStart) const {
+	if (rowStart >= doc_.size())
+		return rowStart + 1;
+	size_t ls = textLineStart(rowStart);
+	size_t ce = textLineContentEnd(ls);
+	size_t bpr = static_cast<size_t>(std::max(1, bytesPerRow_));
+	if (rowStart + bpr < ce)
+		return rowStart + bpr;
+	return textNextLineStart(ls);
+}
+
+size_t Editor::prevWrappedRowStart(size_t rowStart) const {
+	if (rowStart == 0 || doc_.empty())
+		return 0;
+	size_t bpr = static_cast<size_t>(std::max(1, bytesPerRow_));
+	size_t ls = textLineStart(rowStart);
+	if (rowStart > ls) {
+		size_t chunk = (rowStart - ls) / bpr;
+		return chunk ? ls + (chunk - 1) * bpr : ls;
+	}
+	size_t pls = textLineStart(ls - 1);
+	size_t pce = textLineContentEnd(pls);
+	if (pce <= pls)
+		return pls;
+	return pls + ((pce - pls - 1) / bpr) * bpr;
 }
 
 std::vector<std::pair<std::string, size_t>> Editor::offsetTableRows() const {
@@ -3951,6 +4146,102 @@ std::vector<LineView> Editor::visibleLines() {
 		return lines;
 	}
 
+	// Text decoding per the active Xlat table (byte glyphs, UTF-16LE
+	// units for Unicode tables, UTF-8 sequences for the Utf-8 table).
+	auto decodeRange = [&](size_t off, size_t len) -> std::string {
+		std::string out;
+		size_t end = std::min(doc_.size(), off + len);
+		auto appendUtf8 = [&](uint32_t cp) {
+			if (cp < 0x80) {
+				out.push_back(static_cast<char>(cp));
+			} else if (cp < 0x800) {
+				out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+				out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+			} else {
+				out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+				out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+				out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+			}
+		};
+		if (xlatIndex_ == 4 || xlatIndex_ == 5) {
+			size_t want = xlatIndex_ == 4 ? 0 : 1;
+			size_t p = off;
+			if ((p & 1) != want)
+				++p;
+			for (; p + 1 < doc_.size() && p < end; p += 2) {
+				uint32_t cp = doc_.byteAt(p)
+					| (static_cast<uint32_t>(doc_.byteAt(p + 1)) << 8);
+				if (cp >= 0x20 && cp != 0xFFFE && cp != 0xFFFF
+					&& !(cp >= 0xD800 && cp <= 0xDFFF))
+					appendUtf8(cp);
+				else
+					out.push_back('.');
+			}
+			return out;
+		}
+		if (xlatIndex_ == 6) {
+			size_t i = off;
+			while (i < end) {
+				uint8_t b = doc_.byteAt(i);
+				if (b < 0x80) {
+					out.push_back(b >= 0x20 && b < 0x7f
+						? static_cast<char>(b) : '.');
+					++i;
+					continue;
+				}
+				int need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3
+					: b >= 0xC0 ? 2 : 0;
+				bool ok = need > 0 && i + static_cast<size_t>(need) <= end;
+				if (ok) {
+					for (int k = 1; k < need; ++k) {
+						uint8_t cb = doc_.byteAt(i + static_cast<size_t>(k));
+						if ((cb & 0xC0) != 0x80)
+							ok = false;
+					}
+				}
+				if (ok) {
+					for (int k = 0; k < need; ++k)
+						out.push_back(static_cast<char>(doc_.byteAt(i + static_cast<size_t>(k))));
+					i += static_cast<size_t>(need);
+				} else {
+					out.push_back('.');
+					++i;
+				}
+			}
+			return out;
+		}
+		for (size_t i = 0; i < len && off + i < doc_.size(); ++i)
+			out += xlatGlyph(doc_.byteAt(off + i));
+		return out;
+	};
+
+	if (mode_ == Mode::Text && textWrap_) {
+		size_t cur = wrappedRowStart(topOffset_);
+		while (static_cast<int>(lines.size()) < visibleRows_
+			&& cur <= doc_.size()) {
+			size_t ls = textLineStart(cur);
+			size_t ce = textLineContentEnd(ls);
+			size_t len = ce > cur
+				? std::min(static_cast<size_t>(bytesPerRow_), ce - cur) : 0;
+			LineView line;
+			line.offset = cur;
+			line.address = displayAddressForOffset(cur);
+			line.length = len;
+			if (const SectionInfo* sec =
+				executable_.sectionForOffset(cur))
+				line.sectionName = sec->name;
+			line.text = decodeRange(cur, len);
+			lines.push_back(std::move(line));
+			if (cur >= doc_.size())
+				break;
+			size_t nr = nextWrappedRowStart(cur);
+			if (nr <= cur)
+				break;
+			cur = nr;
+		}
+		return lines;
+	}
+
 	for (int row = 0; row < visibleRows_; ++row) {
 		// Ctrl+Left/Right horizontal screen shift: rows start
 		// colShift_ bytes into each row and show correspondingly fewer.
@@ -3968,14 +4259,8 @@ std::vector<LineView> Editor::visibleLines() {
 		if (const SectionInfo* sec =
 			executable_.sectionForOffset(offset))
 			line.sectionName = sec->name;
-		if (mode_ == Mode::Text) {
-			line.text.reserve(line.length);
-			for (size_t i = 0; i < line.length; ++i) {
-				uint8_t byte = doc_.byteAt(offset + i);
-				line.text.push_back(byte >= 0x20 && byte < 0x7f
-					? static_cast<char>(byte) : '.');
-			}
-		}
+		if (mode_ == Mode::Text)
+			line.text = decodeRange(offset, line.length);
 		lines.push_back(line);
 	}
 	return lines;
@@ -4148,6 +4433,38 @@ void Editor::ensureVisible() {
 	}
 	if (doc_.empty()) {
 		topOffset_ = 0;
+		return;
+	}
+	if (mode_ == Mode::Text && textWrap_) {
+		if (visibleRows_ <= 0) {
+			topOffset_ = wrappedRowStart(cursor_);
+			return;
+		}
+		size_t cursorRow = wrappedRowStart(cursor_);
+		size_t topRow = wrappedRowStart(topOffset_);
+		if (cursorRow < topRow) {
+			topOffset_ = cursorRow;
+		} else {
+			size_t cur = topRow;
+			int rows = 0;
+			while (cur < cursorRow && rows < visibleRows_) {
+				size_t nr = nextWrappedRowStart(cur);
+				if (nr <= cur)
+					break;
+				cur = nr;
+				++rows;
+			}
+			if (cur < cursorRow) {
+				size_t t = cursorRow;
+				for (int i = 0; i < visibleRows_ - 1; ++i) {
+					size_t pr = prevWrappedRowStart(t);
+					if (pr >= t)
+						break;
+					t = pr;
+				}
+				topOffset_ = t;
+			}
+		}
 		return;
 	}
 	size_t bpr = static_cast<size_t>(bytesPerRow_);
@@ -6616,6 +6933,45 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
+	if (dialog_ == Dialog::Xlat) {
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter:
+			xlatIndex_ = xlatDialogIndex_;
+			closeDialog();
+			message_ = std::string("Table: ") + kXlatNames[xlatIndex_];
+			return;
+		case Key::Up:
+			xlatDialogIndex_ = (xlatDialogIndex_ + kXlatCount - 1)
+				% kXlatCount;
+			return;
+		case Key::Down:
+			xlatDialogIndex_ = (xlatDialogIndex_ + 1) % kXlatCount;
+			return;
+		case Key::Home:
+			xlatDialogIndex_ = 0;
+			return;
+		case Key::End:
+			xlatDialogIndex_ = kXlatCount - 1;
+			return;
+		case Key::F4:
+			message_ = "Custom codepage is not supported yet";
+			return;
+		case Key::F6:
+			xlatDialogIndex_ = xlatDialogIndex_ == 4 ? 5 : 4;
+			return;
+		case Key::F8:
+			xlatDialogIndex_ = (xlatDialogIndex_ + 1) % kXlatCount;
+			return;
+		case Key::F9:
+			message_ = "Table chart is not supported yet";
+			return;
+		default:
+			return;
+		}
+	}
 	if (dialog_ == Dialog::Goto && event.key == Key::PageDown
 		&& !gotoHistory_.empty()) {
 		// PgDn in the goto dialog shows entry history (newest first,
@@ -6916,7 +7272,12 @@ void Editor::handleKey(const KeyEvent& event) {
 			openDialog(Dialog::Crypt);
 			return;
 		case Key::F8:
-			openDialog(Dialog::XorValue);
+			if (event.alt) { // Alt+F8 Table (view translation table)
+				xlatDialogIndex_ = xlatIndex_;
+				openDialog(Dialog::Xlat);
+			} else {
+				openDialog(Dialog::XorValue);
+			}
 			return;
 		case Key::F9:
 			exitEditMode(true);
@@ -6986,7 +7347,17 @@ void Editor::handleKey(const KeyEvent& event) {
 		} else if (event.shift) {
 			deleteBlock();
 		} else if (mode_ == Mode::Text) {
-			showMessage("Text wrap is not supported yet");
+			textWrap_ = !textWrap_;
+			if (textWrap_) {
+				topOffset_ = wrappedRowStart(cursor_);
+			} else {
+				topOffset_ = (cursor_ / static_cast<size_t>(
+					std::max(1, bytesPerRow_))) * static_cast<size_t>(
+					std::max(1, bytesPerRow_));
+				colShift_ = 0;
+			}
+			ensureVisible();
+			message_ = textWrap_ ? "Wrap on" : "Wrap off";
 		} else {
 			openDialog(Dialog::WriteBlock,
 				doc_.path().empty() ? std::string() : doc_.path() + ".blk");
@@ -7033,7 +7404,13 @@ void Editor::handleKey(const KeyEvent& event) {
 		} else if (event.shift) {
 			moveBlock();
 		} else if (mode_ == Mode::Text && !event.ctrl) {
-			showMessage("Line-feed selection is not supported yet");
+			lineFeedMode_ = (lineFeedMode_ + 1) % 3;
+			if (textWrap_)
+				topOffset_ = wrappedRowStart(topOffset_);
+			ensureVisible();
+			message_ = std::string("Line feed: ")
+				+ (lineFeedMode_ == 0 ? "LF"
+					: lineFeedMode_ == 1 ? "CRLF" : "CR");
 		} else if (mode_ == Mode::Disasm) {
 			findCodeRef(event.ctrl);
 		} else {
@@ -7054,10 +7431,12 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F8:
-		if (!event.ctrl && !event.alt && !event.shift) {
-			if (mode_ == Mode::Text)
-				showMessage("Translation table is not supported yet");
-			else if (executable_.valid())
+		if (event.alt || (mode_ == Mode::Text && !event.ctrl
+			&& !event.shift)) {
+			xlatDialogIndex_ = xlatIndex_;
+			openDialog(Dialog::Xlat);
+		} else if (!event.ctrl && !event.shift) {
+			if (executable_.valid())
 				openHeaderDialog();
 			else
 				showMessage("Not an ELF or PE file");
@@ -7150,6 +7529,8 @@ void Editor::handleKey(const KeyEvent& event) {
 		if (mode_ == Mode::Disasm) {
 			opcodePad_ = std::max(0, std::min(40, opcodePad_ + dir));
 			message_ = "Opcode show length +" + std::to_string(opcodePad_);
+		} else if (mode_ == Mode::Text && textWrap_) {
+			moveBy(dir * 20, event);
 		} else {
 			size_t bpr = static_cast<size_t>(bytesPerRow_);
 			long long ns = static_cast<long long>(colShift_) + dir * 4;
@@ -7289,8 +7670,11 @@ void Editor::handleKey(const KeyEvent& event) {
 	case Key::Home:
 		if (event.shift && !anchor_)
 			anchor_ = cursor_;
-		cursor_ = (cursor_ / static_cast<size_t>(bpr)) *
-			static_cast<size_t>(bpr);
+		if (mode_ == Mode::Text && textWrap_)
+			cursor_ = wrappedRowStart(cursor_);
+		else
+			cursor_ = (cursor_ / static_cast<size_t>(bpr)) *
+				static_cast<size_t>(bpr);
 		if (!event.shift)
 			clearSelectionUnlessBlock();
 		ensureVisible();
@@ -7298,10 +7682,19 @@ void Editor::handleKey(const KeyEvent& event) {
 	case Key::End: {
 		if (event.shift && !anchor_)
 			anchor_ = cursor_;
-		size_t rowStart = (cursor_ / static_cast<size_t>(bpr)) *
-			static_cast<size_t>(bpr);
-		cursor_ = std::min(rowStart + static_cast<size_t>(bpr) - 1,
-			doc_.size() - 1);
+		if (mode_ == Mode::Text && textWrap_) {
+			size_t ls = textLineStart(cursor_);
+			size_t ce = textLineContentEnd(ls);
+			size_t rs = wrappedRowStart(cursor_);
+			cursor_ = ce > ls
+				? std::min(rs + static_cast<size_t>(bpr) - 1, ce - 1)
+				: rs;
+		} else {
+			size_t rowStart = (cursor_ / static_cast<size_t>(bpr)) *
+				static_cast<size_t>(bpr);
+			cursor_ = std::min(rowStart + static_cast<size_t>(bpr) - 1,
+				doc_.size() - 1);
+		}
 		if (!event.shift)
 			clearSelectionUnlessBlock();
 		ensureVisible();
