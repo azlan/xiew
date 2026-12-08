@@ -657,16 +657,20 @@ void drawStatus(App& app, Frame& fr) {
 			std::string num = std::to_string(item.number);
 			int nw = strWidth(num);
 			int lw = strWidth(item.label);
+			int itemW = nw + lw + 1;
+			// Break at item boundaries: an item that does
+			// not fully fit before the 3-cell end-cap is
+			// not drawn at all (no clipped labels).
+			if (x + itemW > app.width - 3)
+				break;
 			fr.drawAt(y, x, kNumBox, num, app.width);
 			fr.drawAt(y, x + nw, kStatus, item.label, app.width);
 			app.statusHits.push_back({
-				x, x + nw + lw + 1, item.number,
+				x, x + itemW, item.number,
 				shownMod == Editor::BarModifier::Alt,
 				shownMod == Editor::BarModifier::Ctrl,
 				shownMod == Editor::BarModifier::Shift });
-			x += nw + lw + 1;
-			if (x > app.width - 4)
-				break;
+			x += itemW;
 		}
 		return;
 	}

@@ -604,6 +604,12 @@ void drawStatus(App& app, cairo_t* cr) {
 			std::string label = item.label;
 			double nw = app.cellW * static_cast<double>(num.size());
 			double lw = app.cellW * static_cast<double>(label.size());
+			double itemW = nw + lw + app.cellW;
+			// Break at item boundaries: an item that does
+			// not fully fit before the 3-cell end-cap is
+			// not drawn at all (no clipped labels).
+			if (x + itemW > app.width - 3 * app.cellW)
+				break;
 			(void)item.active; // Hiew's bar has no per-item highlight
 			fillRect(cr, x, y, nw, kStatusH, 0.0, 0.0, 0.0);
 			drawText(cr, x, y + kStatusH - 7, num, 1, 1, 1);
@@ -616,9 +622,7 @@ void drawStatus(App& app, cairo_t* cr) {
 				shownMod == Editor::BarModifier::Alt,
 				shownMod == Editor::BarModifier::Ctrl,
 				shownMod == Editor::BarModifier::Shift });
-			x += static_cast<float>(nw + lw + app.cellW);
-			if (x > app.width - 4 * app.cellW)
-				break;
+			x += static_cast<float>(itemW);
 		}
 		checkerboard();
 		return;
