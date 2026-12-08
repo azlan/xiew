@@ -17,6 +17,7 @@
 
 #include "xiew/disassembler.h"
 #include "xiew/document.h"
+#include "xiew/executable.h"
 #include "xiew/key.h"
 
 namespace xiew {
@@ -28,6 +29,7 @@ enum class Dialog {
 	Goto,
 	Search,
 	SaveAs,
+	Sections,
 	Message,
 	Help,
 	Quit
@@ -35,9 +37,12 @@ enum class Dialog {
 
 // One rendered row of the editing area.
 struct LineView {
-	uint64_t offset = 0; // first byte shown on this row
+	uint64_t offset = 0; // first byte shown on this row (file offset)
+	uint64_t address = 0; // VA when the file is an executable, else == offset
 	size_t length = 0; // bytes shown (bpr in hex/text, instr size in disasm)
 	std::string disasm; // disasm mode only: "mnemonic operands"
+	std::string sectionName; // containing section, when known
+	bool isEntryPoint = false; // disasm mode: row is the executable entry
 };
 
 class Editor {
@@ -50,6 +55,21 @@ public:
 	size_t size() const { return doc_.size(); }
 	bool modified() const { return doc_.modified(); }
 	uint8_t byteAt(size_t offset) const { return doc_.byteAt(offset); }
+
+	// Parsed ELF/PE summary of the current document (invalid for raw
+	// data). Refreshed on open and after every successful save.
+	const ExecutableInfo& executable() const { return executable_; }
+	bool hasExecutable() const { return executable_.valid(); }
+	// VA of a file offset, when the offset sits inside a mapped section.
+	std::optional<uint64_t> addressForOffset(size_t offset) const;
+	std::optional<uint64_t> cursorAddress() const {
+		return addressForOffset(cursor_);
+	}
+	// Jumps the cursor to the executable entry point / a section.
+	// Return false when there is no such target in the current file.
+	bool gotoEntryPoint();
+	bool gotoSection(size_t sectionIndex);
+	size_t sectionsDialogIndex() const { return sectionsDialogIndex_; }
 
 	// --- viewport (frontend reports its cell geometry) --------------
 	void setViewport(int bytesPerRow, int visibleRows);
@@ -117,6 +137,11 @@ private:
 	void toggleMode();
 	void saveOrPrompt();
 	bool doSave();
+	void refreshExecutableMetadata();
+	void invalidateDisasmFrom(size_t offset);
+	size_t preferredDisasmStart() const;
+	std::optional<size_t> entryFileOffset() const;
+	uint64_t displayAddressForOffset(size_t offset) const;
 
 	// character entry
 	void handleCharInput(const KeyEvent& event);
@@ -132,6 +157,7 @@ private:
 
 	Document doc_;
 	Disassembler disassembler_;
+	ExecutableInfo executable_;
 
 	Mode mode_ = Mode::Hex;
 	bool asciiFocus_ = false; // false: hex pane, true: ascii pane
@@ -149,6 +175,7 @@ private:
 
 	Dialog dialog_ = Dialog::None;
 	std::string dialogInput_;
+	size_t sectionsDialogIndex_ = 0; // selection in the Sections dialog
 	std::string messageText_; // body of Message/Help dialogs
 
 	std::string message_; // transient status-bar message
@@ -159,6 +186,7 @@ private:
 	std::vector<uint8_t> lastSearch_;
 
 	std::vector<Instruction> disasmCache_;
+	size_t disasmStartOffset_ = 0; // first byte the cache decodes from
 };
 
 } // namespace xiew

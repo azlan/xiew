@@ -89,8 +89,95 @@ Editor::Editor() = default;
 bool Editor::openFile(const std::string& path) {
 	if (!doc_.load(path))
 		return false;
+	refreshExecutableMetadata();
 	resetAfterOpen();
 	return true;
+}
+
+void Editor::refreshExecutableMetadata() {
+	executable_ = parseExecutable(doc_.data());
+	disasm64_ = executable_.is64Bit ||
+		(!executable_.valid() && disasm64_);
+	disasmCache_.clear();
+	disasmStartOffset_ = preferredDisasmStart();
+	topInstr_ = 0;
+}
+
+std::optional<uint64_t> Editor::addressForOffset(size_t offset) const {
+	if (!executable_.valid())
+		return std::nullopt;
+	return fileOffsetToAddress(executable_, offset);
+}
+
+uint64_t Editor::displayAddressForOffset(size_t offset) const {
+	if (auto va = addressForOffset(offset))
+		return *va;
+	return static_cast<uint64_t>(offset);
+}
+
+std::optional<size_t> Editor::entryFileOffset() const {
+	if (!executable_.valid() || executable_.entryPoint == 0)
+		return std::nullopt;
+	return addressToFileOffset(executable_, executable_.entryPoint);
+}
+
+size_t Editor::preferredDisasmStart() const {
+	if (auto entry = entryFileOffset())
+		return *entry;
+	if (executable_.valid()) {
+		if (const SectionInfo* sec =
+			executable_.firstExecutableSection())
+			return static_cast<size_t>(sec->fileOffset);
+	}
+	return 0;
+}
+
+bool Editor::gotoEntryPoint() {
+	auto entry = entryFileOffset();
+	if (!entry)
+		return false;
+	cursor_ = std::min(*entry, doc_.size() - 1);
+	clearSelection();
+	if (mode_ == Mode::Disasm) {
+		disasmStartOffset_ = *entry;
+		disasmCache_.clear();
+		topInstr_ = 0;
+	}
+	ensureVisible();
+	message_ = "Entry " + hexU64(executable_.entryPoint, true);
+	return true;
+}
+
+bool Editor::gotoSection(size_t sectionIndex) {
+	if (sectionIndex >= executable_.sections.size())
+		return false;
+	const SectionInfo& sec = executable_.sections[sectionIndex];
+	if (sec.fileSize == 0 || sec.fileOffset >= doc_.size())
+		return false;
+	cursor_ = static_cast<size_t>(sec.fileOffset);
+	clearSelection();
+	if (mode_ == Mode::Disasm) {
+		disasmStartOffset_ = cursor_;
+		disasmCache_.clear();
+		topInstr_ = 0;
+	}
+	ensureVisible();
+	message_ = "Section " + sec.name;
+	return true;
+}
+
+void Editor::invalidateDisasmFrom(size_t offset) {
+	disasmCache_.erase(
+		std::remove_if(disasmCache_.begin(), disasmCache_.end(),
+			[&](const Instruction& ins) {
+				return ins.offset >= offset;
+			}),
+		disasmCache_.end());
+	if (offset < disasmStartOffset_) {
+		disasmStartOffset_ = offset;
+		disasmCache_.clear();
+		topInstr_ = 0;
+	}
 }
 
 void Editor::resetAfterOpen() {
@@ -101,6 +188,8 @@ void Editor::resetAfterOpen() {
 	anchor_.reset();
 	pendingNibble_ = -1;
 	disasmCache_.clear();
+	disasmStartOffset_ = preferredDisasmStart();
+	sectionsDialogIndex_ = 0;
 	lastSearch_.clear();
 	message_.clear();
 	dialog_ = Dialog::None;
@@ -130,6 +219,8 @@ std::string Editor::titleText() const {
 	std::string title = "xiew - Hex Editor";
 	if (!doc_.path().empty())
 		title += " - " + name;
+	if (executable_.valid())
+		title += " [" + executable_.description + "]";
 	if (doc_.modified())
 		title += " [+modified]";
 	return title;
@@ -140,10 +231,11 @@ std::string Editor::statusLine() const {
 	status += " | ";
 
 	char buffer[160];
+	uint64_t displayAddr = displayAddressForOffset(cursor_);
 	if (mode_ == Mode::Disasm) {
 		std::snprintf(buffer, sizeof(buffer), "Offset: %s  Addr: %s",
 			hexOffset(cursor_).c_str(),
-			hexU64(cursor_, true).c_str());
+			hexU64(displayAddr, true).c_str());
 	} else {
 		std::snprintf(buffer, sizeof(buffer), "Offset: %s  Byte: 0x%02X",
 			hexOffset(cursor_).c_str(),
@@ -151,6 +243,20 @@ std::string Editor::statusLine() const {
 				doc_.byteAt(cursor_)));
 	}
 	status += buffer;
+
+	if (executable_.valid()) {
+		if (const SectionInfo* sec =
+			executable_.sectionForOffset(cursor_)) {
+			status += "  Sec: ";
+			status += sec->name;
+		}
+		if (displayAddr != cursor_) {
+			char addrBuf[32];
+			std::snprintf(addrBuf, sizeof(addrBuf), "  VA: %s",
+				hexU64(displayAddr, true).c_str());
+			status += addrBuf;
+		}
+	}
 
 	std::snprintf(buffer, sizeof(buffer), "  File: %zu bytes",
 		doc_.size());
@@ -161,6 +267,10 @@ std::string Editor::statusLine() const {
 		status += "  [+]";
 	if (mode_ == Mode::Disasm)
 		status += std::string("  ") + archName();
+	if (executable_.valid() && executable_.entryPoint != 0) {
+		status += "  Entry: ";
+		status += hexU64(executable_.entryPoint, true);
+	}
 	return status;
 }
 
@@ -169,6 +279,7 @@ std::string Editor::dialogTitle() const {
 	case Dialog::Goto: return "Go to offset";
 	case Dialog::Search: return "Search";
 	case Dialog::SaveAs: return "Save As";
+	case Dialog::Sections: return "Sections";
 	case Dialog::Message: return "xiew";
 	case Dialog::Help: return "Help";
 	case Dialog::Quit: return "Quit";
@@ -180,7 +291,7 @@ std::string Editor::dialogTitle() const {
 std::string Editor::dialogPrompt() const {
 	switch (dialog_) {
 	case Dialog::Goto:
-		return "Enter hexadecimal offset (Enter=go, Esc=cancel): ";
+		return "Enter hexadecimal offset or VA (Enter=go, Esc=cancel): ";
 	case Dialog::Search:
 		return "Hex pattern (e.g. DE AD BE EF), Enter=search next: ";
 	case Dialog::SaveAs:
@@ -191,17 +302,48 @@ std::string Editor::dialogPrompt() const {
 }
 
 std::string Editor::dialogText() const {
+	if (dialog_ == Dialog::Sections) {
+		if (!executable_.valid())
+			return "Not an ELF or PE file.";
+		std::string out = executable_.description + "\n";
+		char buf[192];
+		std::snprintf(buf, sizeof(buf), "Entry: %s  ImageBase: %s\n",
+			hexU64(executable_.entryPoint, true).c_str(),
+			hexU64(executable_.imageBase, true).c_str());
+		out += buf;
+		out += "\n";
+		out += "Name       VA           VirtSize     FileOff      FileSize   Attrs\n";
+		for (size_t i = 0; i < executable_.sections.size(); ++i) {
+			const SectionInfo& sec = executable_.sections[i];
+			char marker = i == sectionsDialogIndex_ ? '>' : ' ';
+			std::snprintf(buf, sizeof(buf),
+				"%c %-10s %08llX     %08llX     %08llX     %08llX   %s%s%s\n",
+				marker, sec.name.c_str(),
+				static_cast<unsigned long long>(sec.virtualAddress),
+				static_cast<unsigned long long>(sec.virtualSize),
+				static_cast<unsigned long long>(sec.fileOffset),
+				static_cast<unsigned long long>(sec.fileSize),
+				sec.executable ? "X" : "-",
+				sec.writable ? "W" : "-",
+				sec.readable ? "R" : "-");
+			out += buf;
+		}
+		out += "\nUp/Down select, Enter jump, Esc close";
+		return out;
+	}
 	if (dialog_ == Dialog::Message)
 		return messageText_;
 	if (dialog_ == Dialog::Help) {
 		return
 			"Layout: offset | hex bytes | ascii (or disassembly)\n"
 			"\n"
-			"F2  Hex / Disasm / Text mode\n"
+			"F2  Hex / Disasm / Text mode (executables start at entry)\n"
 			"F3  Search hex pattern\n"
-			"F4  Go to offset (hex)\n"
+			"F4  Go to offset/VA (hex)\n"
 			"F5  Toggle edit mode\n"
 			"F6  Save\n"
+			"F7  Sections (ELF/PE)\n"
+			"F8  Go to entry point\n"
 			"F10 Save As\n"
 			"Tab Switch hex/ascii focus\n"
 			"Arrows, PgUp/PgDn, Home, End  Move\n"
@@ -235,6 +377,7 @@ std::vector<LineView> Editor::visibleLines() {
 
 	if (mode_ == Mode::Disasm) {
 		ensureDisasmVisible();
+		auto entry = entryFileOffset();
 		for (int row = 0; row < visibleRows_; ++row) {
 			size_t index = topInstr_ + static_cast<size_t>(row);
 			if (index >= disasmCache_.size())
@@ -242,10 +385,15 @@ std::vector<LineView> Editor::visibleLines() {
 			const Instruction& instruction = disasmCache_[index];
 			LineView line;
 			line.offset = static_cast<uint64_t>(instruction.offset);
+			line.address = displayAddressForOffset(instruction.offset);
 			line.length = instruction.size;
 			line.disasm = instruction.mnemonic;
 			if (!instruction.operands.empty())
 				line.disasm += " " + instruction.operands;
+			if (const SectionInfo* sec =
+				executable_.sectionForOffset(instruction.offset))
+				line.sectionName = sec->name;
+			line.isEntryPoint = entry && *entry == instruction.offset;
 			lines.push_back(std::move(line));
 		}
 		return lines;
@@ -258,8 +406,12 @@ std::vector<LineView> Editor::visibleLines() {
 			break;
 		LineView line;
 		line.offset = offset;
+		line.address = displayAddressForOffset(offset);
 		line.length = std::min(static_cast<size_t>(bytesPerRow_),
 			doc_.size() - offset);
+		if (const SectionInfo* sec =
+			executable_.sectionForOffset(offset))
+			line.sectionName = sec->name;
 		lines.push_back(line);
 	}
 	return lines;
@@ -268,6 +420,9 @@ std::vector<LineView> Editor::visibleLines() {
 void Editor::ensureDisasmUpTo(size_t offset) {
 	if (disasmCache_.empty()) {
 		disasmCache_.reserve(1024);
+		if (disasmStartOffset_ >= doc_.size())
+			disasmStartOffset_ = 0;
+		decodeNext(disasmStartOffset_);
 	}
 	while (!disasmCache_.empty() &&
 		disasmCache_.back().offset + disasmCache_.back().size <= offset &&
@@ -276,8 +431,6 @@ void Editor::ensureDisasmUpTo(size_t offset) {
 			disasmCache_.back().size;
 		decodeNext(nextOffset);
 	}
-	if (disasmCache_.empty() && !doc_.empty())
-		decodeNext(0);
 }
 
 void Editor::decodeNext(size_t offset) {
@@ -285,7 +438,7 @@ void Editor::decodeNext(size_t offset) {
 		return;
 	Instruction instruction = disassembler_.decodeAt(
 		doc_.data().data() + offset, doc_.size() - offset,
-		static_cast<uint64_t>(offset), disasm64_);
+		displayAddressForOffset(offset), disasm64_);
 	instruction.offset = offset;
 	disasmCache_.push_back(std::move(instruction));
 }
@@ -439,6 +592,11 @@ void Editor::scrollLines(int delta) {
 void Editor::toggleMode() {
 	if (mode_ == Mode::Hex) {
 		mode_ = Mode::Disasm;
+		if (executable_.valid()) {
+			disasmStartOffset_ = preferredDisasmStart();
+			disasmCache_.clear();
+			topInstr_ = 0;
+		}
 	} else if (mode_ == Mode::Disasm) {
 		mode_ = Mode::Text;
 		asciiFocus_ = true;
@@ -456,7 +614,7 @@ bool Editor::editorModeReadOnly() const {
 bool Editor::doSave() {
 	std::string error;
 	if (doc_.save(&error)) {
-		clearDisasmCache();
+		refreshExecutableMetadata();
 		message_ = "Saved";
 		return true;
 	}
@@ -483,8 +641,8 @@ void Editor::closeDialog() {
 }
 
 void Editor::runGoto(const std::string& input) {
-	size_t offset = 0;
-	if (!parseHex(input, &offset)) {
+	size_t value = 0;
+	if (!parseHex(input, &value)) {
 		showMessage("Invalid offset: " + input);
 		return;
 	}
@@ -492,7 +650,18 @@ void Editor::runGoto(const std::string& input) {
 		message_ = "Empty file";
 		return;
 	}
-	cursor_ = std::min(offset, doc_.size() - 1);
+	// Executables: a value that maps as a VA goes to that address;
+	// otherwise it is a plain file offset. Raw files only know offsets.
+	if (executable_.valid()) {
+		if (auto off = addressToFileOffset(executable_, value)) {
+			cursor_ = std::min(*off, doc_.size() - 1);
+			clearSelection();
+			ensureVisible();
+			message_ = "VA " + hexU64(value, true);
+			return;
+		}
+	}
+	cursor_ = std::min(value, doc_.size() - 1);
 	clearSelection();
 	ensureVisible();
 	message_ = "Offset " + hexOffset(cursor_);
@@ -551,12 +720,17 @@ void Editor::submitDialog() {
 	case Dialog::SaveAs: {
 		std::string error;
 		if (doc_.saveAs(input, &error)) {
+			refreshExecutableMetadata();
 			message_ = "Saved " + input;
 		} else {
 			showMessage(error);
 		}
 		break;
 	}
+	case Dialog::Sections:
+		if (!gotoSection(sectionsDialogIndex_))
+			message_ = "Section has no file bytes";
+		break;
 	case Dialog::Quit:
 		quitRequested_ = true;
 		break;
@@ -566,6 +740,36 @@ void Editor::submitDialog() {
 }
 
 void Editor::handleDialogKey(const KeyEvent& event) {
+	if (dialog_ == Dialog::Sections) {
+		size_t count = executable_.sections.size();
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter:
+			submitDialog();
+			return;
+		case Key::Up:
+			if (count)
+				sectionsDialogIndex_ =
+					(sectionsDialogIndex_ + count - 1) % count;
+			return;
+		case Key::Down:
+			if (count)
+				sectionsDialogIndex_ =
+					(sectionsDialogIndex_ + 1) % count;
+			return;
+		case Key::Char:
+			if (count && event.ch >= U'1' && event.ch <= U'9') {
+				size_t idx = static_cast<size_t>(event.ch - U'1');
+				if (idx < count)
+					sectionsDialogIndex_ = idx;
+			}
+			return;
+		default:
+			return;
+		}
+	}
 	if (dialog_ == Dialog::Message || dialog_ == Dialog::Help) {
 		if (event.key == Key::Enter || event.key == Key::Escape ||
 			event.key == Key::Char)
@@ -651,6 +855,23 @@ void Editor::handleKey(const KeyEvent& event) {
 		return;
 	case Key::F6:
 		saveOrPrompt();
+		return;
+	case Key::F7:
+		if (executable_.valid()) {
+			sectionsDialogIndex_ = 0;
+			if (const SectionInfo* current =
+				executable_.sectionForOffset(cursor_)) {
+				sectionsDialogIndex_ = static_cast<size_t>(
+					current - executable_.sections.data());
+			}
+			openDialog(Dialog::Sections);
+		} else {
+			showMessage("Not an ELF or PE file");
+		}
+		return;
+	case Key::F8:
+		if (!gotoEntryPoint())
+			showMessage("No entry point in this file");
 		return;
 	case Key::F10:
 		openDialog(Dialog::SaveAs, doc_.path());
@@ -783,16 +1004,8 @@ void Editor::handleCharInput(const KeyEvent& event) {
 		}
 		uint8_t value = static_cast<uint8_t>((pendingNibble_ << 4) | digit);
 		pendingNibble_ = -1;
-		if (doc_.setByte(cursor_, value)) {
-			clearDisasmCache();
-			// The edited byte's disassembly may change from here on.
-			disasmCache_.erase(
-				std::remove_if(disasmCache_.begin(), disasmCache_.end(),
-					[&](const Instruction& ins) {
-						return ins.offset >= cursor_;
-					}),
-				disasmCache_.end());
-		}
+		if (doc_.setByte(cursor_, value))
+			invalidateDisasmFrom(cursor_);
 		if (cursor_ + 1 < doc_.size())
 			++cursor_;
 		ensureVisible();
@@ -802,15 +1015,8 @@ void Editor::handleCharInput(const KeyEvent& event) {
 	if (event.ch < 0x20 || event.ch > 0x7e)
 		return;
 	uint8_t value = static_cast<uint8_t>(event.ch);
-	if (doc_.setByte(cursor_, value)) {
-		clearDisasmCache();
-		disasmCache_.erase(
-			std::remove_if(disasmCache_.begin(), disasmCache_.end(),
-				[&](const Instruction& ins) {
-					return ins.offset >= cursor_;
-				}),
-			disasmCache_.end());
-	}
+	if (doc_.setByte(cursor_, value))
+		invalidateDisasmFrom(cursor_);
 	pendingNibble_ = -1;
 	if (cursor_ + 1 < doc_.size())
 		++cursor_;

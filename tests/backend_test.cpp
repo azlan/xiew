@@ -2,11 +2,13 @@
 // navigation, search, goto, disassembly, and selection without a display.
 // Usage: xiew_backend_test <sample.bin>   (creates the sample if missing)
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
 
 #include "xiew/editor.h"
+#include "xiew/executable.h"
 
 namespace {
 
@@ -32,6 +34,107 @@ xiew::KeyEvent ch(char32_t c) {
 	event.key = xiew::Key::Char;
 	event.ch = c;
 	return event;
+}
+
+bool writeBytes(const std::string& path,
+	const std::vector<uint8_t>& data) {
+	FILE* f = std::fopen(path.c_str(), "wb");
+	if (!f)
+		return false;
+	if (!data.empty())
+		std::fwrite(data.data(), 1, data.size(), f);
+	std::fclose(f);
+	return true;
+}
+
+void put16(std::vector<uint8_t>& d, size_t off, uint16_t v) {
+	d[off] = static_cast<uint8_t>(v);
+	d[off + 1] = static_cast<uint8_t>(v >> 8);
+}
+
+void put32(std::vector<uint8_t>& d, size_t off, uint32_t v) {
+	for (int i = 0; i < 4; ++i)
+		d[off + static_cast<size_t>(i)] =
+			static_cast<uint8_t>(v >> (8 * i));
+}
+
+void put64(std::vector<uint8_t>& d, size_t off, uint64_t v) {
+	for (int i = 0; i < 8; ++i)
+		d[off + static_cast<size_t>(i)] =
+			static_cast<uint8_t>(v >> (8 * i));
+}
+
+void putText(std::vector<uint8_t>& d, size_t off, const char* text) {
+	for (size_t i = 0; text[i]; ++i)
+		d[off + i] = static_cast<uint8_t>(text[i]);
+}
+
+// Minimal ELF64 (ET_EXEC) with one executable .text section.
+// Layout: ELF header (64) + 1 phdr (56) + code at 0x1000.
+std::vector<uint8_t> makeElf64(const std::string& path) {
+	std::vector<uint8_t> d(0x1020, 0);
+	d[0] = 0x7f; d[1] = 'E'; d[2] = 'L'; d[3] = 'F';
+	d[4] = 2; // 64-bit
+	d[5] = 1; // little-endian
+	d[6] = 1; // version
+	put16(d, 16, 2); // ET_EXEC
+	put16(d, 18, 62); // EM_X86_64
+	put32(d, 20, 1); // EI_VERSION
+	put64(d, 24, 0x401000); // entry
+	put64(d, 32, 64); // e_phoff
+	put64(d, 40, 0); // e_shoff (none: PT_LOAD fallback)
+	put16(d, 52, 64); // e_ehsize
+	put16(d, 54, 56); // e_phentsize
+	put16(d, 56, 1); // e_phnum
+	put16(d, 58, 0);
+	// Phdr: PT_LOAD, flags R+X, offset 0x1000, vaddr 0x401000, filesz 0x10
+	size_t ph = 64;
+	put32(d, ph, 1);
+	put32(d, ph + 4, 5);
+	put64(d, ph + 8, 0x1000);
+	put64(d, ph + 16, 0x401000);
+	put64(d, ph + 24, 0x401000);
+	put64(d, ph + 32, 0x10);
+	put64(d, ph + 40, 0x10);
+	put64(d, ph + 48, 0x1000);
+	const uint8_t code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3 };
+	for (size_t i = 0; i < sizeof(code); ++i)
+		d[0x1000 + i] = code[i];
+	writeBytes(path, d);
+	return d;
+}
+
+// Minimal PE32+ (x86-64). MZ @0, PE sig @0x80, optional header PE32+,
+// one .text section (RVA 0x1000, raw @0x200, entry RVA 0x1000).
+std::vector<uint8_t> makePe64(const std::string& path) {
+	std::vector<uint8_t> d(0x220, 0);
+	d[0] = 'M'; d[1] = 'Z';
+	put32(d, 0x3c, 0x80);
+	size_t pe = 0x80;
+	d[pe] = 'P'; d[pe + 1] = 'E';
+	size_t coff = pe + 4;
+	put16(d, coff, 0x8664);
+	put16(d, coff + 2, 1);
+	put16(d, coff + 16, 240); // optional header size (PE32+)
+	put16(d, coff + 18, 0x22); // EXECUTABLE | LARGE_ADDRESS_AWARE
+	size_t opt = coff + 20;
+	put16(d, opt, 0x20b); // PE32+
+	put32(d, opt + 16, 0x1000); // AddressOfEntryPoint (RVA)
+	put64(d, opt + 24, 0x140000000ULL); // ImageBase
+	put32(d, opt + 32, 0x1000); // SectionAlignment
+	put32(d, opt + 36, 0x200); // FileAlignment
+	size_t sec = opt + 240;
+	putText(d, sec, ".text");
+	put32(d, sec + 8, 0x10); // VirtualSize
+	put32(d, sec + 12, 0x1000); // VirtualAddress
+	put32(d, sec + 16, 0x20); // SizeOfRawData
+	put32(d, sec + 20, 0x200); // PointerToRawData
+	put32(d, sec + 36, 0x60000020); // CODE | EXECUTE | READ
+	const uint8_t code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3 };
+	for (size_t i = 0; i < sizeof(code); ++i)
+		d[0x200 + i] = code[i];
+	writeBytes(path, d);
+	return d;
 }
 
 } // namespace
@@ -160,6 +263,89 @@ int main(int argc, char** argv) {
 	// Title/statuslines are non-empty.
 	check(!editor.titleText().empty(), "title text present");
 	check(!editor.statusLine().empty(), "status line present");
+	check(!editor.hasExecutable(), "raw sample is not an executable");
+
+	// --- ELF64 -------------------------------------------------------
+	{
+		const std::string elfPath = samplePath + ".elf";
+		std::vector<uint8_t> elfBytes = makeElf64(elfPath);
+		xiew::ExecutableInfo info = xiew::parseExecutable(elfBytes);
+		check(info.valid(), "ELF recognized");
+		check(info.format == xiew::ExecutableFormat::Elf, "ELF format");
+		check(info.is64Bit && info.arch == xiew::Arch::X86_64,
+			"ELF64 x86-64");
+		check(info.entryPoint == 0x401000, "ELF entry point");
+		check(!info.sections.empty() && info.sections[0].executable,
+			"ELF executable segment");
+		auto va = xiew::fileOffsetToAddress(info, 0x1000);
+		check(va && *va == 0x401000, "ELF offset->VA");
+		auto off = xiew::addressToFileOffset(info, 0x401000);
+		check(off && *off == 0x1000, "ELF VA->offset");
+
+		xiew::Editor elf;
+		elf.setViewport(16, 24);
+		check(elf.openFile(elfPath), "open ELF");
+		check(elf.hasExecutable(), "editor parses ELF");
+		check(elf.disasm64(), "ELF selects x86-64 disasm");
+		elf.handleKey(key(xiew::Key::F8));
+		check(elf.cursorOffset() == 0x1000, "F8 jumps to ELF entry");
+		check(elf.gotoEntryPoint(), "gotoEntryPoint on ELF");
+		elf.handleKey(key(xiew::Key::F2));
+		check(elf.mode() == xiew::Mode::Disasm, "ELF disasm mode");
+		auto lines = elf.visibleLines();
+		check(!lines.empty() && lines[0].offset == 0x1000 &&
+			lines[0].isEntryPoint, "ELF disasm starts at entry");
+		check(lines[0].address == 0x401000, "ELF disasm shows VA");
+		elf.handleKey(key(xiew::Key::F7));
+		check(elf.dialog() == xiew::Dialog::Sections,
+			"F7 opens sections dialog");
+		check(elf.dialogText().find("LOAD0") != std::string::npos,
+			"sections dialog lists segment");
+		elf.handleKey(key(xiew::Key::Escape));
+	}
+
+	// --- PE32+ -------------------------------------------------------
+	{
+		const std::string pePath = samplePath + ".exe";
+		std::vector<uint8_t> peBytes = makePe64(pePath);
+		xiew::ExecutableInfo info = xiew::parseExecutable(peBytes);
+		check(info.valid(), "PE recognized");
+		check(info.format == xiew::ExecutableFormat::Pecoff, "PE format");
+		check(info.is64Bit && info.arch == xiew::Arch::X86_64,
+			"PE32+ x86-64");
+		check(info.imageBase == 0x140000000ULL, "PE image base");
+		check(info.entryPoint == 0x140001000ULL, "PE entry VA");
+		check(info.sections.size() == 1 &&
+			info.sections[0].name == ".text" &&
+			info.sections[0].executable, "PE .text section");
+		auto va = xiew::fileOffsetToAddress(info, 0x200);
+		check(va && *va == 0x140001000ULL, "PE offset->VA");
+		auto off = xiew::addressToFileOffset(info, 0x140001000ULL);
+		check(off && *off == 0x200, "PE VA->offset");
+
+		xiew::Editor pe;
+		pe.setViewport(16, 24);
+		check(pe.openFile(pePath), "open PE");
+		check(pe.hasExecutable(), "editor parses PE");
+		check(pe.gotoEntryPoint(), "gotoEntryPoint on PE");
+		check(pe.cursorOffset() == 0x200, "PE entry file offset");
+		pe.handleKey(key(xiew::Key::F2));
+		auto lines = pe.visibleLines();
+		check(!lines.empty() && lines[0].offset == 0x200 &&
+			lines[0].isEntryPoint, "PE disasm starts at entry");
+		check(lines[0].address == 0x140001000ULL,
+			"PE disasm shows VA");
+		check(lines[0].sectionName == ".text",
+			"PE disasm knows section");
+		// F4 with a VA jumps by address, not by offset.
+		pe.handleKey(key(xiew::Key::F4));
+		for (int i = 0; i < 16; ++i)
+			pe.handleKey(key(xiew::Key::Backspace));
+		for (char c : std::string("140001000"))
+			pe.handleKey(ch(static_cast<char32_t>(c)));
+		pe.handleKey(key(xiew::Key::Enter));
+		check(pe.cursorOffset() == 0x200, "F4 VA goto on PE");
+	}
 
 	if (failures) {
 		std::fprintf(stderr, "%d check(s) failed\n", failures);

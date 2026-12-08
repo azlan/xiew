@@ -103,7 +103,8 @@ target_include_directories(wlgui PRIVATE ${CMAKE_SOURCE_DIR})
 add_library(xiew_backend STATIC
 	backend/src/document.cpp
 	backend/src/disassembler.cpp
-	backend/src/editor.cpp)
+	backend/src/editor.cpp
+	backend/src/executable.cpp)
 target_include_directories(xiew_backend PUBLIC backend/include)
 target_compile_options(xiew_backend PRIVATE -Wall -Wextra)
 

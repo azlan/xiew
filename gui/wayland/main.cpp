@@ -233,7 +233,8 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				kSelR, kSelG, kSelB);
 		};
 
-		// Offset.
+		// Offset gutter shows file offset; executables also surface VA
+		// and section in the status line (backend view-model).
 		char offsetText[16];
 		std::snprintf(offsetText, sizeof(offsetText), "%08llX",
 			static_cast<unsigned long long>(line.offset));
@@ -243,12 +244,26 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 		if (mode == Mode::Disasm) {
 			bool selected = app.editor.isSelected(
 				static_cast<size_t>(line.offset));
-			if (selected || static_cast<size_t>(line.offset) == cursor) {
-				paintSelection(layout.disasmX, layout.disasmX + 40);
+			bool isCursor = static_cast<size_t>(line.offset) == cursor;
+			if (selected || isCursor) {
+				paintSelection(layout.disasmX - 1, layout.disasmX + 44);
 			}
-			std::string text = line.disasm;
+			std::string text;
+			if (app.editor.hasExecutable()) {
+				char addrText[24];
+				std::snprintf(addrText, sizeof(addrText), "%08llX  ",
+					static_cast<unsigned long long>(line.address));
+				text = addrText;
+			}
+			text += line.disasm;
+			double red = line.isEntryPoint ? 1.0 : kFgR;
+			double green = line.isEntryPoint ? 1.0 : kFgG;
+			double blue = line.isEntryPoint ? 0.35 : kFgB;
+			if (isCursor) {
+				red = 1.0; green = 1.0; blue = 1.0;
+			}
 			drawText(cr, layout.disasmX * app.cellW, rowBottom - 5,
-				text, kFgR, kFgG, kFgB);
+				text, red, green, blue);
 			continue;
 		}
 
@@ -316,7 +331,8 @@ void drawDialog(App& app, cairo_t* cr) {
 
 	std::string title = app.editor.dialogTitle();
 	std::string body = app.editor.dialogText();
-	bool isTextDialog = dialog == Dialog::Message || dialog == Dialog::Help;
+	bool isTextDialog = dialog == Dialog::Message ||
+		dialog == Dialog::Help || dialog == Dialog::Sections;
 
 	int boxW, boxH;
 	if (isTextDialog) {
@@ -355,14 +371,19 @@ void drawDialog(App& app, cairo_t* cr) {
 			size_t nl = body.find('\n', start);
 			std::string lineText = body.substr(start,
 				nl == std::string::npos ? std::string::npos : nl - start);
-			drawText(cr, boxX + 10, lineY, lineText, kFgR, kFgG, kFgB);
+			double r = kFgR, g = kFgG, b = kFgB;
+			if (!lineText.empty() && lineText[0] == '>')
+				r = 1.0, g = 1.0, b = 0.0;
+			drawText(cr, boxX + 10, lineY, lineText, r, g, b);
 			lineY += kRowH;
 			if (nl == std::string::npos)
 				break;
 			start = nl + 1;
 		}
 		drawText(cr, boxX + 10, boxY + boxH - 10,
-			"Press any key to close", kOffR, kOffG, kOffB);
+			dialog == Dialog::Sections ? "Up/Down + Enter to jump"
+				: "Press any key to close",
+			kOffR, kOffG, kOffB);
 		return;
 	}
 

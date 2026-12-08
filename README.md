@@ -10,7 +10,7 @@ unchanged.
 
 | Path | What it is |
 | --- | --- |
-| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Disassembler` (Capstone via dlopen), `Editor` controller (modes, cursor, selection, dialogs), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — this is the part the future Windows port reuses. |
+| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Executable` parser (ELF + PE/COFF, VA↔offset mapping), `Disassembler` (Capstone via dlopen), `Editor` controller (modes, cursor, selection, dialogs), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — this is the part the future Windows port reuses. |
 | `gui/wayland/main.cpp` | The Linux Wayland frontend. Translates wlgui events into backend `KeyEvent`s, derives the viewport geometry, and draws the DOS-style screen with Cairo. |
 | `wlgui/` | Local copy of the custom Wayland widget library (window, input, widgets). |
 | `tests/backend_test.cpp` | Headless backend smoke test. |
@@ -43,9 +43,11 @@ and a cyan status line.
 | --- | --- |
 | `F2` | Cycle Hex → Disasm → Text \| |
 | `F3` | Search (hex pattern, e.g. `DE AD BE EF`) |
-| `F4` | Go to offset (hex) |
+| `F4` | Go to offset (raw) or VA (ELF/PE) |
 | `F5` | Toggle edit mode (read-only when off) |
 | `F6` | Save |
+| `F7` | Sections dialog (ELF/PE) |
+| `F8` | Go to entry point (ELF/PE) |
 | `F10` | Save As |
 | `F1` | Help |
 | `Tab` | Switch between the hex and ASCII panes |
@@ -57,11 +59,27 @@ and a cyan status line.
 | Mouse | Click to place the cursor / switch pane; wheel scrolls |
 | `Esc` | Close dialog, or quit (asks to save if modified) |
 
-Disasm mode decodes x86-64 from offset 0 (Capstone) and shows one
-instruction per row; the cursor sits on the instruction start. Editing
-is disabled in disasm mode. Note the instruction cache decodes from
-offset 0 on demand, which is fine for typical binaries but not yet a
-streaming decoder.
+### Executables (ELF / PE)
+
+xiew detects Linux ELF (32/64-bit, either endianness) and Windows
+PE/COFF (PE32/PE32+, plus plain `.obj` files) by content, not by
+extension, using a small bounds-checked parser in the backend
+(`backend/src/executable.cpp`). For recognized files:
+
+- The title bar and status line show the format, the section under the
+  cursor, and virtual addresses; disasm rows show VAs.
+- `F2` disassembly starts at the entry point (or the first executable
+  section), decoding with the file's architecture (x86 vs x86-64).
+- `F7` lists sections/segments (name, VA, sizes, R/W/X); `Up`/`Down`
+  selects, `Enter` jumps there.
+- `F8` jumps to the entry point.
+- `F4` accepts a VA (`0x140001000`) as well as a raw file offset.
+
+Raw files keep the original behaviour: disassembly from offset 0.
+The disassembly cache decodes linearly from its start on demand, which
+is fine for typical binaries but not yet a streaming decoder. Parsing
+is refreshed after every save, so edits that break an executable are
+reflected immediately. Editing is disabled in disasm mode.
 
 ## Porting notes (Windows frontend)
 

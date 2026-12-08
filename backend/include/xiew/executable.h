@@ -1,0 +1,84 @@
+// Platform-independent summary of an ELF or PE/COFF executable.
+//
+// The parser intentionally understands only enough of each container to
+// answer the questions an editor/disassembler needs: what kind of file is
+// this, where does execution start, which sections contain code, and how
+// do file offsets map to virtual addresses (and back)?  It works purely
+// on the document bytes, so it shares the backend's portability: the same
+// code will parse a Windows PE file when xiew runs on Windows (and vice
+// versa) -- nothing here calls a platform loader API.
+//
+// All multi-byte fields are decoded byte-by-byte with explicit bounds
+// checks, so a truncated or hostile file yields "not an executable"
+// (or a partially-filled summary) instead of undefined behaviour.
+
+#ifndef XIEW_EXECUTABLE_H
+#define XIEW_EXECUTABLE_H
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace xiew {
+
+enum class ExecutableFormat {
+	None,
+	Elf,
+	Pecoff // PE32 / PE32+ (and plain COFF object files)
+};
+
+enum class Arch {
+	Unknown,
+	X86,
+	X86_64
+};
+
+// One loadable/code-bearing region of the file.
+struct SectionInfo {
+	std::string name; // ".text", ".data", ...
+	uint64_t virtualAddress = 0; // VA of the first byte (for PE: image base + RVA)
+	uint64_t virtualSize = 0; // in-memory size (may exceed fileSize)
+	uint64_t fileOffset = 0; // offset of the first byte in the file
+	uint64_t fileSize = 0; // bytes present in the file
+	bool executable = false;
+	bool writable = false;
+	bool readable = true;
+};
+
+struct ExecutableInfo {
+	ExecutableFormat format = ExecutableFormat::None;
+	Arch arch = Arch::Unknown;
+	bool is64Bit = false;
+	bool isLittleEndian = true;
+	bool isDynamic = false; // ELF ET_DYN / PE DLL
+	bool isSharedObject = false; // ELF ET_DYN as .so / PE DLL
+	uint64_t entryPoint = 0; // VA (0 when the format has none, e.g. .o/.obj)
+	uint64_t imageBase = 0; // preferred load base (0 for ELF)
+	std::string description; // short human-readable summary for the UI
+	std::vector<SectionInfo> sections;
+
+	bool valid() const { return format != ExecutableFormat::None; }
+	// Sections with code the disassembler can start from, in file order.
+	const SectionInfo* firstExecutableSection() const;
+	// Section containing a file offset, if any.
+	const SectionInfo* sectionForOffset(size_t offset) const;
+	// Section containing a virtual address, if any.
+	const SectionInfo* sectionForAddress(uint64_t va) const;
+};
+
+// Parses data as ELF (32/64-bit, either endianness) or PE/COFF
+// (PE32/PE32+, either endianness, plus plain COFF objects). Returns a
+// default (invalid) summary when the bytes match neither format.
+ExecutableInfo parseExecutable(const std::vector<uint8_t>& data);
+
+// VA <-> file-offset conversion helpers, built on the section table.
+std::optional<uint64_t> fileOffsetToAddress(const ExecutableInfo& info,
+	size_t offset);
+std::optional<size_t> addressToFileOffset(const ExecutableInfo& info,
+	uint64_t va);
+
+} // namespace xiew
+
+#endif // XIEW_EXECUTABLE_H
