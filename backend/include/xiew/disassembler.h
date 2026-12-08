@@ -20,6 +20,14 @@ struct Instruction {
 	bool valid = false; // false for the .byte fallback
 };
 
+// Target machine for decodeArch (Hiew's Shift+F1 machine toggle).
+// Values intentionally match Editor's disasmArch_ encoding.
+enum class DisasmArch {
+	X86,
+	ARM,
+	ARM64
+};
+
 class Disassembler {
 public:
 	~Disassembler();
@@ -36,6 +44,11 @@ public:
 	// Same, with an explicit opcode size: 16, 32 or 64 (Ctrl+F1).
 	Instruction decodeAtMode(const uint8_t* code, size_t length,
 		uint64_t addr, int modeBits) const;
+	// Decode for an explicit machine (Shift+F1 toggles X86/ARM/ARM64).
+	// modeBits is the x86 opcode size for DisasmArch::X86; thumb selects
+	// Thumb (32-bit Thumb-2) instead of A32 for DisasmArch::ARM.
+	Instruction decodeArch(const uint8_t* code, size_t length,
+		uint64_t addr, DisasmArch arch, int modeBits, bool thumb) const;
 
 private:
 	struct Impl;

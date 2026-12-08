@@ -4,6 +4,7 @@
 
 #include "xiew/disassembler.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -35,10 +36,13 @@ struct CsInsn {
 	uint8_t detail;
 };
 
+constexpr int kArchARM = 0;
+constexpr int kArchARM64 = 1;
 constexpr int kArchX86 = 3;
 constexpr int kMode16 = 1 << 1;
 constexpr int kMode32 = 1 << 2;
 constexpr int kMode64 = 1 << 3;
+constexpr int kModeThumb = 1 << 4; // CS_MODE_THUMB; A32 mode is 0
 
 using CsOpenFn = int (*)(int arch, int mode, void** handle);
 using CsDisasmFn = size_t (*)(void* handle, const uint8_t* code,
@@ -55,6 +59,8 @@ struct CapstoneApi {
 	bool ok = false;
 
 	mutable void* handles[3] = { nullptr, nullptr, nullptr }; // 16/32/64
+	mutable void* armHandles[3] = { nullptr, nullptr, nullptr };
+	// ARM (A32), Thumb, ARM64
 
 	void* handleFor(int modeBits) const {
 		int idx = modeBits == 16 ? 0 : modeBits == 32 ? 1 : 2;
@@ -67,6 +73,22 @@ struct CapstoneApi {
 		if (open && open(kArchX86, mode, &handle) == 0)
 			*slot = handle;
 		// A failed open leaves the slot null and the caller falls back.
+		return *slot;
+	}
+
+	void* handleForArch(DisasmArch arch, int modeBits, bool thumb) const {
+		if (arch == DisasmArch::X86)
+			return handleFor(modeBits);
+		int idx = arch == DisasmArch::ARM64 ? 2 : (thumb ? 1 : 0);
+		void** slot = &armHandles[idx];
+		if (*slot)
+			return *slot;
+		void* handle = nullptr;
+		// ARM64 mode 0 = little-endian; ARM mode 0 = A32.
+		int csArch = arch == DisasmArch::ARM64 ? kArchARM64 : kArchARM;
+		int mode = (arch == DisasmArch::ARM && thumb) ? kModeThumb : 0;
+		if (open && open(csArch, mode, &handle) == 0)
+			*slot = handle;
 		return *slot;
 	}
 };
@@ -147,21 +169,42 @@ Instruction Disassembler::decodeAt(const uint8_t* code, size_t length,
 
 Instruction Disassembler::decodeAtMode(const uint8_t* code, size_t length,
 	uint64_t addr, int modeBits) const {
+	return decodeArch(code, length, addr, DisasmArch::X86, modeBits, false);
+}
+
+Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
+	uint64_t addr, DisasmArch arch, int modeBits, bool thumb) const {
 	if (!code || length == 0)
 		return byteFallback(0);
 
+	// Failure fallback: x86 advances one byte at a time, but ARM
+	// instructions are fixed-width — consume a whole word (or a
+	// Thumb halfword) as a "#UD" row so decoding stays aligned,
+	// matching Hiew's ARM view. Also used when the loaded Capstone
+	// build lacks this arch (e.g. an x86-only capstone.dll).
+	auto fallback = [&]() -> Instruction {
+		if (arch == DisasmArch::X86)
+			return byteFallback(code[0]);
+		Instruction ins;
+		size_t width = (arch == DisasmArch::ARM && thumb) ? 2 : 4;
+		ins.size = std::min(width, length);
+		ins.mnemonic = "#UD";
+		ins.valid = true;
+		return ins;
+	};
+
 	const CapstoneApi& api = capstone();
 	if (!api.ok)
-		return byteFallback(code[0]);
+		return fallback();
 
-	void* handle = api.handleFor(modeBits);
+	void* handle = api.handleForArch(arch, modeBits, thumb);
 	if (!handle)
-		return byteFallback(code[0]);
+		return fallback();
 
 	CsInsn* insns = nullptr;
 	size_t count = api.disasm(handle, code, length, addr, 1, &insns);
 	if (count == 0 || !insns)
-		return byteFallback(code[0]);
+		return fallback();
 
 	Instruction instruction;
 	instruction.offset = 0;

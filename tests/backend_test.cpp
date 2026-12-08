@@ -876,6 +876,75 @@ int main(int argc, char** argv) {
 		check(bars.disasmMode() == 32, "Ctrl+F1 cycles to 32-bit");
 		bars.handleKey(cf1);
 		check(bars.disasmMode() == 64, "Ctrl+F1 cycles to 64-bit");
+		// Shift+F1 cycles the disassembler machine x86 -> ARM ->
+		// ARM64 -> x86 (Hiew's DisAsm toggle); Ctrl+F1 in ARM mode
+		// toggles Thumb. Raw ARM/Thumb byte sequences decode with
+		// Capstone when the library is present (fallback .byte
+		// rows still carry instruction sizes).
+		{
+			writeBytes(samplePath + ".arm",
+				{ 0x01, 0x00, 0xA0, 0xE1, // mov r0, r1
+				  0x01, 0x00, 0x80, 0xE2, // add r0, r0, #1
+				  0xFF, 0xFF, 0xFF, 0xEA, // b bx lr (offset 12)
+				  0x1E, 0xFF, 0x2F, 0xE1 }); // bx lr
+			xiew::Editor arm;
+			arm.setViewport(16, 24);
+			check(arm.openFile(samplePath + ".arm"), "open ARM raw");
+			arm.handleKey(key(xiew::Key::Enter)); // -> Code
+			xiew::KeyEvent sf1 = key(xiew::Key::F1);
+			sf1.shift = true;
+			arm.handleKey(sf1); // -> ARM
+			check(arm.disasmArch() == 1 &&
+				std::string(arm.archName()) == "ARM",
+				"Shift+F1 selects ARM");
+			auto alines = arm.visibleLines();
+			check(alines.size() > 2 && alines[0].mnemonic == "mov" &&
+				alines[0].operands == "r0, r1" &&
+				alines[0].length == 4 &&
+				alines[1].mnemonic == "add",
+				"ARM decode of mov/add");
+			check(alines.size() > 2 && alines[2].branchKey == '1',
+				"ARM branch key annotated");
+			arm.handleKey(ch(U'1'));
+			check(arm.cursorOffset() == 12, "ARM branch key follows b");
+			// Invalid A32 word stays a full-width #UD row (no
+			// 1-byte fallback desync), as in Hiew's ARM view.
+			{
+				xiew::Disassembler dis;
+				const uint8_t bad[] = { 0xFF, 0xFF, 0x00, 0x00,
+					0x01, 0x00, 0xA0, 0xE1 };
+				auto badIns = dis.decodeArch(bad, sizeof(bad), 0xC,
+					xiew::DisasmArch::ARM, 32, false);
+				check(badIns.mnemonic == "#UD" &&
+					badIns.size == 4,
+					"ARM invalid word is 4-byte #UD");
+			}
+			arm.handleKey(sf1); // -> ARM64
+			check(arm.disasmArch() == 2 &&
+				std::string(arm.archName()) == "ARM64",
+				"Shift+F1 selects ARM64");
+			arm.handleKey(sf1); // -> x86 again
+			check(arm.disasmArch() == 0 &&
+				std::string(arm.archName()) == "x86-64",
+				"Shift+F1 cycles back to x86");
+			// Thumb via Ctrl+F1 in ARM mode.
+			writeBytes(samplePath + ".thumb",
+				{ 0x01, 0x20, 0x01, 0x30, 0x70, 0x47 });
+			check(arm.openFile(samplePath + ".thumb"),
+				"open Thumb raw");
+			// openFile keeps the current (Code) mode.
+			arm.handleKey(sf1); // x86 -> ARM
+			xiew::KeyEvent cf1t = key(xiew::Key::F1);
+			cf1t.ctrl = true;
+			arm.handleKey(cf1t); // A32 -> Thumb
+			check(arm.thumbMode() &&
+				std::string(arm.archName()) == "ARM-Thumb",
+				"Ctrl+F1 toggles Thumb");
+			auto tlines = arm.visibleLines();
+			check(!tlines.empty() && tlines[0].mnemonic == "movs" &&
+				tlines[0].length == 2,
+				"Thumb decode of movs");
+		}
 		// Alt+F1 toggles VA / file-offset display.
 		xiew::KeyEvent af1 = key(xiew::Key::F1);
 		af1.alt = true;

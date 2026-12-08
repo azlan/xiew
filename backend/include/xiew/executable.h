@@ -34,7 +34,9 @@ enum class ExecutableFormat {
 enum class Arch {
 	Unknown,
 	X86,
-	X86_64
+	X86_64,
+	ARM,
+	ARM64
 };
 
 // One loadable/code-bearing region of the file.

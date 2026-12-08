@@ -1423,8 +1423,26 @@ void Editor::reloadCurrentFile() {
 
 void Editor::refreshExecutableMetadata() {
 	executable_ = parseExecutable(doc_.data());
-	if (executable_.valid())
+	if (executable_.valid()) {
 		disasmMode_ = executable_.is64Bit ? 64 : 32;
+		// Auto-select the disassembler machine from the file's
+		// target arch (Shift+F1 can override afterwards).
+		switch (executable_.arch) {
+		case Arch::X86:
+		case Arch::X86_64:
+			disasmArch_ = 0;
+			break;
+		case Arch::ARM:
+			disasmArch_ = 1;
+			thumbMode_ = false;
+			break;
+		case Arch::ARM64:
+			disasmArch_ = 2;
+			break;
+		case Arch::Unknown:
+			break;
+		}
+	}
 	disasmCache_.clear();
 	// No entry-point anchoring here: code view anchors at the
 	// viewport top when entered (see setMode). Keep 0 until then.
@@ -2754,7 +2772,8 @@ bool Editor::findDataRef(bool fromCursor) {
 	size_t width;
 	if (auto va = addressForOffset(cursor_)) {
 		needleValue = *va;
-		width = disasmMode_ == 64 ? 8 : disasmMode_ == 32 ? 4 : 2;
+		width = effectiveDisasmBits() == 64 ? 8
+			: effectiveDisasmBits() == 32 ? 4 : 2;
 	} else {
 		needleValue = cursor_;
 		width = needleValue > 0xFFFFFFFFULL ? 8 : 4;
@@ -2854,7 +2873,7 @@ bool Editor::followOffsetAtCursor() {
 	// and jump to it.
 	if (doc_.empty())
 		return false;
-	size_t widths[3] = { disasmMode_ == 64 ? size_t(8) : size_t(4), 4, 2 };
+	size_t widths[3] = { effectiveDisasmBits() == 64 ? size_t(8) : size_t(4), 4, 2 };
 	for (size_t width : widths) {
 		if (cursor_ + width > doc_.size())
 			continue;
@@ -4487,7 +4506,8 @@ void Editor::decodeNext(size_t offset) {
 	if (offset >= doc_.size())
 		return;
 	// Hiew packs a run of single-byte NOPs (0x90) into one row.
-	if (doc_.byteAt(offset) == 0x90) {
+	// (x86 only: in ARM/ARM64 a 0x90 byte is part of a 4-byte word.)
+	if (disasmArch_ == 0 && doc_.byteAt(offset) == 0x90) {
 		size_t len = 1;
 		while (offset + len < doc_.size()
 			&& doc_.byteAt(offset + len) == 0x90)
@@ -4500,9 +4520,10 @@ void Editor::decodeNext(size_t offset) {
 		disasmCache_.push_back(std::move(packed));
 		return;
 	}
-	Instruction instruction = disassembler_.decodeAtMode(
+	Instruction instruction = disassembler_.decodeArch(
 		doc_.data().data() + offset, doc_.size() - offset,
-		displayAddressForOffset(offset), disasmMode_);
+		displayAddressForOffset(offset),
+		static_cast<DisasmArch>(disasmArch_), disasmMode_, thumbMode_);
 	instruction.offset = offset;
 	disasmCache_.push_back(std::move(instruction));
 }
@@ -4677,13 +4698,19 @@ std::optional<size_t> Editor::branchTarget(const Instruction& ins) const {
 	const std::string& m = ins.mnemonic;
 	bool isBranch = m == "call" || m == "jmp"
 		|| (!m.empty() && m[0] == 'j')
-		|| m.rfind("loop", 0) == 0;
+		|| m.rfind("loop", 0) == 0
+		// ARM/ARM64 direct branches: b, bl, b.<cond>, cbz, cbnz.
+		|| m == "b" || m == "bl" || m.rfind("b.", 0) == 0
+		|| m == "cbz" || m == "cbnz";
 	if (!isBranch)
 		return std::nullopt;
 	// Direct branches only: operand starts with an absolute 0x target
 	// (indirect/memory operands are displacements, not targets).
+	// ARM operands may carry a '#' prefix ("#0x...").
 	const std::string& ops = ins.operands;
 	size_t b = ops.find_first_not_of(" \t");
+	if (b != std::string::npos && ops[b] == '#')
+		++b;
 	if (b == std::string::npos || (ops.compare(b, 2, "0x") != 0
 		&& ops.compare(b, 2, "0X") != 0))
 		return std::nullopt;
@@ -7777,15 +7804,27 @@ void Editor::handleKey(const KeyEvent& event) {
 			displayVa_ = !displayVa_;
 			message_ = displayVa_ ? "Addressing: VA" : "Addressing: file offset";
 		} else if (event.ctrl) {
-			// Cycle opcode size 16 -> 32 -> 64 -> 16.
-			disasmMode_ = disasmMode_ == 16 ? 32
-				: disasmMode_ == 32 ? 64 : 16;
+			if (disasmArch_ == 1) {
+				// ARM: Ctrl+F1 toggles A32 <-> Thumb.
+				thumbMode_ = !thumbMode_;
+			} else if (disasmArch_ == 0) {
+				// Cycle opcode size 16 -> 32 -> 64 -> 16.
+				disasmMode_ = disasmMode_ == 16 ? 32
+					: disasmMode_ == 32 ? 64 : 16;
+			}
 			disasmCache_.clear();
 			topInstr_ = 0;
 			ensureVisible();
 			message_ = std::string("Opcode size: ") + archName();
 		} else if (event.shift) {
-			showMessage("Architecture selection is not supported (x86 only)");
+			// Shift+F1: toggle disassembler machine
+			// (x86 -> ARM -> ARM64 -> x86, as in Hiew).
+			disasmArch_ = (disasmArch_ + 1) % 3;
+			thumbMode_ = false;
+			disasmCache_.clear();
+			topInstr_ = 0;
+			ensureVisible();
+			message_ = std::string("Disassembler: ") + archName();
 		} else {
 			openDialog(Dialog::Help);
 		}
@@ -7903,8 +7942,8 @@ void Editor::handleKey(const KeyEvent& event) {
 	case Key::F9:
 		if (event.shift) {
 			// Shift+F9 OffTbl: table of offsets under the cursor.
-			offsetsWinSize_ = disasmMode_ == 64 ? 8
-				: disasmMode_ == 32 ? 4 : 2;
+			offsetsWinSize_ = effectiveDisasmBits() == 64 ? 8
+				: effectiveDisasmBits() == 32 ? 4 : 2;
 			offsetsIndex_ = 0;
 			openDialog(Dialog::OffsetsTable);
 		} else {

@@ -185,7 +185,21 @@ public:
 	bool disasm64() const { return disasmMode_ == 64; }
 	// Opcode size for disassembly: 16, 32 or 64 (Ctrl+F1 cycles).
 	int disasmMode() const { return disasmMode_; }
+	// Disassembler machine (Shift+F1 cycles X86 -> ARM -> ARM64);
+	// Ctrl+F1 toggles Thumb within ARM.
+	int disasmArch() const { return disasmArch_; }
+	bool thumbMode() const { return thumbMode_; }
+	// Pointer width of the current machine (for DatRef needles and
+	// the offsets table): ARM64=64, ARM=32, x86 follows disasmMode_.
+	int effectiveDisasmBits() const {
+		return disasmArch_ == 2 ? 64
+			: disasmArch_ == 1 ? 32 : disasmMode_;
+	}
 	const char* archName() const {
+		if (disasmArch_ == 1)
+			return thumbMode_ ? "ARM-Thumb" : "ARM";
+		if (disasmArch_ == 2)
+			return "ARM64";
 		return disasmMode_ == 64 ? "x86-64"
 			: disasmMode_ == 32 ? "x86-32" : "x86-16";
 	}
@@ -480,6 +494,8 @@ private:
 	bool asciiFocus_ = false; // false: hex pane, true: ascii pane
 	bool editMode_ = false; // F3 edit mode (was editEnabled_)
 	int disasmMode_ = 64; // opcode size 16/32/64 (Ctrl+F1 cycles)
+	int disasmArch_ = 0; // 0=x86, 1=ARM, 2=ARM64 (Shift+F1 cycles)
+	bool thumbMode_ = false; // ARM: Thumb instead of A32 (Ctrl+F1)
 	bool bitsEdit_ = false; // edit-mode F4/F5/F6 bit-edit mode
 	int bitsUnit_ = 1; // bit-edit unit in bytes: 1/2/4
 	size_t bitsPos_ = 0; // bit position within the unit (0 = MSB of first byte)

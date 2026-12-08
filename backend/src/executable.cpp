@@ -124,6 +124,8 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 	switch (machine) {
 	case 3: info.arch = Arch::X86; break; // EM_386
 	case 62: info.arch = Arch::X86_64; break; // EM_X86_64
+	case 40: info.arch = Arch::ARM; break; // EM_ARM
+	case 183: info.arch = Arch::ARM64; break; // EM_AARCH64
 	default: info.arch = Arch::Unknown; break;
 	}
 
@@ -525,7 +527,10 @@ ExecutableInfo parseMachO(const std::vector<uint8_t>& d) {
 	uint32_t sizeofcmds = read32(d, 20, little);
 	uint32_t flags = read32(d, 24, little);
 	info.arch = cpuType == 7 ? Arch::X86
-		: cpuType == 0x01000007 ? Arch::X86_64 : Arch::Unknown;
+		: cpuType == 0x01000007 ? Arch::X86_64
+		: cpuType == 12 ? Arch::ARM
+		: cpuType == 0x0100000C ? Arch::ARM64
+		: Arch::Unknown;
 	info.description = is64 ? "Mach-O 64 executable" : "Mach-O 32 executable";
 	auto add = [](std::vector<HeaderField>& cols, const char* label,
 		const std::string& value) {
@@ -621,6 +626,9 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 	switch (machine) {
 	case 0x014c: info.arch = Arch::X86; break; // I386
 	case 0x8664: info.arch = Arch::X86_64; break; // AMD64
+	case 0x01c0: info.arch = Arch::ARM; break; // ARM
+	case 0x01c4: info.arch = Arch::ARM; break; // ARMNT (Thumb-2)
+	case 0xaa64: info.arch = Arch::ARM64; break; // ARM64
 	default: info.arch = Arch::Unknown; break;
 	}
 	info.isDynamic = (characteristics & 0x2000) != 0; // IMAGE_FILE_DLL
@@ -633,7 +641,10 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		info.entryPoint = 0;
 		info.headerLeft = {
 			{ "Machine", machine == 0x8664 ? "AMD64"
-				: machine == 0x014c ? "I386" : hexU(machine, 4) },
+				: machine == 0xaa64 ? "ARM64"
+				: machine == 0x014c ? "I386"
+				: (machine == 0x01c0 || machine == 0x01c4) ? "ARM"
+				: hexU(machine, 4) },
 			{ "Count of sections", std::to_string(numSections) },
 			{ "Symbol table", hexU(symTab, 8) + "[" + hexU(numSym, 8) + "]" },
 			{ "Size of optional header", hexU(optSize, 4) },
@@ -744,7 +755,10 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		};
 		info.headerRight = {
 			{ "Machine", machine == 0x8664 ? "AMD64"
-				: machine == 0x014c ? "I386" : hexU(machine, 4) },
+				: machine == 0xaa64 ? "ARM64"
+				: machine == 0x014c ? "I386"
+				: (machine == 0x01c0 || machine == 0x01c4) ? "ARM"
+				: hexU(machine, 4) },
 			{ "Time/Date stamp", hexU(timeDate, 8) },
 			{ "Magic optional header", hexU(magic, 4) },
 			{ "OS version", ver(osMaj, osMin) },
