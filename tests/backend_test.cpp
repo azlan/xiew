@@ -235,6 +235,8 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	put32(d, 0x22A, 0x132);
 	d[0x230] = 0xE9;
 	put32(d, 0x231, 0xFFFFFFF3u); // -> 0x228 (rel32 -13 from next insn)
+	d[0x235] = 0xB8; // mov eax, 42 (immediate-segment fixture)
+	put32(d, 0x236, 42);
 	// Export directory @0x3A0 (RVA 0x11A0): 2 functions (base ordinal 1),
 	// 1 named ("MyExport" -> func 0), func 1 ordinal-only.
 	put32(d, opt + 112, 0x11A0); // data directory 0 RVA
@@ -1014,16 +1016,32 @@ int main(int argc, char** argv) {
 				sawDirect = l.disasm.find("GetLastError")
 					!= std::string::npos;
 			if (l.offset == 0x228)
-				sawIndirect = l.disasm.find("[GetLastError]")
-					!= std::string::npos;
+				sawIndirect = l.disasm.find("GetLastError")
+						!= std::string::npos
+					&& l.disasm.find('[') == std::string::npos;
+			for (const auto& seg : l.segments) {
+				if (l.offset == 0x220 && seg.kind == 3
+					&& seg.text == "GetLastError")
+					sawDirect = true;
+			}
 			if (l.offset == 0x230)
 				sawThunk = l.disasm.find("GetLastError")
 					!= std::string::npos
 					&& l.disasm.find("0x1400") == std::string::npos;
 		}
 		check(sawDirect, "direct CALL to IAT shows the import name");
-		check(sawIndirect, "jmp [rip+..] through IAT shows [import name]");
+		check(sawIndirect, "jmp [rip+..] through IAT shows the bare name");
 		check(sawThunk, "jmp to import thunk resolves to the import name");
+		nav.setCursorOffset(0x235);
+		nav.handleKey(ch(U'/'));
+		lines = nav.visibleLines();
+		bool sawImm = false;
+		for (const auto& l : lines)
+			for (const auto& seg : l.segments)
+				if (l.offset == 0x235 && seg.kind == 1
+					&& seg.text.find("2a") != std::string::npos)
+					sawImm = true;
+		check(sawImm, "numeric operand is an immediate segment");
 		xiew::KeyEvent cRight = key(xiew::Key::Right);
 		cRight.ctrl = true;
 		nav.handleKey(cRight);

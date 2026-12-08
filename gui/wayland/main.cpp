@@ -305,12 +305,6 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			bool selected = app.editor.isSelected(
 				static_cast<size_t>(line.offset));
 			bool isCursor = static_cast<size_t>(line.offset) == cursor;
-			double red = line.isEntryPoint ? 1.0 : kFgR;
-			double green = line.isEntryPoint ? 1.0 : kFgG;
-			double blue = line.isEntryPoint ? 0.35 : kFgB;
-			if (isCursor) {
-				red = 1.0; green = 1.0; blue = 1.0;
-			}
 			float hexW = static_cast<float>(hexColCells);
 			if (selected || isCursor) {
 				paintSelection(layout.disasmX - 1,
@@ -321,8 +315,58 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				padded += std::string(hexColCells - padded.size(), ' ');
 			drawText(cr, layout.disasmX * app.cellW, rowBottom - 5,
 				padded, kOffR, kOffG, kOffB);
-			drawText(cr, (layout.disasmX + hexW) * app.cellW, rowBottom - 5,
-				line.disasm, red, green, blue);
+			// Syntax coloring (Hiew palette): cyan mnemonic,
+			// white registers/plain text, magenta immediates,
+			// green [memory], yellow resolved names, olive branch
+			// keys, cyan comments/annotations.
+			auto segTextW = [&](const std::string& t) {
+				cairo_text_extents_t ext;
+				cairo_text_extents(cr, t.c_str(), &ext);
+				return static_cast<float>(ext.x_advance);
+			};
+			float mnemX = (layout.disasmX + hexW) * app.cellW;
+			if (line.branchKey) {
+				char kbd[2] = { line.branchKey, '\0' };
+				drawText(cr, mnemX - app.cellW, rowBottom - 5, kbd,
+					0.75, 0.75, 0.0);
+			}
+			float tx = mnemX;
+			if (!line.mnemonic.empty()) {
+				drawText(cr, tx, rowBottom - 5, line.mnemonic,
+					kOffR, kOffG, kOffB);
+				tx += segTextW(line.mnemonic);
+				if (!line.operands.empty()) {
+					tx += segTextW(" ");
+				}
+			}
+			for (const auto& seg : line.segments) {
+				double r = 1.0, g = 1.0, b = 1.0;
+				if (seg.kind == 1) {
+					r = 1.0; g = 0.0; b = 1.0; // immediate: magenta
+				} else if (seg.kind == 2) {
+					r = 0.0; g = 1.0; b = 0.0; // memory: green
+				} else if (seg.kind == 3) {
+					r = 1.0; g = 1.0; b = 0.0; // name: yellow
+				}
+				drawText(cr, tx, rowBottom - 5, seg.text, r, g, b);
+				tx += segTextW(seg.text);
+			}
+			if (line.branchKey) {
+				drawText(cr, tx, rowBottom - 5, " --",
+					kOffR, kOffG, kOffB);
+				tx += segTextW(" --");
+				std::string arrow = line.branchUp ? u8"\u2191" : u8"\u2193";
+				drawText(cr, tx, rowBottom - 5, arrow,
+					kOffR, kOffG, kOffB);
+				tx += segTextW(arrow);
+				char kbd[2] = { line.branchKey, '\0' };
+				drawText(cr, tx, rowBottom - 5, kbd, 0.75, 0.75, 0.0);
+				tx += segTextW(kbd);
+			}
+			if (!line.comment.empty()) {
+				drawText(cr, tx, rowBottom - 5, " ;" + line.comment,
+					kOffR, kOffG, kOffB);
+			}
 			// Redraw gutter last (bright on cursor row) so the
 			// selection highlight never covers ".VA:".
 			{

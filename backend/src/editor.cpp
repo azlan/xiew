@@ -2644,6 +2644,7 @@ std::vector<LineView> Editor::visibleLines() {
 			// instead of the raw address; RIP-relative references
 			// to named slots show [name].
 			std::string dispOps = instruction.operands;
+			std::vector<std::pair<size_t, size_t>> nameSpans;
 			{
 				size_t b = dispOps.find_first_not_of(" \t");
 				size_t e = dispOps.find_last_not_of(" \t");
@@ -2659,6 +2660,7 @@ std::vector<LineView> Editor::visibleLines() {
 						uint64_t target = parsed;
 						if (auto nm = resolveVaName(target)) {
 							dispOps = *nm;
+							nameSpans.push_back({ 0, dispOps.size() });
 						} else {
 							std::optional<size_t> toff;
 							if (executable_.valid())
@@ -2681,8 +2683,11 @@ std::vector<LineView> Editor::visibleLines() {
 										&bb, &ee, &disp)) {
 									uint64_t eff = target + th.size
 										+ static_cast<uint64_t>(disp);
-									if (auto nm = resolveVaName(eff))
+									if (auto nm = resolveVaName(eff)) {
 										dispOps = *nm;
+										nameSpans.push_back(
+											{ 0, dispOps.size() });
+									}
 								}
 							}
 						}
@@ -2700,10 +2705,75 @@ std::vector<LineView> Editor::visibleLines() {
 						}
 						uint64_t eff = insnVa + instruction.size
 							+ static_cast<uint64_t>(disp);
-						if (auto nm = resolveVaName(eff))
-							dispOps.replace(bb, ee - bb + 1,
-								"[" + *nm + "]");
+						if (auto nm = resolveVaName(eff)) {
+							// Hiew shows the bare name, no brackets.
+							dispOps.replace(bb, ee - bb + 1, *nm);
+							nameSpans.push_back({ bb, bb + nm->size() });
+						}
 					}
+				}
+			}
+			// Segment the display operands for syntax coloring:
+			// resolved names, [memory] spans, immediates, plain text.
+			line.mnemonic = instruction.mnemonic;
+			line.operands = dispOps;
+			{
+				auto addSeg = [&](size_t b, size_t e, int kind) {
+					if (e > b && b < dispOps.size())
+						line.segments.push_back(
+							{ dispOps.substr(b, e - b), kind });
+				};
+				size_t i = 0;
+				while (i < dispOps.size()) {
+					bool inName = false;
+					for (const auto& sp : nameSpans) {
+						if (i >= sp.first && i < sp.second) {
+							addSeg(i, sp.second, 3);
+							i = sp.second;
+							inName = true;
+							break;
+						}
+					}
+					if (inName)
+						continue;
+					char c = dispOps[i];
+					if (c == '[') {
+						size_t close = dispOps.find(']', i);
+						size_t end = close == std::string::npos
+							? dispOps.size() : close + 1;
+						addSeg(i, end, 2);
+						i = end;
+						continue;
+					}
+					if (std::isdigit(static_cast<unsigned char>(c))
+						|| (c == '-' && i + 1 < dispOps.size()
+							&& std::isdigit(static_cast<unsigned char>(
+								dispOps[i + 1])))) {
+						size_t j = i + (c == '-' ? 1 : 0);
+						while (j < dispOps.size()
+							&& std::isalnum(static_cast<unsigned char>(
+								dispOps[j])))
+							++j;
+						addSeg(i, j, 1);
+						i = j;
+						continue;
+					}
+					size_t j = i + 1;
+					while (j < dispOps.size()) {
+						char cj = dispOps[j];
+						if (cj == '['
+							|| std::isdigit(static_cast<unsigned char>(cj)))
+							break;
+						bool atName = false;
+						for (const auto& sp : nameSpans)
+							if (j == sp.first)
+								atName = true;
+						if (atName)
+							break;
+						++j;
+					}
+					addSeg(i, j, 0);
+					i = j;
 				}
 			}
 			line.disasm = instruction.mnemonic;
@@ -2731,8 +2801,10 @@ std::vector<LineView> Editor::visibleLines() {
 					line.opcodes += buf;
 				}
 			}
-			if (!commentAt(instruction.offset).empty())
-				line.disasm += " ;" + commentAt(instruction.offset);
+			if (!commentAt(instruction.offset).empty()) {
+				line.comment = commentAt(instruction.offset);
+				line.disasm += " ;" + line.comment;
+			}
 			if (const SectionInfo* sec =
 				executable_.sectionForOffset(instruction.offset))
 				line.sectionName = sec->name;

@@ -91,6 +91,16 @@ struct LineView {
 	bool isEntryPoint = false; // disasm mode: row is the executable entry
 	char branchKey = 0; // disasm: assigned branch shortcut ('1'..'9','A'..), 0 if none
 	bool branchUp = false; // disasm: branch target is above this instruction
+	// Disasm syntax-coloring view-model (frontend maps kind to color):
+	// disasm == mnemonic + " " + operands (+ annotation/comment).
+	std::string mnemonic;
+	std::string operands; // display operands after name resolution
+	std::string comment; // ';' comment for this location, if any
+	struct Segment {
+		std::string text;
+		int kind = 0; // 0 plain/register, 1 immediate, 2 memory, 3 name
+	};
+	std::vector<Segment> segments; // operand segments in display order
 };
 
 class Editor {
