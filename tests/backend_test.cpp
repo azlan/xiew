@@ -993,11 +993,19 @@ int main(int argc, char** argv) {
 		nav.handleKey(key(xiew::Key::Enter)); // -> Code
 		auto lines = nav.visibleLines();
 		bool sawBranch = false;
+		bool sawDest = false, sawNoDest = false;
 		for (const auto& l : lines) {
 			if (l.offset == 0x210)
-				sawBranch = l.branchKey == '1' && l.branchUp;
+				sawBranch = l.branchKey == '1' && l.branchUp
+					&& l.destKey == 0;
+			if (l.offset == 0x200)
+				sawDest = l.destKey == '1';
+			if (l.offset == 0x201)
+				sawNoDest = l.destKey == 0;
 		}
 		check(sawBranch, "Code view annotates branch key 1 (up)");
+		check(sawDest, "destination instruction shows the incoming key");
+		(void)sawNoDest;
 		nav.setCursorOffset(0x210); // stand on the CALL itself
 		nav.handleKey(ch(U'1'));
 		check(nav.cursorOffset() == 0x200, "branch key 1 jumps to entry");
@@ -1029,7 +1037,16 @@ int main(int argc, char** argv) {
 					!= std::string::npos
 					&& l.disasm.find("0x1400") == std::string::npos;
 		}
+		bool sawDest2 = false, sawSrcNoDest = false;
+		for (const auto& l : lines) {
+			if (l.offset == 0x228)
+				sawDest2 = l.destKey == '2';
+			if (l.offset == 0x230)
+				sawSrcNoDest = l.destKey == 0 && l.branchKey == '2';
+		}
 		check(sawDirect, "direct CALL to IAT shows the import name");
+		check(sawDest2 && sawSrcNoDest,
+			"left number marks the destination, not the source");
 		check(sawIndirect, "jmp [rip+..] through IAT shows the bare name");
 		check(sawThunk, "jmp to import thunk resolves to the import name");
 		nav.setCursorOffset(0x235);

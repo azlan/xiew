@@ -164,7 +164,9 @@ until F3. Stray keystrokes must never corrupt bytes.
 - Navigation extras: code-view branch keys `1`–`9`/`A`–`Z` follow
   the branch annotated `--↓n`/`--↑n` on the visible page (`0`
   returns via the back-jump stack; assignments are per visible page
-  via `visibleBranches()`); `Shift+F9` offsets table (Tab cycles
+  via `visibleBranches()`); the number at the *left* of a mnemonic
+  is a destination marker (`LineView.destKey`: the key of a visible
+  branch targeting that instruction), not the row's own branch key; `Shift+F9` offsets table (Tab cycles
   value size 2/4/8, Enter go, Ctrl+Enter go in reverse view);
   screen shifts `Ctrl+PgDn`/`Ctrl+PgUp` (±1 line) and
   `Ctrl+Right`/`Ctrl+Left` (Hex/Text horizontal shift with cursor,

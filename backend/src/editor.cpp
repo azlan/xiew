@@ -2790,6 +2790,15 @@ std::vector<LineView> Editor::visibleLines() {
 					break;
 				}
 			}
+			// Destination marker: the first visible branch (in key
+			// assignment order) that targets this instruction puts
+			// its key at the left of the mnemonic, like Hiew.
+			for (const BranchMark& mark : branches) {
+				if (mark.target == instruction.offset) {
+					line.destKey = mark.key;
+					break;
+				}
+			}
 			{
 				char buf[4];
 				for (size_t b = 0; b < instruction.size; ++b) {

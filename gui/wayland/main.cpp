@@ -325,8 +325,11 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				return static_cast<float>(ext.x_advance);
 			};
 			float mnemX = (layout.disasmX + hexW) * app.cellW;
-			if (line.branchKey) {
-				char kbd[2] = { line.branchKey, '\0' };
+			if (line.destKey) {
+				// Left-hand number is the destination marker: the
+				// key of an incoming branch, not this row's own key
+				// (that one is in the --<dir><key> annotation).
+				char kbd[2] = { line.destKey, '\0' };
 				drawText(cr, mnemX - app.cellW, rowBottom - 5, kbd,
 					0.75, 0.75, 0.0);
 			}

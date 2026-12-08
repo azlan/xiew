@@ -91,6 +91,8 @@ struct LineView {
 	bool isEntryPoint = false; // disasm mode: row is the executable entry
 	char branchKey = 0; // disasm: assigned branch shortcut ('1'..'9','A'..), 0 if none
 	bool branchUp = false; // disasm: branch target is above this instruction
+	char destKey = 0; // disasm: key of a visible branch targeting this
+	                  // instruction (Hiew's left-hand destination marker)
 	// Disasm syntax-coloring view-model (frontend maps kind to color):
 	// disasm == mnemonic + " " + operands (+ annotation/comment).
 	std::string mnemonic;
