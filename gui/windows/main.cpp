@@ -67,8 +67,7 @@ constexpr COLORREF kFg = RGB(255, 255, 255);
 constexpr COLORREF kOff = RGB(140, 217, 255);
 constexpr COLORREF kSel = RGB(0, 115, 217);
 constexpr COLORREF kBar = RGB(168, 0, 0);
-constexpr COLORREF kStatusBg = RGB(0, 115, 140);
-constexpr COLORREF kKeyActive = RGB(0, 153, 153);
+constexpr COLORREF kStatusBg = RGB(0, 128, 128); // DOS teal, as in Hiew
 constexpr double kBlockPalette[16][3] = {
 	{ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.66 }, { 0.0, 0.66, 0.0 },
 	{ 0.0, 0.66, 0.66 }, { 0.66, 0.0, 0.0 }, { 0.66, 0.0, 0.66 },
@@ -622,34 +621,46 @@ void drawStatus(App& app, HDC dc) {
 	int statusH = scaledPx(app, kStatusH);
 	int y = app.height - statusH;
 	fillRect(dc, 0, y, app.width, statusH, kStatusBg);
+	// Dithered end-cap block at the far right of the bottom line
+	// (the checkerboard segment in Hiew's F-key bar).
+	auto checkerboard = [&]() {
+		int cw = static_cast<int>(app.cellW * 3);
+		int x0 = app.width - cw;
+		int sq = scaledPx(app, 2);
+		for (int yy = y; yy < y + statusH; yy += sq)
+			for (int xx = x0; xx < app.width; xx += sq) {
+				bool dark = ((xx - x0) / sq + (yy - y) / sq) % 2 == 0;
+				fillRect(dc, xx, yy, sq, sq,
+					dark ? RGB(0, 0, 0) : kFg);
+			}
+	};
 	auto bar = app.editor.dialogKeyBar();
 	if (bar.empty() && app.editor.message().empty())
 		bar = app.editor.mainKeyBar();
 	if (!bar.empty()) {
-		float x = static_cast<float>(scaledPx(app, 2));
+		// Hiew exact style: black full-height number box (white
+		// digit), bright-cyan label tight against it, one cell
+		// of teal between items. Blank labels still draw their
+		// black number box.
+		float x = 0;
 		for (const auto& item : bar) {
 			std::string num = std::to_string(item.number);
 			std::string label = item.label;
-			// Blank labels still draw their number (black segments).
 			double nw = app.cellW * static_cast<double>(num.size());
 			double lw = app.cellW * static_cast<double>(label.size());
-			if (item.active) {
-				fillRect(dc, static_cast<int>(x),
-					y + scaledPx(app, 2),
-					static_cast<int>(nw + lw + scaledPx(app, 6)),
-					statusH - scaledPx(app, 4), kKeyActive);
-			}
-			drawText(dc,
-				static_cast<int>(x + scaledPx(app, 3)),
-				y + statusH - scaledPx(app, 7), num, RGB(0, 0, 0));
-			drawText(dc,
-				static_cast<int>(x + scaledPx(app, 3) + nw +
-					scaledPx(app, 2)),
-				y + statusH - scaledPx(app, 7), label, kOff);
-			x += static_cast<float>(nw + lw + scaledPx(app, 10));
-			if (x > app.width - scaledPx(app, 40))
+			(void)item.active; // Hiew's bar has no per-item highlight
+			fillRect(dc, static_cast<int>(x), y,
+				static_cast<int>(nw), statusH, RGB(0, 0, 0));
+			drawText(dc, static_cast<int>(x),
+				y + statusH - scaledPx(app, 7), num, kFg);
+			drawText(dc, static_cast<int>(x + nw),
+				y + statusH - scaledPx(app, 7), label,
+				RGB(0, 255, 255));
+			x += static_cast<float>(nw + lw + app.cellW);
+			if (x > app.width - 4 * app.cellW)
 				break;
 		}
+		checkerboard();
 		return;
 	}
 	std::string text = app.editor.message().empty()
@@ -657,6 +668,7 @@ void drawStatus(App& app, HDC dc) {
 		: app.editor.message();
 	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 7), text,
 		RGB(255, 255, 0));
+	checkerboard();
 }
 
 void drawDialog(App& app, HDC dc) {

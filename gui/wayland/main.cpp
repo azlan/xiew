@@ -528,7 +528,23 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 
 void drawStatus(App& app, cairo_t* cr) {
 	int y = app.height - kStatusH;
-	fillRect(cr, 0, y, app.width, kStatusH, 0.0, 0.45, 0.55);
+	// DOS teal status line, as in Hiew.
+	fillRect(cr, 0, y, app.width, kStatusH, 0.0, 0.5, 0.5);
+	// Dithered end-cap block at the far right of the bottom line
+	// (the checkerboard segment in Hiew's F-key bar).
+	auto checkerboard = [&]() {
+		int cw = static_cast<int>(app.cellW * 3);
+		int x0 = app.width - cw;
+		const int sq = 2;
+		for (int yy = y; yy < y + kStatusH; yy += sq)
+			for (int xx = x0; xx < app.width; xx += sq) {
+				bool dark = ((xx - x0) / sq + (yy - y) / sq) % 2 == 0;
+				if (dark)
+					fillRect(cr, xx, yy, sq, sq, 0.0, 0.0, 0.0);
+				else
+					fillRect(cr, xx, yy, sq, sq, 1.0, 1.0, 1.0);
+			}
+	};
 	// Hiew's main screen bottom line is an F-key bar. Transient
 	// messages (search found, block written, ...) still win for one
 	// keypress; otherwise show the main bar. The F8 header dialog
@@ -537,31 +553,33 @@ void drawStatus(App& app, cairo_t* cr) {
 	if (bar.empty() && app.editor.message().empty())
 		bar = app.editor.mainKeyBar();
 	if (!bar.empty()) {
-		float x = 2;
+		// Hiew exact style: each F-key number sits in a black box
+		// spanning the full bar height (white digit), with the
+		// label in bright cyan tight against the box, and one
+		// cell of teal between items. Blank labels (unused
+		// F-keys) still draw their black number box.
+		float x = 0;
 		for (const auto& item : bar) {
 			std::string num = std::to_string(item.number);
 			std::string label = item.label;
-			// Blank labels (unused F-keys, e.g. edit-mode F2/F11)
-			// still draw their number, like Hiew's black segments.
 			double nw = app.cellW * static_cast<double>(num.size());
 			double lw = app.cellW * static_cast<double>(label.size());
-			if (item.active) {
-				fillRect(cr, x, y + 2, nw + lw + 6, kStatusH - 4,
-					0.0, 0.6, 0.6);
-			}
-			drawText(cr, x + 3, y + kStatusH - 7, num, 0, 0, 0);
-			drawText(cr, x + 3 + nw + 2, y + kStatusH - 7, label,
-				kOffR, kOffG, kOffB);
-			x += static_cast<float>(nw + lw + 10);
-			if (x > app.width - 40)
+			(void)item.active; // Hiew's bar has no per-item highlight
+			fillRect(cr, x, y, nw, kStatusH, 0.0, 0.0, 0.0);
+			drawText(cr, x, y + kStatusH - 7, num, 1, 1, 1);
+			drawText(cr, x + nw, y + kStatusH - 7, label, 0, 1, 1);
+			x += static_cast<float>(nw + lw + app.cellW);
+			if (x > app.width - 4 * app.cellW)
 				break;
 		}
+		checkerboard();
 		return;
 	}
 	std::string text = app.editor.message().empty()
 		? app.editor.statusLine()
 		: app.editor.message();
 	drawText(cr, 6, y + kStatusH - 7, text, 1, 1, 0);
+	checkerboard();
 	(void)app;
 }
 
