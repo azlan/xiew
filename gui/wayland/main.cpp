@@ -77,6 +77,20 @@ struct StatusBarHit {
 	bool shift = false;
 };
 
+// Dialog geometry/list state recorded during drawDialog(), used to
+// make list dialogs (Sections, Files, Names, …) clickable/scrollable:
+// click a row to select it, click the selected row for Enter, wheel
+// synthesizes Up/Down. All in surface coordinates.
+struct DialogHitInfo {
+	bool active = false;
+	bool isList = false;
+	int boxX = 0, boxY = 0, boxW = 0, boxH = 0;
+	int firstBaselineY = 0;
+	int firstLine = 0;
+	int selectedLine = -1;
+	int lineCount = 0;
+};
+
 struct App {
 	wgui_window* window = nullptr;
 	Editor editor;
@@ -99,6 +113,7 @@ struct App {
 	bool ctrlHeld = false;
 	bool shiftHeld = false;
 	std::vector<StatusBarHit> statusHits; // from the last drawStatus()
+	DialogHitInfo dialogHit; // from the last drawDialog()
 };
 
 char hexDigitChar(unsigned int nibble) {
@@ -616,8 +631,10 @@ void drawStatus(App& app, cairo_t* cr) {
 
 void drawDialog(App& app, cairo_t* cr) {
 	Dialog dialog = app.editor.dialog();
-	if (dialog == Dialog::None)
+	if (dialog == Dialog::None) {
+		app.dialogHit.active = false;
 		return;
+	}
 
 	std::string title = app.editor.dialogTitle();
 	std::string body = app.editor.dialogText();
@@ -648,6 +665,13 @@ void drawDialog(App& app, cairo_t* cr) {
 	}
 	int boxX = std::max(0, (app.width - boxW) / 2);
 	int boxY = std::max(0, (app.height - boxH) / 2);
+
+	app.dialogHit = DialogHitInfo();
+	app.dialogHit.active = true;
+	app.dialogHit.boxX = boxX;
+	app.dialogHit.boxY = boxY;
+	app.dialogHit.boxW = boxW;
+	app.dialogHit.boxH = boxH;
 
 	if (!isHeader && !isImport && !isFiles) {
 		// Dim the editor behind ordinary dialogs.
@@ -729,9 +753,11 @@ void drawDialog(App& app, cairo_t* cr) {
 			(boxY + boxH - (isHeader || isImport || isFiles ? 16 : 24) - textY) /
 				kRowH);
 		size_t selLine = 0;
+		bool hasSel = false;
 		for (size_t i = 0; i < allLines.size(); ++i) {
 			if (!allLines[i].empty() && allLines[i][0] == '>') {
 				selLine = i;
+				hasSel = true;
 				break;
 			}
 		}
@@ -739,6 +765,12 @@ void drawDialog(App& app, cairo_t* cr) {
 		if (static_cast<int>(allLines.size()) > maxRows &&
 			selLine >= static_cast<size_t>(maxRows))
 			first = selLine - static_cast<size_t>(maxRows) + 1;
+		app.dialogHit.isList = true;
+		app.dialogHit.firstBaselineY = textY;
+		app.dialogHit.firstLine = static_cast<int>(first);
+		app.dialogHit.selectedLine = hasSel
+			? static_cast<int>(selLine) : -1;
+		app.dialogHit.lineCount = static_cast<int>(allLines.size());
 		int lineY = textY;
 		for (size_t li = first;
 			li < allLines.size() &&
@@ -1018,6 +1050,21 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 
 	if (event->wheel != 0) {
 		int delta = event->wheel > 0 ? 1 : -1;
+		// Wheel over a list dialog moves its selection (Up/Down),
+		// like the arrow keys.
+		if (app.editor.dialog() != Dialog::None &&
+			app.dialogHit.isList) {
+			int notches = std::abs(event->wheel) / 120;
+			if (notches == 0)
+				notches = 1;
+			KeyEvent arrow;
+			arrow.key = delta > 0 ? Key::Down : Key::Up;
+			arrow.pressed = true;
+			for (int i = 0; i < notches; ++i)
+				app.editor.handleKey(arrow);
+			finishEvent(app);
+			return;
+		}
 		Layout layout = computeLayout(app);
 		bool onPercentBar = event->x >= app.width - 18
 			&& event->y >= layout.firstRowY
@@ -1118,6 +1165,47 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 			}
 		}
 		return; // bar area outside any item: consume the click
+	}
+
+	// Dialog clicks: list dialogs are clickable — click a row to
+	// select it (arrow keys), click the selected row again (or any
+	// row in the mode menu) to activate it (Enter). Clicks anywhere
+	// else are consumed: dialogs are modal for the mouse too.
+	if (app.editor.dialog() != Dialog::None) {
+		const DialogHitInfo& hit = app.dialogHit;
+		auto pressKey = [&](Key k) {
+			KeyEvent ev;
+			ev.key = k;
+			ev.pressed = true;
+			app.editor.handleKey(ev);
+		};
+		if (hit.active && hit.isList && hit.selectedLine >= 0 &&
+			event->x >= hit.boxX &&
+			event->x < hit.boxX + hit.boxW &&
+			event->y >= hit.boxY &&
+			event->y < hit.boxY + hit.boxH) {
+			int rel = event->y - hit.firstBaselineY + kRowH / 2;
+			if (rel >= 0) {
+				int target = hit.firstLine + rel / kRowH;
+				if (target >= hit.firstLine &&
+					target < hit.lineCount) {
+					if (target == hit.selectedLine) {
+						pressKey(Key::Enter);
+					} else {
+						int diff = target - hit.selectedLine;
+						Key arrow = diff > 0
+							? Key::Down : Key::Up;
+						for (int i = 0; i < std::abs(diff); ++i)
+							pressKey(arrow);
+						if (app.editor.dialog() ==
+							Dialog::ModeMenu)
+							pressKey(Key::Enter);
+					}
+					finishEvent(app);
+				}
+			}
+		}
+		return;
 	}
 
 	uint64_t now = nowMsMono();

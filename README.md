@@ -332,6 +332,11 @@ a time (three lines per notch). The right-edge PercentBar shows a
 white position marker at the cursor's percent through the file:
 click jumps to that percent of the file, wheel on it pages, wheel-click
 returns to the previous position, double-click marks a block.
+List dialogs (headers/sections, Files, Names, Strings, mode menu,
+…) are mouse-operable too: click a row to select it, click the
+selected row again to activate it (Enter), and the wheel moves
+the selection — clicks outside the dialog box are ignored while
+it is open.
 
 ### Known limitations
 

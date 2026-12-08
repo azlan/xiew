@@ -132,6 +132,15 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   Right-click (both frontends) synthesizes Escape *only while a
   dialog is open* — exits secondary views/dialogs like Esc, but in
   the main view it is a no-op (never quits, never discards edits).
+  Dialog mouse support (both frontends): `drawDialog()` records
+  box geometry + first/selected line (`App::dialogHit`, selected =
+  the `>`-marked line in `dialogText()`); left-click on a list row
+  synthesizes arrow presses to move the selection there, click on
+  the selected row synthesizes Enter (ModeMenu activates on any
+  item click), wheel over a list dialog synthesizes Up/Down per
+  notch, and clicks elsewhere are consumed while a dialog is open
+  (modal for the mouse). Recorded geometry is in surface/client
+  pixels; row = `(y - firstBaselineY + rowH/2) / rowH + firstLine`.
   Bottom-bar clicks (both frontends): `drawStatus()` records each
   drawn item's x-range in `App::statusHits` (with the displayed
   modifier variant); a left press on the status row synthesizes
