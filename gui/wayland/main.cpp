@@ -281,8 +281,13 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			std::snprintf(offsetText, sizeof(offsetText), "%08llX:",
 				static_cast<unsigned long long>(line.offset));
 		}
-		drawText(cr, layout.offsetX * app.cellW, rowBottom - 5,
-			offsetText, kOffR, kOffG, kOffB);
+		if (mode == Mode::Disasm) {
+			// (gutter drawn below, after the selection highlight,
+			// so the cursor row's address stays visible)
+		} else {
+			drawText(cr, layout.offsetX * app.cellW, rowBottom - 5,
+				offsetText, kOffR, kOffG, kOffB);
+		}
 
 		if (mode == Mode::Disasm) {
 			// Hiew code view: ".VA:  <opcode hex>  mnemonic operands".
@@ -309,6 +314,15 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				padded, kOffR, kOffG, kOffB);
 			drawText(cr, (layout.disasmX + hexW) * app.cellW, rowBottom - 5,
 				line.disasm, red, green, blue);
+			// Redraw gutter last (bright on cursor row) so the
+			// selection highlight never covers ".VA:".
+			{
+				double gr = isCursor ? 1.0 : kOffR;
+				double gg = isCursor ? 1.0 : kOffG;
+				double gb = isCursor ? 1.0 : kOffB;
+				drawText(cr, layout.offsetX * app.cellW, rowBottom - 5,
+					offsetText, gr, gg, gb);
+			}
 			continue;
 		}
 
@@ -456,9 +470,13 @@ void drawDialog(App& app, cairo_t* cr) {
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
 		dialog == Dialog::ModeMenu;
 
-	bool isHeader = dialog == Dialog::Sections;
+	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
+	bool isImport = app.editor.inImportTable();
 	int boxW, boxH;
-	if (isHeader) {
+	if (isImport) {
+		boxW = std::min(app.width - 40, 980);
+		boxH = std::min(app.height - 90, 620);
+	} else if (isHeader) {
 		boxW = std::min(app.width - 40, 860);
 		boxH = std::min(app.height - 110, 520);
 	} else if (isTextDialog) {
@@ -471,12 +489,23 @@ void drawDialog(App& app, cairo_t* cr) {
 	int boxX = std::max(0, (app.width - boxW) / 2);
 	int boxY = std::max(0, (app.height - boxH) / 2);
 
-	if (!isHeader) {
+	if (!isHeader && !isImport) {
 		// Dim the editor behind ordinary dialogs.
 		fillRect(cr, 0, 0, app.width, app.height, 0, 0, 0);
 	}
 
-	if (isHeader) {
+	if (isImport) {
+		// Import table (Hiewix F8 -> F7): teal panel, double border,
+		// dark-blue text; selected row black-on-white (handled in the
+		// text loop below via the '>' marker).
+		fillRect(cr, boxX, boxY, boxW, boxH, 0.0, 0.55, 0.55);
+		cairo_set_source_rgb(cr, 0, 0, 0);
+		cairo_set_line_width(cr, 1);
+		cairo_rectangle(cr, boxX + 0.5, boxY + 3.5, boxW - 1, boxH - 6);
+		cairo_stroke(cr);
+		cairo_rectangle(cr, boxX + 6.5, boxY + 9.5, boxW - 13, boxH - 18);
+		cairo_stroke(cr);
+	} else if (isHeader) {
 		// Hiewix header dialog: light grey panel, double border,
 		// no title strip. The hex/code view stays visible around it.
 		fillRect(cr, boxX, boxY, boxW, boxH, 0.75, 0.75, 0.75);
@@ -498,33 +527,65 @@ void drawDialog(App& app, cairo_t* cr) {
 		drawText(cr, boxX + 8, boxY + 19, title, 1, 1, 1);
 	}
 
-	int textY = isHeader ? boxY + 34 : boxY + 48;
+	int textY = (isHeader || isImport) ? boxY + 34 : boxY + 48;
 	if (dialog == Dialog::Quit) {
 		std::string text = "Save changes before quitting? (Y/N)";
 		drawText(cr, boxX + 10, textY, text, kFgR, kFgG, kFgB);
 		return;
 	}
 	if (isTextDialog) {
-		// body holds '\n'-separated lines.
-		size_t start = 0;
-		int lineY = textY;
-		int bottomLimit = boxY + boxH - (isHeader ? 16 : 24);
-		while (start <= body.size() && lineY < bottomLimit) {
-			size_t nl = body.find('\n', start);
-			std::string lineText = body.substr(start,
-				nl == std::string::npos ? std::string::npos : nl - start);
-			double r = isHeader ? 0.0 : kFgR;
-			double g = isHeader ? 0.0 : kFgG;
-			double b = isHeader ? 0.0 : kFgB;
-			if (!lineText.empty() && lineText[0] == '>')
-				r = 1.0, g = 1.0, b = 0.0;
-			drawText(cr, boxX + 14, lineY, lineText, r, g, b);
-			lineY += kRowH;
-			if (nl == std::string::npos)
-				break;
-			start = nl + 1;
+		// Lines with optional leading '>' selection marker (used by
+		// the section/import tables): draw the row, highlighting the
+		// selected import/header row black-on-white like Hiewix.
+		// Compute the visible window so the selection stays on screen.
+		std::vector<std::string> allLines;
+		{
+			size_t start = 0;
+			while (start <= body.size()) {
+				size_t nl = body.find('\n', start);
+				allLines.push_back(body.substr(start,
+					nl == std::string::npos
+						? std::string::npos : nl - start));
+				if (nl == std::string::npos)
+					break;
+				start = nl + 1;
+			}
 		}
-		if (!isHeader) {
+		int maxRows = std::max(1,
+			(boxY + boxH - (isHeader || isImport ? 16 : 24) - textY) /
+				kRowH);
+		size_t selLine = 0;
+		for (size_t i = 0; i < allLines.size(); ++i) {
+			if (!allLines[i].empty() && allLines[i][0] == '>') {
+				selLine = i;
+				break;
+			}
+		}
+		size_t first = 0;
+		if (static_cast<int>(allLines.size()) > maxRows &&
+			selLine >= static_cast<size_t>(maxRows))
+			first = selLine - static_cast<size_t>(maxRows) + 1;
+		int lineY = textY;
+		for (size_t li = first;
+			li < allLines.size() &&
+			static_cast<int>(li - first) < maxRows; ++li) {
+			const std::string& lineText = allLines[li];
+			bool selected = !lineText.empty() && lineText[0] == '>';
+			std::string shown = selected
+				? lineText.substr(1) : lineText;
+			if (selected && isImport) {
+				fillRect(cr, boxX + 8, lineY - 14,
+					boxW - 16, kRowH - 2, 1.0, 1.0, 1.0);
+			}
+			double r = (isHeader || isImport) ? 0.0 : kFgR;
+			double g = (isHeader || isImport) ? 0.0 : kFgG;
+			double b = (isHeader || isImport) ? 0.0 : kFgB;
+			if (selected && !isImport)
+				r = 1.0, g = 1.0, b = 0.0;
+			drawText(cr, boxX + 14, lineY, shown, r, g, b);
+			lineY += kRowH;
+		}
+		if (!isHeader && !isImport) {
 			drawText(cr, boxX + 10, boxY + boxH - 10,
 				"Press any key to close",
 				kOffR, kOffG, kOffB);

@@ -500,6 +500,8 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			info.description += " x86";
 	}
 
+	// Import table (directory 1 = imports, 13 = delay-load). Parsed
+	// after sections below; needs RVA -> file-offset mapping.
 	size_t secOff = optOff + (hasOptional ? optSize : 0);
 	for (uint32_t i = 0; i < numSections; ++i) {
 		size_t off = secOff + static_cast<size_t>(i) * 40;
@@ -522,6 +524,87 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		sec.writable = (chars & 0x80000000u) != 0; // IMAGE_SCN_MEM_WRITE
 		sec.readable = (chars & 0x40000000u) != 0; // IMAGE_SCN_MEM_READ
 		info.sections.push_back(sec);
+	}
+
+	if (hasOptional && info.dataDirectories.size() > 1) {
+		auto rvaToOff = [&](uint64_t rva) -> std::optional<size_t> {
+			return addressToFileOffset(info, info.imageBase + rva);
+		};
+		auto cstrAt = [&](size_t off) -> std::string {
+			std::string out;
+			for (size_t i = off; i < d.size() && out.size() < 512; ++i) {
+				uint8_t c = d[i];
+				if (c == 0)
+					break;
+				out.push_back(c >= 0x20 && c < 0x7f
+					? static_cast<char>(c) : '?');
+			}
+			return out;
+		};
+		auto parseImports = [&](uint64_t dirRva, bool delayLoad) {
+			auto descOffOpt = rvaToOff(dirRva & 0xFFFFFFFFULL);
+			if (!descOffOpt)
+				return;
+			size_t descOff = *descOffOpt;
+			bool plus64 = info.is64Bit;
+			size_t thunkSize = plus64 ? 8 : 4;
+			uint64_t ordFlag = plus64 ? (1ULL << 63) : (1ULL << 31);
+			for (uint32_t di = 0; di < 256; ++di) {
+				size_t entry = descOff + static_cast<size_t>(di) * 20;
+				if (!rangeOk(d, entry, 20))
+					return;
+				uint32_t oft = read32(d, entry, true);
+				uint32_t nameRva = read32(d, entry + 12, true);
+				uint32_t ft = read32(d, entry + 16, true);
+				if (oft == 0 && nameRva == 0 && ft == 0)
+					return; // null descriptor
+				std::string dll;
+				if (auto no = rvaToOff(nameRva))
+					dll = cstrAt(*no);
+				uint32_t lookupRva = oft ? oft : ft;
+				auto lookOpt = rvaToOff(lookupRva);
+				if (!lookOpt)
+					continue;
+				size_t lookOff = *lookOpt;
+				for (uint32_t ti = 0; ti < 65536; ++ti) {
+					size_t slot = lookOff +
+						static_cast<size_t>(ti) * thunkSize;
+					if (!rangeOk(d, slot, thunkSize))
+						return;
+					uint64_t value = plus64
+						? read64(d, slot, true)
+						: read32(d, slot, true);
+					if (value == 0)
+						break;
+					ImportInfo imp;
+					imp.dll = dll;
+					imp.delay = delayLoad;
+					uint32_t iatRva = ft + ti * static_cast<uint32_t>(thunkSize);
+					imp.address = info.imageBase + iatRva;
+					if (ft == 0)
+						imp.address = info.imageBase + lookupRva +
+							ti * thunkSize;
+					if (value & ordFlag) {
+						imp.byOrdinal = true;
+						imp.ordinal = value & 0xFFFF;
+					} else {
+						uint64_t hnRva = value & 0xFFFFFFFFULL;
+						if (auto hn = rvaToOff(hnRva)) {
+							imp.nameFileOffset = *hn + 2;
+							imp.ordinal = read16(d, *hn, true);
+							imp.name = cstrAt(*hn + 2);
+						}
+					}
+					info.imports.push_back(std::move(imp));
+					if (info.imports.size() > 100000)
+						return;
+				}
+			}
+		};
+		if (info.dataDirectories.size() > 1)
+			parseImports(info.dataDirectories[1], false);
+		if (info.dataDirectories.size() > 13)
+			parseImports(info.dataDirectories[13], true);
 	}
 	return info;
 }

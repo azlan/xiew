@@ -1,4 +1,4 @@
-- Prefers periodic git commits during ongoing work rather than waiting until the end. Confidence: 0.8
+- Prefers periodic git commits during ongoing work rather than waiting until the end. Confidence: 0.9
 - Prefers Hiew keyboard shortcuts for all editor controls; research Hiew's keymap rather than inventing new bindings. Confidence: 0.9
 - Prefers being asked for a specific screenshot when visual confirmation is needed, rather than the assistant struggling with screenshot capture tools. Confidence: 0.8
 - Wants the disassembly/code view to display a hex code (raw opcode bytes) column alongside the mnemonic, matching Hiew. Confidence: 0.9

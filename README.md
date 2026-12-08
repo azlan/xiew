@@ -50,7 +50,7 @@ press `F3` for edit mode. `Esc` discards an edit session, `F9` saves it.
 | `F5` | Goto offset/VA — hex (`2C`), decimal (`44t`), relative (`+64`, `-10t`), VA (`.401000`) |
 | `F7` | Search (hex pattern like `DE AD` or plain text, e.g. `xiew`) |
 | `Ctrl+Enter` | Repeat last search |
-| `F8` | ELF/PE header dialog with F-key bar (`F5` entry, `F6` sections, `F10` quit) |
+| `F8` | ELF/PE header dialog (`F5` entry, `F6` sections, `F7` imports, `F10` quit) |
 | `F10` | Save As |
 | `F1` | Help |
 | `Esc` | Cancel dialog / discard edit / quit (asks to save if modified) |
@@ -78,9 +78,11 @@ extension, using a small bounds-checked parser in the backend
   executable section), decoding with the file's architecture
   (x86 vs x86-64).
 - `F8` opens the header dialog (PE COFF/optional fields or ELF header
-  fields, plus the section table) with Hiewix's bottom F-key bar:
-  `F1` Help, `F3` Edit header, `F5` Entry, `F6` Sections, `F10` Quit.
-  `Up`/`Down` selects a section and `Enter` jumps there.
+  fields) with Hiewix's bottom F-key bar: `F1` Help, `F3` Edit header,
+  `F5` Entry, `F6` Sections, `F7` Imports, `F10` Quit. `F6` shows the
+  section table and `F7` the PE import table (`ordinal Name | DLL`,
+  `F3`/`F4`/`F5` sort modes, `F7` DLLs-only toggle); `Enter` jumps to
+  the selected section/import name.
 - `F5` accepts a VA (`.140001000`) as well as a raw file offset.
 
 Raw files keep the original behaviour: disassembly from offset 0.

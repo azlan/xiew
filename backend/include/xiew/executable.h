@@ -47,6 +47,17 @@ struct SectionInfo {
 	bool readable = true;
 };
 
+// One imported function (PE import table, F8 -> F7).
+struct ImportInfo {
+	uint64_t ordinal = 0; // export ordinal (hint for named imports, low 16 bits for by-ordinal)
+	std::string name; // "" for by-ordinal imports
+	std::string dll; // importing DLL name, e.g. "KERNEL32.dll"
+	uint64_t address = 0; // IAT VA slot holding this import
+	size_t nameFileOffset = 0; // file offset of the hint/name string (0 if none)
+	bool byOrdinal = false;
+	bool delay = false; // delay-loaded import
+};
+
 // One "label  value" row of the F8 header dialog, formatted by the
 // parser (e.g. PE: "Entry point", "00001000").
 struct HeaderField {
@@ -74,6 +85,9 @@ struct ExecutableInfo {
 	// reloc, debug, arch, globalptr, TLS, loadcfg, boundimp, IAT, delay,
 	// CLR, reserved]; ELF leaves these empty.
 	std::vector<uint64_t> dataDirectories;
+	// PE import table entries in descriptor/thunk order (empty for ELF
+	// and when the file has no import directory).
+	std::vector<ImportInfo> imports;
 
 	bool valid() const { return format != ExecutableFormat::None; }
 	// Sections with code the disassembler can start from, in file order.

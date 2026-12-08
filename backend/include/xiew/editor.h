@@ -80,6 +80,13 @@ public:
 	bool inSectionTable() const {
 		return dialog_ == Dialog::Sections && headerPage_ == 1;
 	}
+	bool inImportTable() const {
+		return dialog_ == Dialog::Sections && headerPage_ == 2;
+	}
+	size_t importDialogIndex() const { return importDialogIndex_; }
+	const ImportInfo* selectedImport() const;
+	bool importDllsOnly() const { return importDllsOnly_; }
+	int importSort() const { return importSort_; } // 0 ord, 1 name, 2 dll
 
 	// --- viewport (frontend reports its cell geometry) --------------
 	void setViewport(int bytesPerRow, int visibleRows);
@@ -227,7 +234,10 @@ private:
 	Dialog dialog_ = Dialog::None;
 	std::string dialogInput_;
 	size_t sectionsDialogIndex_ = 0; // selection in the Sections dialog
-	int headerPage_ = 0; // F8 dialog: 0 fields, 1 section table (F6)
+	int headerPage_ = 0; // F8 dialog: 0 fields, 1 sections (F6), 2 imports (F7)
+	size_t importDialogIndex_ = 0;
+	bool importDllsOnly_ = false;
+	int importSort_ = 0;
 	std::string messageText_; // body of Message/Help dialogs
 
 	std::string message_; // transient status-bar message

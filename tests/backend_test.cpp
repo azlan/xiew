@@ -107,7 +107,7 @@ std::vector<uint8_t> makeElf64(const std::string& path) {
 // Minimal PE32+ (x86-64). MZ @0, PE sig @0x80, optional header PE32+,
 // one .text section (RVA 0x1000, raw @0x200, entry RVA 0x1000).
 std::vector<uint8_t> makePe64(const std::string& path) {
-	std::vector<uint8_t> d(0x220, 0);
+	std::vector<uint8_t> d(0x420, 0);
 	// Standard linker MZ stub bytes (4D 5A 90 00 ...), not zeros:
 	// regression guard for real-world PE files like hexcalc.exe.
 	d[0] = 'M'; d[1] = 'Z'; d[2] = 0x90; d[3] = 0x00;
@@ -128,17 +128,42 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	put32(d, opt + 16, 0x1000); // AddressOfEntryPoint (RVA)
 	put64(d, opt + 24, 0x140000000ULL); // ImageBase
 	put32(d, opt + 32, 0x1000); // SectionAlignment
+	put32(d, opt + 108, 16); // NumberOfRvaAndSizes (PE32+)
 	put32(d, opt + 36, 0x200); // FileAlignment
 	size_t sec = opt + 240;
 	putText(d, sec, ".text");
-	put32(d, sec + 8, 0x10); // VirtualSize
+	put32(d, sec + 8, 0x220); // VirtualSize (covers import blobs)
 	put32(d, sec + 12, 0x1000); // VirtualAddress
-	put32(d, sec + 16, 0x20); // SizeOfRawData
+	put32(d, sec + 16, 0x220); // SizeOfRawData (covers import blobs)
 	put32(d, sec + 20, 0x200); // PointerToRawData
 	put32(d, sec + 36, 0x60000020); // CODE | EXECUTE | READ
 	const uint8_t code[] = { 0x55, 0x48, 0x89, 0xE5, 0x5D, 0xC3 };
 	for (size_t i = 0; i < sizeof(code); ++i)
 		d[0x200 + i] = code[i];
+	// Import directory (RVA 0x1100 -> file 0x300): one descriptor for
+	// KERNEL32.dll importing GetLastError (hint 648) + one by-ordinal.
+	// Optional header data directory 1 at opt+112+8 (index 1).
+	put32(d, opt + 120, 0x1100);
+	put32(d, opt + 124, 40);
+	size_t imp = 0x300;
+	// Descriptor: OFT=0x1140 (ILT), Name=0x1180, FT=0x1160 (IAT)
+	put32(d, imp + 0, 0x1140);
+	put32(d, imp + 12, 0x1180);
+	put32(d, imp + 16, 0x1160);
+	// ILT at file 0x340 (RVA 0x1140): hint/name RVA, ordinal, null
+	put64(d, 0x340, 0x1200);
+	put64(d, 0x348, (1ULL << 63) | 42);
+	put64(d, 0x350, 0);
+	// IAT at file 0x360 (RVA 0x1160) mirrors ILT
+	put64(d, 0x360, 0x1200);
+	put64(d, 0x368, (1ULL << 63) | 42);
+	put64(d, 0x370, 0);
+	// Hint/name at file 0x200+0x200=0x400? RVA 0x1200 -> file 0x300+... .text
+	// raw 0x200 maps RVA 0x1000, so RVA 0x1200 -> file 0x400. Extend.
+	put16(d, 0x400, 648);
+	putText(d, 0x402, "GetLastError");
+	// DLL name at RVA 0x1180 -> file 0x380
+	putText(d, 0x380, "KERNEL32.dll");
 	writeBytes(path, d);
 	return d;
 }
@@ -438,6 +463,18 @@ int main(int argc, char** argv) {
 			"PE disasm shows VA");
 		check(lines[0].sectionName == ".text",
 			"PE disasm knows section");
+		check(!lines[0].opcodes.empty() &&
+			lines[0].opcodes.size() == 2 * lines[0].length +
+				(lines[0].length ? lines[0].length - 1 : 0),
+			"PE disasm rows carry opcode hex");
+		// Up at the anchor (entry) re-anchors at the section start
+		// and steps to an earlier instruction (Hiew behaviour).
+		{
+			size_t before = pe.cursorOffset();
+			pe.handleKey(key(xiew::Key::PageUp));
+			check(pe.cursorOffset() < before,
+				"Up/PgUp at anchor moves above entry");
+		}
 		pe.handleKey(key(xiew::Key::Enter)); // Text
 		pe.handleKey(key(xiew::Key::Enter)); // Hex
 		// F5 with a VA jumps by address, not by offset.
@@ -483,6 +520,35 @@ int main(int argc, char** argv) {
 		check(pe.dialog() == xiew::Dialog::None &&
 			pe.cursorOffset() == 0x200,
 			"Enter in section table jumps to section");
+		// F8 -> F7 import table page.
+		check(info.imports.size() == 2 &&
+			info.imports[0].name == "GetLastError" &&
+			info.imports[0].dll == "KERNEL32.dll" &&
+			info.imports[0].ordinal == 648 &&
+			!info.imports[0].byOrdinal &&
+			info.imports[1].byOrdinal && info.imports[1].ordinal == 42,
+			"PE imports parsed");
+		pe.handleKey(key(xiew::Key::F8));
+		pe.handleKey(key(xiew::Key::F7));
+		check(pe.inImportTable(), "F8+F7 opens import table");
+		check(pe.dialogText().find("GetLastError") != std::string::npos,
+			"import table lists GetLastError");
+		{
+			auto ibar = pe.dialogKeyBar();
+			check(ibar.size() == 12 && ibar[2].label == "byOrd" &&
+				ibar[6].label == "DLLs" &&
+				ibar[9].label == "FtDll",
+				"import key bar labels");
+		}
+		pe.handleKey(key(xiew::Key::Down));
+		check(pe.selectedImport() && pe.selectedImport()->byOrdinal,
+			"Down selects by-ordinal import");
+		pe.handleKey(key(xiew::Key::F7)); // DLLs only
+		check(pe.importDllsOnly() &&
+			pe.dialogText().find("KERNEL32.dll") != std::string::npos,
+			"DLLs toggle lists dll");
+		pe.handleKey(key(xiew::Key::F7));
+		pe.handleKey(key(xiew::Key::Escape));
 	}
 
 	if (failures) {

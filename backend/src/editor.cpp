@@ -379,10 +379,35 @@ std::string Editor::dialogPrompt() const {
 	}
 }
 
+const ImportInfo* Editor::selectedImport() const {
+	if (executable_.imports.empty())
+		return nullptr;
+	size_t idx = std::min(importDialogIndex_,
+		executable_.imports.size() - 1);
+	return &executable_.imports[idx];
+}
+
 std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 	if (dialog_ != Dialog::Sections)
 		return {};
 	bool pe = executable_.format == ExecutableFormat::Pecoff;
+	if (headerPage_ == 2) {
+		// Import table page (Hiewix F8 -> F7).
+		return {
+			{ 1, "Help", pe },
+			{ 2, "", false },
+			{ 3, "byOrd", true },
+			{ 4, "byName", true },
+			{ 5, "byDll", true },
+			{ 6, "", false },
+			{ 7, "DLLs", true },
+			{ 8, "Delay", pe },
+			{ 9, "FtName", true },
+			{ 10, "FtDll", true },
+			{ 11, "Refer", true },
+			{ 12, "RefAny", true },
+		};
+	}
 	if (headerPage_ == 1) {
 		// Section/object table page (Hiewix F6 inside F8).
 		return {
@@ -428,6 +453,67 @@ void Editor::openHeaderDialog() {
 }
 
 std::string Editor::dialogText() const {
+	if (dialog_ == Dialog::Sections && headerPage_ == 2) {
+		if (!executable_.valid())
+			return "Not an ELF or PE file.";
+		// Import table (Hiewix F8 -> F7): "ordinal Name | DLL".
+		// Sort is presentation-only here: the full list is emitted
+		// in the active order; selection tracks importDialogIndex_.
+		std::vector<size_t> order(executable_.imports.size());
+		for (size_t i = 0; i < order.size(); ++i)
+			order[i] = i;
+		auto& imps = executable_.imports;
+		if (importSort_ == 1) {
+			std::sort(order.begin(), order.end(),
+				[&](size_t a, size_t b) {
+					return imps[a].name < imps[b].name;
+				});
+		} else if (importSort_ == 2) {
+			std::sort(order.begin(), order.end(),
+				[&](size_t a, size_t b) {
+					if (imps[a].dll != imps[b].dll)
+						return imps[a].dll < imps[b].dll;
+					return imps[a].name < imps[b].name;
+				});
+		}
+		// Ordinal-sorted view stays in descriptor order (already
+		// grouped by DLL with ascending hints in practice).
+		std::string out;
+		char buf[256];
+		if (importDllsOnly_) {
+			// One row per DLL (first-seen order).
+			std::vector<std::string> seen;
+			for (size_t idx : order) {
+				if (std::find(seen.begin(), seen.end(),
+					imps[idx].dll) == seen.end())
+					seen.push_back(imps[idx].dll);
+			}
+			for (size_t i = 0; i < seen.size(); ++i) {
+				char marker = i == importDialogIndex_ ? '>' : ' ';
+				std::snprintf(buf, sizeof(buf), "%c %s\n",
+					marker, seen[i].c_str());
+				out += buf;
+			}
+			if (seen.empty())
+				out = "No imports\n";
+			return out;
+		}
+		for (size_t pos = 0; pos < order.size(); ++pos) {
+			const ImportInfo& imp = imps[order[pos]];
+			char marker = pos == importDialogIndex_ ? '>' : ' ';
+			std::string label = imp.byOrdinal
+				? "#" + std::to_string(imp.ordinal)
+				: imp.name;
+			std::snprintf(buf, sizeof(buf), "%c %4llu %-34s | %s\n",
+				marker,
+				static_cast<unsigned long long>(imp.ordinal),
+				label.c_str(), imp.dll.c_str());
+			out += buf;
+		}
+		if (order.empty())
+			out = "No imports\n";
+		return out;
+	}
 	if (dialog_ == Dialog::Sections && headerPage_ == 1) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
@@ -716,10 +802,38 @@ void Editor::moveInstrBy(long long delta, const KeyEvent& event) {
 		clearSelectionUnlessBlock();
 	else if (!anchor_)
 		anchor_ = cursor_;
+	// Stepping above the anchor (e.g. Up at the entry point after
+	// F8+F5): Hiew still moves. Re-anchor decoding at the containing
+	// executable section start so earlier instructions become
+	// reachable, then step bytes-wise until an instruction start.
+	if (delta < 0 && cursor_ == disasmStartOffset_ &&
+		disasmStartOffset_ > 0) {
+		size_t newStart = disasmStartOffset_;
+		if (const SectionInfo* sec =
+			executable_.sectionForOffset(disasmStartOffset_)) {
+			newStart = static_cast<size_t>(sec->fileOffset);
+		}
+		if (newStart < disasmStartOffset_) {
+			disasmStartOffset_ = newStart;
+			disasmCache_.clear();
+			topInstr_ = 0;
+		} else {
+			// No earlier section boundary crossed by one step:
+			// fall back to walking one byte back into the cache
+			// anchor region by decoding from there.
+			disasmStartOffset_ = 0;
+			disasmCache_.clear();
+			topInstr_ = 0;
+		}
+	}
 	size_t index = instrIndexForOffset(cursor_);
 	long long target = static_cast<long long>(index) + delta;
-	if (target < 0)
+	if (target < 0) {
+		// Cursor sits before the first decoded instruction of the
+		// (re-anchored) cache but not exactly on a boundary: land
+		// on the first instruction at/after the cursor.
 		target = 0;
+	}
 	size_t count = disasmCache_.size();
 	if (count == 0)
 		return;
@@ -1201,7 +1315,22 @@ void Editor::submitDialog() {
 		break;
 	}
 	case Dialog::Sections:
-		if (!gotoSection(sectionsDialogIndex_))
+		if (headerPage_ == 2) {
+			if (const ImportInfo* imp = selectedImport()) {
+				size_t target = imp->byOrdinal
+					? imp->nameFileOffset
+					: imp->nameFileOffset;
+				if (target && target < doc_.size()) {
+					cursor_ = target;
+					mode_ = Mode::Hex;
+					clearSelection();
+					ensureVisible();
+					message_ = "Import " + imp->name;
+				} else {
+					message_ = "Import has no file bytes";
+				}
+			}
+		} else if (!gotoSection(sectionsDialogIndex_))
 			message_ = "Section has no file bytes";
 		break;
 	case Dialog::WriteBlock:
@@ -1244,6 +1373,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			openDialog(Dialog::Help);
 			return;
 		case Key::F3:
+			if (headerPage_ == 2) {
+				importSort_ = 0;
+				importDialogIndex_ = 0;
+				return;
+			}
 			closeDialog();
 			if (!doc_.empty()) {
 				cursor_ = std::min(executable_.headerOffset,
@@ -1254,11 +1388,16 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			enterEditMode();
 			return;
 		case Key::F5:
+			if (headerPage_ == 2) {
+				importSort_ = 2;
+				importDialogIndex_ = 0;
+				return;
+			}
 			closeDialog();
 			gotoEntryPoint();
 			return;
 		case Key::F2:
-			if (headerPage_ == 1) {
+			if (headerPage_ == 1 || headerPage_ == 2) {
 				headerPage_ = 0;
 				return;
 			}
@@ -1266,22 +1405,35 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				doc_.path().empty() ? std::string()
 					: doc_.path() + ".blk");
 			return;
+		case Key::F4:
+			if (headerPage_ == 2) {
+				importSort_ = 1;
+				importDialogIndex_ = 0;
+				return;
+			}
+			break;
 		case Key::F6:
 			if (headerPage_ == 0)
 				headerPage_ = 1;
-			else
+			else if (headerPage_ == 1)
 				message_ = "Section table";
+			else
+				message_ = "Import table";
 			return;
 		case Key::F7:
-			if (!executable_.dataDirectories.empty() &&
-				executable_.dataDirectories.size() > 1 &&
-				executable_.dataDirectories[1] != 0)
-				showMessage("Import table present (RVA " +
-					hexU64(executable_.dataDirectories[1], true) + ")");
-			else
-				showMessage("No import directory");
+			if (headerPage_ == 2) {
+				importDllsOnly_ = !importDllsOnly_;
+				importDialogIndex_ = 0;
+				return;
+			}
+			headerPage_ = 2;
+			importDialogIndex_ = 0;
 			return;
 		case Key::F8:
+			if (headerPage_ == 2) {
+				showMessage("Delay imports are merged into the list");
+				return;
+			}
 			if (headerPage_ == 1) {
 				headerPage_ = 0;
 				return;
@@ -1289,6 +1441,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			showMessage("Original header view");
 			return;
 		case Key::F9:
+			if (headerPage_ == 2) {
+				showMessage("Find in names is not wired yet");
+				return;
+			}
 			if (!executable_.dataDirectories.empty() &&
 				executable_.dataDirectories[0] != 0)
 				showMessage("Export table present (RVA " +
@@ -1301,14 +1457,28 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			requestQuit();
 			return;
 		case Key::F11:
-			showMessage(headerPage_ == 1
-				? "TLS directory not available yet"
-				: "HEM plugins are not supported yet");
+			showMessage(headerPage_ == 2
+				? "Find references is not wired yet"
+				: headerPage_ == 1
+					? "TLS directory not available yet"
+					: "HEM plugins are not supported yet");
 			return;
 		case Key::F12:
-			showMessage("Resource directory not available yet");
+			showMessage(headerPage_ == 2
+				? "Find any reference is not wired yet"
+				: "Resource directory not available yet");
 			return;
 		case Key::PageUp:
+			if (headerPage_ == 2) {
+				size_t n = executable_.imports.size();
+				size_t page = std::max<size_t>(
+					1, static_cast<size_t>(visibleRows_));
+				if (n)
+					importDialogIndex_ =
+						importDialogIndex_ > page
+						? importDialogIndex_ - page : 0;
+				return;
+			}
 			if (count) {
 				size_t page = std::max<size_t>(
 					1, static_cast<size_t>(visibleRows_));
@@ -1317,6 +1487,15 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			return;
 		case Key::PageDown:
+			if (headerPage_ == 2) {
+				size_t n = executable_.imports.size();
+				size_t page = std::max<size_t>(
+					1, static_cast<size_t>(visibleRows_));
+				if (n)
+					importDialogIndex_ = std::min(
+						importDialogIndex_ + page, n - 1);
+				return;
+			}
 			if (count) {
 				size_t page = std::max<size_t>(
 					1, static_cast<size_t>(visibleRows_));
@@ -1325,16 +1504,39 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			return;
 		case Key::Up:
+			if (headerPage_ == 2) {
+				size_t n = executable_.imports.size();
+				if (n)
+					importDialogIndex_ =
+						(importDialogIndex_ + n - 1) % n;
+				return;
+			}
 			if (count)
 				sectionsDialogIndex_ =
 					(sectionsDialogIndex_ + count - 1) % count;
 			return;
 		case Key::Down:
+			if (headerPage_ == 2) {
+				size_t n = executable_.imports.size();
+				if (n)
+					importDialogIndex_ =
+						(importDialogIndex_ + 1) % n;
+				return;
+			}
 			if (count)
 				sectionsDialogIndex_ =
 					(sectionsDialogIndex_ + 1) % count;
 			return;
 		case Key::Char:
+			if (headerPage_ == 2) {
+				size_t n = executable_.imports.size();
+				if (n && event.ch >= U'1' && event.ch <= U'9') {
+					size_t idx = static_cast<size_t>(event.ch - U'1');
+					if (idx < n)
+						importDialogIndex_ = idx;
+				}
+				return;
+			}
 			if (count && event.ch >= U'1' && event.ch <= U'9') {
 				size_t idx = static_cast<size_t>(event.ch - U'1');
 				if (idx < count)
