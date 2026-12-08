@@ -2942,7 +2942,21 @@ void Editor::moveInstrBy(long long delta, const KeyEvent& event) {
 void Editor::decodeNext(size_t offset) {
 	if (offset >= doc_.size())
 		return;
-	Instruction instruction = disassembler_.decodeAt(
+	// Hiew packs a run of single-byte NOPs (0x90) into one row.
+	if (doc_.byteAt(offset) == 0x90) {
+		size_t len = 1;
+		while (offset + len < doc_.size()
+			&& doc_.byteAt(offset + len) == 0x90)
+			++len;
+		Instruction packed;
+		packed.offset = offset;
+		packed.size = len;
+		packed.mnemonic = "nop";
+		packed.valid = true;
+		disasmCache_.push_back(std::move(packed));
+		return;
+	}
+	Instruction instruction = disassembler_.decodeAtMode(
 		doc_.data().data() + offset, doc_.size() - offset,
 		displayAddressForOffset(offset), disasmMode_);
 	instruction.offset = offset;

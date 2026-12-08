@@ -196,7 +196,10 @@ until F3. Stray keystrokes must never corrupt bytes.
   containing executable section start so earlier code is reachable.
 - The disassembly cache decodes linearly from `disasmStartOffset_`
   on demand — fine for typical binaries, not a streaming decoder.
-  `/` in code view resyncs decoding at the cursor.
+  `/` in code view resyncs decoding at the cursor. Consecutive
+  single-byte NOPs (`0x90`) pack into one disassembly row whose
+  length is the whole run (Hiew-style; multi-byte NOPs from Capstone
+  stay single rows).
 - Navigation in code view is by instruction, not byte (arrows =
   ±1 instruction, PgUp/PgDn = a page, Home/End first/last) — byte
   movement lands mid-instruction. Branch keys are assigned per

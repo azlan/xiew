@@ -237,6 +237,9 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	put32(d, 0x231, 0xFFFFFFF3u); // -> 0x228 (rel32 -13 from next insn)
 	d[0x235] = 0xB8; // mov eax, 42 (immediate-segment fixture)
 	put32(d, 0x236, 42);
+	for (size_t i = 0x240; i < 0x248; ++i)
+		d[i] = 0x90; // NOP sled: packs into one disassembly row
+	d[0x248] = 0xC3;
 	// Export directory @0x3A0 (RVA 0x11A0): 2 functions (base ordinal 1),
 	// 1 named ("MyExport" -> func 0), func 1 ordinal-only.
 	put32(d, opt + 112, 0x11A0); // data directory 0 RVA
@@ -1019,6 +1022,7 @@ int main(int argc, char** argv) {
 		nav.handleKey(ch(U'/'));
 		lines = nav.visibleLines();
 		bool sawDirect = false, sawIndirect = false, sawThunk = false;
+		bool sawPacked = false;
 		for (const auto& l : lines) {
 			if (l.offset == 0x220)
 				sawDirect = l.disasm.find("GetLastError")
@@ -1032,6 +1036,8 @@ int main(int argc, char** argv) {
 					&& seg.text == "GetLastError")
 					sawDirect = true;
 			}
+			if (l.offset == 0x225)
+				sawPacked = l.length == 3 && l.mnemonic == "nop";
 			if (l.offset == 0x230)
 				sawThunk = l.disasm.find("GetLastError")
 					!= std::string::npos
@@ -1059,6 +1065,14 @@ int main(int argc, char** argv) {
 					&& seg.text.find("2a") != std::string::npos)
 					sawImm = true;
 		check(sawImm, "numeric operand is an immediate segment");
+		// Packed NOPs: the 3-NOP gap above is one row, and a resync
+		// at the sled shows all 8 NOPs as a single packed instruction.
+		nav.setCursorOffset(0x240);
+		nav.handleKey(ch(U'/'));
+		lines = nav.visibleLines();
+		bool sawSled = !lines.empty() && lines[0].offset == 0x240
+			&& lines[0].length == 8 && lines[0].mnemonic == "nop";
+		check(sawPacked && sawSled, "consecutive NOPs pack into one row");
 		xiew::KeyEvent cRight = key(xiew::Key::Right);
 		cRight.ctrl = true;
 		nav.handleKey(cRight);
