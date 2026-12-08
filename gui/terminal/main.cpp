@@ -1,0 +1,1206 @@
+// xiew -- Linux terminal frontend.
+//
+// A plain termios/ANSI frontend driving the same backend as the
+// Wayland and Win32 GUIs: poll(stdin, 16ms) -> escape-parser events
+// -> Editor::handleKey / mouse setters -> syncViewport (in cells)
+// -> render a full frame of ANSI 16-color runs -> write(). No new
+// dependencies beyond POSIX. Mouse is SGR reporting (1006+1002);
+// clipboard goes out as OSC 52; resize via SIGWINCH; the terminal
+// is always restored on exit (RAII + signal flags).
+
+#include <algorithm>
+#include <chrono>
+#include <clocale>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
+#include <string>
+#include <vector>
+
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "terminal/input.h"
+#include "xiew/editor.h"
+
+namespace {
+
+using xiew::Dialog;
+using xiew::Editor;
+using xiew::Key;
+using xiew::KeyEvent;
+using xiew::LineView;
+using xiew::Mode;
+using xiewterm::InputEvent;
+using xiewterm::InputParser;
+using xiewterm::MouseEvent;
+
+// --- small helpers -------------------------------------------------------
+
+uint64_t nowMsMono() {
+	using namespace std::chrono;
+	return static_cast<uint64_t>(
+		duration_cast<milliseconds>(steady_clock::now()
+			.time_since_epoch())
+			.count());
+}
+
+// Display width of a UTF-8 string in terminal cells.
+int strWidth(const std::string& s) {
+	int w = 0;
+	size_t i = 0;
+	while (i < s.size()) {
+		uint8_t c = static_cast<uint8_t>(s[i]);
+		char32_t cp = 0;
+		int len = 1;
+		if (c < 0x80) {
+			cp = c;
+		} else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+			cp = ((c & 0x1F) << 6) |
+				(static_cast<uint8_t>(s[i + 1]) & 0x3F);
+			len = 2;
+		} else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+			cp = ((c & 0x0F) << 12) |
+				((static_cast<uint8_t>(s[i + 1]) & 0x3F) << 6) |
+				(static_cast<uint8_t>(s[i + 2]) & 0x3F);
+			len = 3;
+		} else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+			cp = ((c & 0x07) << 18) |
+				((static_cast<uint8_t>(s[i + 1]) & 0x3F) << 12) |
+				((static_cast<uint8_t>(s[i + 2]) & 0x3F) << 6) |
+				(static_cast<uint8_t>(s[i + 3]) & 0x3F);
+			len = 4;
+		} else {
+			cp = 0xFFFD;
+		}
+		int cw = wcwidth(static_cast<wchar_t>(cp));
+		w += cw > 0 ? cw : 1;
+		i += static_cast<size_t>(len);
+	}
+	return w;
+}
+
+// Truncate to at most maxCells display cells (never split UTF-8).
+std::string truncateCells(const std::string& s, int maxCells) {
+	if (maxCells <= 0)
+		return std::string();
+	std::string out;
+	int w = 0;
+	size_t i = 0;
+	while (i < s.size()) {
+		uint8_t c = static_cast<uint8_t>(s[i]);
+		int len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2
+			: (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+		if (i + static_cast<size_t>(len) > s.size())
+			len = 1;
+		int cw = strWidth(s.substr(i, static_cast<size_t>(len)));
+		if (w + cw > maxCells)
+			break;
+		out += s.substr(i, static_cast<size_t>(len));
+		w += cw;
+		i += static_cast<size_t>(len);
+	}
+	return out;
+}
+
+std::string base64Encode(const std::string& in) {
+	static const char* kTable =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	for (size_t i = 0; i < in.size(); i += 3) {
+		size_t rem = in.size() - i;
+		uint32_t a = static_cast<uint8_t>(in[i]);
+		uint32_t b = rem > 1 ? static_cast<uint8_t>(in[i + 1]) : 0;
+		uint32_t c = rem > 2 ? static_cast<uint8_t>(in[i + 2]) : 0;
+		uint32_t n = (a << 16) | (b << 8) | c;
+		out += kTable[(n >> 18) & 63];
+		out += kTable[(n >> 12) & 63];
+		out += rem > 1 ? kTable[(n >> 6) & 63] : '=';
+		out += rem > 2 ? kTable[n & 63] : '=';
+	}
+	return out;
+}
+
+// --- styles --------------------------------------------------------------
+// ANSI SGR codes. fg 30-37/90-97, bg = fg+10.
+
+struct Style {
+	int fg = 97;
+	int bg = 44;
+};
+
+constexpr Style kDefault{ 97, 44 }; // white on blue (editor bg)
+constexpr Style kOff{ 96, 44 }; // bright cyan on blue
+constexpr Style kCursorCell{ 97, 46 }; // white on teal
+constexpr Style kSelCell{ 97, 104 }; // white on bright blue
+constexpr Style kTopBar{ 30, 47 }; // black on light grey
+constexpr Style kTopBarNoFile{ 97, 41 }; // white on red
+constexpr Style kRuler{ 96, 46 };
+constexpr Style kStatus{ 96, 46 }; // bright cyan on teal
+constexpr Style kNumBox{ 97, 40 }; // white on black
+constexpr Style kMsg{ 93, 46 }; // yellow on teal
+constexpr int kBlockBg[16] = { 40, 44, 42, 46, 41, 45, 43, 47,
+	100, 104, 102, 106, 101, 105, 103, 107 };
+
+// --- app state -----------------------------------------------------------
+
+struct StatusBarHit {
+	int x0 = 0;
+	int x1 = 0;
+	int number = 0;
+	bool alt = false;
+	bool ctrl = false;
+	bool shift = false;
+};
+
+// Dialog geometry/list state recorded during drawDialog(), used to
+// make list dialogs clickable/scrollable (same semantics as the GUI
+// frontends). All coordinates are terminal cells (0-based).
+struct DialogHitInfo {
+	bool active = false;
+	bool isList = false;
+	int boxX = 0, boxY = 0, boxW = 0, boxH = 0;
+	int firstLineRow = 0;
+	int firstLine = 0;
+	int selectedLine = -1;
+	int lineCount = 0;
+};
+
+struct App {
+	Editor editor;
+	std::string initialPath;
+	std::vector<std::string> argFiles;
+	int width = 0; // terminal cells
+	int height = 0;
+	int bytesPerRow = 16;
+	int visibleRows = 0;
+	uint64_t lastClickMs = 0;
+	int lastClickX = 0;
+	int lastClickY = 0;
+	bool dragPending = false;
+	bool dragging = false;
+	size_t dragStart = 0;
+	bool altHeld = false; // from last key event's modifier flags
+	bool ctrlHeld = false;
+	bool shiftHeld = false;
+	std::vector<StatusBarHit> statusHits;
+	DialogHitInfo dialogHit;
+	std::string lastTitle;
+	bool dirty = true;
+};
+
+// --- frame builder -------------------------------------------------------
+
+struct Frame {
+	std::string out;
+	int width = 0;
+	int curFg = -1, curBg = -1;
+	int curRow = -1, curCol = -1;
+
+	void moveTo(int r, int c) {
+		if (r == curRow && c == curCol)
+			return;
+		out += "\e[";
+		out += std::to_string(r + 1);
+		out += ';';
+		out += std::to_string(c + 1);
+		out += 'H';
+		curRow = r;
+		curCol = c;
+	}
+	void style(Style s) {
+		if (s.fg == curFg && s.bg == curBg)
+			return;
+		out += "\e[0m";
+		out += "\e[";
+		out += std::to_string(s.fg);
+		out += 'm';
+		out += "\e[";
+		out += std::to_string(s.bg);
+		out += 'm';
+		curFg = s.fg;
+		curBg = s.bg;
+	}
+	void text(const std::string& s) {
+		out += s;
+		curCol += strWidth(s);
+	}
+	// Draw text at (row,col), truncated so it ends by maxColExclusive.
+	void drawAt(int row, int col, Style st, const std::string& s,
+		int maxColExclusive) {
+		if (col >= maxColExclusive || row < 0)
+			return;
+		moveTo(row, col);
+		style(st);
+		text(truncateCells(s, maxColExclusive - col));
+	}
+	void fillRow(int row, Style st) {
+		moveTo(row, 0);
+		style(st);
+		text(std::string(static_cast<size_t>(std::max(0, width)), ' '));
+	}
+};
+
+// --- layout (in cells) ---------------------------------------------------
+
+struct Layout {
+	int firstRowY = 0;
+	int offsetX = 1;
+	int hexX = 0;
+	int asciiX = 0;
+	int disasmX = 0;
+	int textX = 0;
+	int bytesPerRow = 16;
+	int textBytesPerRow = 16;
+	int visibleRows = 0;
+};
+
+int offsetColumnWidth(const App& app) {
+	if (!app.editor.hasExecutable())
+		return 8;
+	uint64_t maxVa = app.editor.executable().imageBase +
+		static_cast<uint64_t>(app.editor.size());
+	maxVa = std::max(maxVa, app.editor.executable().entryPoint);
+	int digits = 1;
+	for (uint64_t v = maxVa; v; v >>= 4)
+		++digits;
+	return std::max(8, digits);
+}
+
+Layout computeLayout(const App& app) {
+	Layout layout;
+	const int marginX = 1;
+	int rulerH = app.editor.mode() == Mode::Hex ? 0 : 1;
+	layout.firstRowY = 1 + rulerH; // row 0 = top bar
+	int editBottom = std::max(0, app.height - 1); // status row excluded
+	layout.visibleRows = std::max(0, editBottom - layout.firstRowY);
+	layout.offsetX = marginX;
+	int offsetCells = offsetColumnWidth(app);
+	layout.hexX = layout.offsetX + offsetCells + 2;
+	int available = std::max(0, app.width - marginX);
+	int best = 8;
+	for (int candidate = 8; candidate <= 48; candidate += 4) {
+		int needed = layout.hexX + candidate * 3 +
+			(candidate - 1) / 4 + 2 + candidate;
+		if (needed <= available)
+			best = candidate;
+	}
+	layout.bytesPerRow = best;
+	int hexCells = best * 3 + (best - 1) / 4;
+	layout.asciiX = layout.hexX + hexCells + 2;
+	layout.disasmX = layout.offsetX + offsetCells + 2;
+	layout.textX = layout.hexX;
+	int fit = available - layout.textX;
+	layout.textBytesPerRow = fit < 8 ? 8 : fit;
+	return layout;
+}
+
+void syncViewport(App& app) {
+	Layout layout = computeLayout(app);
+	app.bytesPerRow = app.editor.mode() == Mode::Text
+		? layout.textBytesPerRow
+		: layout.bytesPerRow;
+	app.visibleRows = layout.visibleRows;
+	app.editor.setViewport(app.bytesPerRow, layout.visibleRows);
+}
+
+int hexCellX(const Layout& layout, int column) {
+	return layout.hexX + column * 3 + column / 4;
+}
+
+// --- drawing -------------------------------------------------------------
+
+struct CursorCell { int row = -1; int col = 0; };
+
+void drawTopBar(App& app, Frame& fr) {
+	bool hasFile = app.editor.size() > 0;
+	Style st = hasFile ? kTopBar : kTopBarNoFile;
+	fr.fillRow(0, st);
+	std::string left = app.editor.topBarLeft();
+	std::string right = app.editor.topBarRight();
+	if (app.editor.mode() == Mode::Disasm && !app.editor.hasExecutable())
+		right += std::string(" (") + app.editor.archName() + ")";
+	right += " ";
+	fr.drawAt(0, 0, st, left, app.width);
+	int rw = strWidth(right);
+	fr.drawAt(0, std::max(0, app.width - rw), st, right, app.width);
+}
+
+void drawRuler(App& app, Frame& fr, const Layout& layout) {
+	if (app.editor.mode() == Mode::Hex)
+		return;
+	int y = 1;
+	fr.fillRow(y, kRuler);
+	if (app.editor.mode() == Mode::Disasm)
+		fr.drawAt(y, layout.disasmX, kRuler, "Disassembly", app.width);
+	else
+		fr.drawAt(y, layout.textX, kRuler, "Text", app.width);
+}
+
+// Width-1 display glyph for a byte (xlat table), used for the ASCII
+// pane and Text mode (Text lines are built byte-wise from this too).
+std::string glyphCell(App& app, uint8_t byte) {
+	std::string g = app.editor.xlatGlyph(byte);
+	if (strWidth(g) != 1)
+		return ".";
+	return g;
+}
+
+CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
+	CursorCell cursorCell;
+	std::vector<LineView> lines = app.editor.visibleLines();
+	size_t cursor = app.editor.cursorOffset();
+	Mode mode = app.editor.mode();
+	size_t hexColCells = 0;
+	if (mode == Mode::Disasm) {
+		for (const auto& l : lines)
+			hexColCells = std::max(hexColCells, l.opcodes.size());
+		hexColCells += 2 + static_cast<size_t>(
+			app.editor.disasmOpcodePad());
+		if (hexColCells < 8)
+			hexColCells = 8;
+	}
+	auto cellStyle = [&](const LineView& line, size_t i,
+		size_t offset) -> Style {
+		if (offset == cursor)
+			return kCursorCell;
+		int bc = i < line.colors.size() ? line.colors[i] : -1;
+		if (bc >= 0)
+			return Style{ 97, kBlockBg[std::max(0, std::min(15, bc))] };
+		if (app.editor.isSelected(offset))
+			return kSelCell;
+		return kDefault;
+	};
+
+	for (size_t row = 0; row < lines.size(); ++row) {
+		const LineView& line = lines[row];
+		int y = layout.firstRowY + static_cast<int>(row);
+		fr.fillRow(y, kDefault);
+		char offsetText[24];
+		if (app.editor.hasExecutable()) {
+			std::snprintf(offsetText, sizeof(offsetText), ".%08llX:",
+				static_cast<unsigned long long>(line.address));
+		} else {
+			std::snprintf(offsetText, sizeof(offsetText), "%08llX:",
+				static_cast<unsigned long long>(line.offset));
+		}
+
+		if (mode == Mode::Disasm) {
+			bool isCursor = static_cast<size_t>(line.offset) == cursor;
+			bool selected = app.editor.isSelected(
+				static_cast<size_t>(line.offset));
+			int bc = !line.colors.empty() ? line.colors[0] : -1;
+			Style rowStyle = kDefault;
+			if (bc >= 0 && !isCursor)
+				rowStyle = Style{ 96, kBlockBg[std::max(0, std::min(15, bc))] };
+			else if (selected || isCursor)
+				rowStyle = Style{ 96, 104 };
+			if (rowStyle.bg != kDefault.bg)
+				fr.fillRow(y, rowStyle);
+			std::string padded = line.opcodes;
+			if (padded.size() < hexColCells)
+				padded += std::string(hexColCells - padded.size(), ' ');
+			fr.drawAt(y, layout.disasmX, Style{ 96, rowStyle.bg },
+				padded, app.width);
+			int tx = layout.disasmX + static_cast<int>(hexColCells);
+			if (line.destKey) {
+				char kbd[2] = { line.destKey, '\0' };
+				fr.drawAt(y, tx - 1, Style{ 93, rowStyle.bg }, kbd,
+					app.width);
+			}
+			if (!line.mnemonic.empty()) {
+				fr.drawAt(y, tx, Style{ 96, rowStyle.bg },
+					line.mnemonic, app.width);
+				tx += strWidth(line.mnemonic);
+				if (!line.operands.empty()) {
+					fr.drawAt(y, tx, Style{ 96, rowStyle.bg }, " ",
+						app.width);
+					++tx;
+				}
+			}
+			for (const auto& seg : line.segments) {
+				Style st{ 97, rowStyle.bg };
+				if (seg.kind == 1)
+					st.fg = 95;
+				else if (seg.kind == 2)
+					st.fg = 92;
+				else if (seg.kind == 3)
+					st.fg = 93;
+				fr.drawAt(y, tx, st, seg.text, app.width);
+				tx += strWidth(seg.text);
+			}
+			if (line.branchKey) {
+				fr.drawAt(y, tx, Style{ 96, rowStyle.bg }, " --",
+					app.width);
+				tx += 3;
+				fr.drawAt(y, tx, Style{ 96, rowStyle.bg },
+					line.branchUp ? "\u2191" : "\u2193",
+					app.width);
+				++tx;
+				char kbd[2] = { line.branchKey, '\0' };
+				fr.drawAt(y, tx, Style{ 93, rowStyle.bg }, kbd,
+					app.width);
+				tx += 1;
+			}
+			if (!line.comment.empty())
+				fr.drawAt(y, tx, Style{ 96, rowStyle.bg },
+					" ;" + line.comment, app.width);
+			fr.drawAt(y, layout.offsetX,
+				Style{ isCursor ? 97 : 96, rowStyle.bg },
+				offsetText, app.width);
+			if (isCursor) {
+				cursorCell.row = y;
+				cursorCell.col = layout.disasmX;
+			}
+			continue;
+		}
+
+		// Hex / Text gutter.
+		fr.drawAt(y, layout.offsetX, kOff, offsetText, app.width);
+
+		if (mode == Mode::Text) {
+			for (size_t i = 0; i < line.length; ++i) {
+				size_t offset = static_cast<size_t>(line.offset) + i;
+				int cx = layout.textX + static_cast<int>(i);
+				if (offset == cursor) {
+					cursorCell.row = y;
+					cursorCell.col = cx;
+				}
+				fr.drawAt(y, cx, cellStyle(line, i, offset),
+					glyphCell(app, app.editor.byteAt(offset)),
+					app.width);
+			}
+			continue;
+		}
+
+		// Hex pane.
+		for (size_t i = 0; i < line.length; ++i) {
+			size_t offset = static_cast<size_t>(line.offset) + i;
+			int cx = hexCellX(layout, static_cast<int>(i));
+			bool isCursor = offset == cursor;
+			if (isCursor) {
+				cursorCell.row = y;
+				cursorCell.col = app.editor.asciiFocus()
+					? layout.asciiX + static_cast<int>(i) : cx;
+			}
+			if (i > 0) {
+				const char* sep = ((i % 4) == 0) ? "-" : " ";
+				fr.drawAt(y, cx - 1, kDefault, sep, app.width);
+			}
+			uint8_t byte = app.editor.byteAt(offset);
+			char two[3] = { "0123456789ABCDEF"[byte >> 4],
+				"0123456789ABCDEF"[byte & 0xF], '\0' };
+			fr.drawAt(y, cx, cellStyle(line, i, offset), two,
+				app.width);
+		}
+		// ASCII pane.
+		for (size_t i = 0; i < line.length; ++i) {
+			size_t offset = static_cast<size_t>(line.offset) + i;
+			int cx = layout.asciiX + static_cast<int>(i);
+			fr.drawAt(y, cx, cellStyle(line, i, offset),
+				glyphCell(app, app.editor.byteAt(offset)),
+				app.width);
+		}
+	}
+
+	if (app.editor.size() == 0) {
+		std::string message = app.initialPath.empty()
+			? "[no file loaded - pass a path: xiew-term <file>]"
+			: "[empty file]";
+		fr.drawAt(layout.firstRowY, layout.offsetX, kDefault, message,
+			app.width);
+	}
+
+	// PercentBar: arrows at the right edge + white position marker.
+	if (layout.visibleRows > 0 && app.width > 0) {
+		int x = app.width - 1;
+		int yTop = layout.firstRowY;
+		int yBot = layout.firstRowY + layout.visibleRows - 1;
+		fr.drawAt(yTop, x, kOff, "\u25B2", app.width);
+		fr.drawAt(yBot, x, kOff, "\u25BC", app.width);
+		if (app.editor.size() > 1 && yBot - yTop > 2) {
+			double frac = static_cast<double>(
+					app.editor.cursorOffset()) /
+				static_cast<double>(app.editor.size() - 1);
+			int trackTop = yTop + 1;
+			int trackBot = yBot - 1;
+			int cy = trackTop + static_cast<int>(
+				frac * (trackBot - trackTop) + 0.5);
+			fr.drawAt(cy, x, Style{ 97, 44 }, "\u2588", app.width);
+		}
+	}
+	return cursorCell;
+}
+
+void drawStatus(App& app, Frame& fr) {
+	int y = app.height - 1;
+	if (y < 0)
+		return;
+	fr.fillRow(y, kStatus);
+	// Dithered checkerboard end-cap (3 cells at the far right).
+	for (int cx = app.width - 3; cx < app.width; ++cx) {
+		if (cx < 0)
+			continue;
+		bool dark = ((cx - (app.width - 3)) % 2) == 0;
+		fr.drawAt(y, cx, Style{ 30, dark ? 40 : 47 }, " ", app.width);
+	}
+	auto bar = app.editor.dialogKeyBar();
+	Editor::BarModifier shownMod = Editor::BarModifier::None;
+	if (bar.empty() && app.editor.message().empty()) {
+		shownMod = app.altHeld
+			? Editor::BarModifier::Alt
+			: app.ctrlHeld ? Editor::BarModifier::Ctrl
+			: app.shiftHeld ? Editor::BarModifier::Shift
+			: Editor::BarModifier::None;
+		bar = app.editor.mainKeyBar(shownMod);
+	}
+	app.statusHits.clear();
+	if (!bar.empty()) {
+		int x = 0;
+		for (const auto& item : bar) {
+			std::string num = std::to_string(item.number);
+			int nw = strWidth(num);
+			int lw = strWidth(item.label);
+			fr.drawAt(y, x, kNumBox, num, app.width);
+			fr.drawAt(y, x + nw, kStatus, item.label, app.width);
+			app.statusHits.push_back({
+				x, x + nw + lw + 1, item.number,
+				shownMod == Editor::BarModifier::Alt,
+				shownMod == Editor::BarModifier::Ctrl,
+				shownMod == Editor::BarModifier::Shift });
+			x += nw + lw + 1;
+			if (x > app.width - 4)
+				break;
+		}
+		return;
+	}
+	std::string text = app.editor.message().empty()
+		? app.editor.statusLine()
+		: app.editor.message();
+	fr.drawAt(y, 1, kMsg, text, app.width);
+}
+
+void drawBoxBorder(Frame& fr, int x, int y, int w, int h, Style st) {
+	if (w < 2 || h < 2)
+		return;
+	for (int cx = x + 1; cx < x + w - 1; ++cx) {
+		fr.drawAt(y, cx, st, "\u2500", x + w);
+		fr.drawAt(y + h - 1, cx, st, "\u2500", x + w);
+	}
+	for (int ry = y + 1; ry < y + h - 1; ++ry) {
+		fr.drawAt(ry, x, st, "\u2502", x + w);
+		fr.drawAt(ry, x + w - 1, st, "\u2502", x + w);
+	}
+	fr.drawAt(y, x, st, "\u250C", x + w);
+	fr.drawAt(y, x + w - 1, st, "\u2510", x + w);
+	fr.drawAt(y + h - 1, x, st, "\u2514", x + w);
+	fr.drawAt(y + h - 1, x + w - 1, st, "\u2518", x + w);
+}
+
+void fillBox(Frame& fr, int x, int y, int w, int h, Style st) {
+	for (int ry = y; ry < y + h; ++ry) {
+		fr.moveTo(ry, x);
+		fr.style(st);
+		fr.text(std::string(static_cast<size_t>(std::max(0, w)), ' '));
+	}
+}
+
+void drawDialog(App& app, Frame& fr) {
+	Dialog dialog = app.editor.dialog();
+	if (dialog == Dialog::None) {
+		app.dialogHit.active = false;
+		return;
+	}
+	std::string title = app.editor.dialogTitle();
+	std::string body = app.editor.dialogText();
+	bool isFiles = dialog == Dialog::Files;
+	bool isTextDialog = dialog == Dialog::Message ||
+		dialog == Dialog::Help || dialog == Dialog::Sections ||
+		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
+		dialog == Dialog::Names || dialog == Dialog::Strings ||
+		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
+		dialog == Dialog::Xlat || dialog == Dialog::BlockColor ||
+		isFiles;
+	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
+	bool isImport = app.editor.inImportTable();
+
+	int boxW, boxH;
+	if (isImport || isFiles) {
+		boxW = std::min(app.width - 4, 120);
+		boxH = std::min(app.height - 6, 38);
+	} else if (isHeader) {
+		boxW = std::min(app.width - 4, 108);
+		boxH = std::min(app.height - 7, 34);
+	} else if (isTextDialog) {
+		boxW = std::min(app.width - 4, 80);
+		boxH = std::min(app.height - 5, 26);
+	} else {
+		boxW = std::min(app.width - 4, 64);
+		boxH = dialog == Dialog::Quit ? 4 : 5;
+	}
+	boxW = std::max(4, boxW);
+	boxH = std::max(3, boxH);
+	int boxX = std::max(0, (app.width - boxW) / 2);
+	int boxY = std::max(0, (app.height - boxH) / 2);
+
+	app.dialogHit = DialogHitInfo();
+	app.dialogHit.active = true;
+	app.dialogHit.boxX = boxX;
+	app.dialogHit.boxY = boxY;
+	app.dialogHit.boxW = boxW;
+	app.dialogHit.boxH = boxH;
+
+	Style panelStyle = isHeader ? Style{ 30, 47 }
+		: (isImport || isFiles) ? Style{ 30, 46 }
+		: Style{ 97, 44 };
+	if (!isHeader && !isImport && !isFiles) {
+		for (int ry = 0; ry < app.height; ++ry)
+			fr.fillRow(ry, Style{ 30, 40 });
+	}
+	fillBox(fr, boxX, boxY, boxW, boxH, panelStyle);
+	drawBoxBorder(fr, boxX, boxY, boxW, boxH,
+		Style{ panelStyle.fg, panelStyle.bg });
+	if (isImport || isFiles || isHeader) {
+		// Inner double border, as in the GUI frontends.
+		if (boxW > 8 && boxH > 6)
+			drawBoxBorder(fr, boxX + 1, boxY + 1, boxW - 2,
+				boxH - 2, Style{ panelStyle.fg, panelStyle.bg });
+		if (isFiles) {
+			std::string shown = title;
+			while (shown.size() > 4 &&
+				strWidth(shown) > boxW - 6)
+				shown = shown.substr(1);
+			int tw = strWidth(shown);
+			fr.drawAt(boxY, boxX + 2, Style{ 34, 46 },
+				std::string(static_cast<size_t>(tw + 1), ' '),
+				boxX + boxW);
+			fr.drawAt(boxY, boxX + 2, Style{ 34, 46 }, shown,
+				boxX + boxW);
+		}
+	} else {
+		// Maroon title strip.
+		for (int cx = boxX + 1; cx < boxX + boxW - 1; ++cx)
+			fr.drawAt(boxY + 1, cx, Style{ 97, 41 }, " ",
+				boxX + boxW);
+		fr.drawAt(boxY + 1, boxX + 1, Style{ 97, 41 }, title,
+			boxX + boxW - 1);
+	}
+
+	int textRow = (isHeader || isImport || isFiles) ? boxY + 2 : boxY + 3;
+	if (dialog == Dialog::Quit) {
+		fr.drawAt(textRow, boxX + 1, panelStyle,
+			"Save changes before quitting? (Y/N)", boxX + boxW - 1);
+		return;
+	}
+	if (isTextDialog) {
+		std::vector<std::string> allLines;
+		{
+			size_t start = 0;
+			while (start <= body.size()) {
+				size_t nl = body.find('\n', start);
+				allLines.push_back(body.substr(start,
+					nl == std::string::npos
+						? std::string::npos : nl - start));
+				if (nl == std::string::npos)
+					break;
+				start = nl + 1;
+			}
+		}
+		int footerRows = (isHeader || isImport || isFiles) ? 0 : 1;
+		int maxRows = std::max(1,
+			boxH - 2 - (textRow - boxY) - footerRows);
+		size_t selLine = 0;
+		bool hasSel = false;
+		for (size_t i = 0; i < allLines.size(); ++i) {
+			if (!allLines[i].empty() && allLines[i][0] == '>') {
+				selLine = i;
+				hasSel = true;
+				break;
+			}
+		}
+		size_t first = 0;
+		if (static_cast<int>(allLines.size()) > maxRows &&
+			selLine >= static_cast<size_t>(maxRows))
+			first = selLine - static_cast<size_t>(maxRows) + 1;
+		app.dialogHit.isList = true;
+		app.dialogHit.firstLineRow = textRow;
+		app.dialogHit.firstLine = static_cast<int>(first);
+		app.dialogHit.selectedLine = hasSel
+			? static_cast<int>(selLine) : -1;
+		app.dialogHit.lineCount = static_cast<int>(allLines.size());
+		for (size_t li = first;
+			li < allLines.size() &&
+			static_cast<int>(li - first) < maxRows; ++li) {
+			int ry = textRow + static_cast<int>(li - first);
+			const std::string& lineText = allLines[li];
+			bool selected = !lineText.empty() && lineText[0] == '>';
+			std::string shown = selected
+				? lineText.substr(1) : lineText;
+			Style st = panelStyle;
+			if (selected && isImport)
+				st = Style{ 30, 47 };
+			else if (selected && isFiles)
+				st = Style{ 97, 40 };
+			else if (selected)
+				st = Style{ 93, panelStyle.bg };
+			if (selected && (isImport || isFiles)) {
+				fr.moveTo(ry, boxX + 2);
+				fr.style(st);
+				fr.text(std::string(
+					static_cast<size_t>(std::max(0, boxW - 4)),
+					' '));
+			}
+			fr.drawAt(ry, boxX + 2, st, shown, boxX + boxW - 1);
+		}
+		if (!isHeader && !isImport && !isFiles) {
+			fr.drawAt(boxY + boxH - 2, boxX + 1,
+				Style{ 96, 44 }, "Press any key to close",
+				boxX + boxW - 1);
+		}
+		return;
+	}
+
+	// Prompt dialog: prompt line, input line with block cursor.
+	int promptRow = boxY + 2;
+	int inputRow = boxY + 3;
+	fr.drawAt(promptRow, boxX + 1, panelStyle,
+		app.editor.dialogPrompt(), boxX + boxW - 1);
+	std::string input = app.editor.dialogInput();
+	fr.drawAt(inputRow, boxX + 1, Style{ 93, panelStyle.bg }, input,
+		boxX + boxW - 1);
+	int inputW = strWidth(input);
+	if (boxX + 1 + inputW < boxX + boxW - 1) {
+		fr.drawAt(inputRow, boxX + 1 + inputW, Style{ 30, 43 }, " ",
+			boxX + boxW);
+	}
+}
+
+std::string renderFrame(App& app) {
+	Frame fr;
+	fr.width = app.width;
+	fr.out += "\e[?25l"; // hide cursor while drawing
+	drawTopBar(app, fr);
+	Layout layout = computeLayout(app);
+	drawRuler(app, fr, layout);
+	CursorCell cc = drawRows(app, fr, layout);
+	drawStatus(app, fr);
+	drawDialog(app, fr);
+	// Park the hardware cursor on the editor cursor cell (dialog
+	// input cursor is drawn as a block; park there too when open is
+	// unnecessary — the editor cursor round-trips fine).
+	int r = cc.row >= 0 ? cc.row : 0;
+	int c = cc.col;
+	fr.out += "\e[";
+	fr.out += std::to_string(r + 1);
+	fr.out += ';';
+	fr.out += std::to_string(c + 1);
+	fr.out += 'H';
+	fr.out += "\e[?25h";
+	return fr.out;
+}
+
+// --- mouse ---------------------------------------------------------------
+
+// Map a cell position to a document offset. Returns false when the
+// position is not on a data row (or is in the gutter in Hex mode).
+bool pointerToOffset(App& app, int x, int y, size_t* offset, bool* ascii,
+	int* row) {
+	Layout layout = computeLayout(app);
+	int rowIndex = y - layout.firstRowY;
+	if (rowIndex < 0 || rowIndex >= layout.visibleRows)
+		return false;
+	if (row)
+		*row = rowIndex;
+	std::vector<LineView> lines = app.editor.visibleLines();
+	if (rowIndex >= static_cast<int>(lines.size()))
+		return false;
+	const LineView& line = lines[static_cast<size_t>(rowIndex)];
+	if (app.editor.mode() == Mode::Disasm) {
+		if (offset)
+			*offset = static_cast<size_t>(line.offset);
+		return true;
+	}
+	if (app.editor.mode() == Mode::Text) {
+		if (ascii)
+			*ascii = true;
+		int column = std::max(0, x - layout.textX);
+		if (offset) {
+			size_t cand = static_cast<size_t>(line.offset) +
+				static_cast<size_t>(column);
+			if (cand >= app.editor.size())
+				cand = app.editor.size()
+					? app.editor.size() - 1 : 0;
+			*offset = cand;
+		}
+		return true;
+	}
+	if (ascii)
+		*ascii = x >= layout.asciiX;
+	int column;
+	if (x >= layout.asciiX) {
+		column = x - layout.asciiX;
+	} else if (x >= layout.hexX) {
+		column = 0;
+		while (hexCellX(layout, column + 1) <= x)
+			++column;
+	} else {
+		return false; // gutter click: no cursor move
+	}
+	if (offset) {
+		size_t cand = static_cast<size_t>(line.offset) +
+			static_cast<size_t>(column);
+		if (cand >= app.editor.size())
+			cand = app.editor.size() ? app.editor.size() - 1 : 0;
+		*offset = cand;
+	}
+	return true;
+}
+
+void pressKey(App& app, Key k, bool alt = false, bool ctrl = false,
+	bool shift = false) {
+	KeyEvent ev;
+	ev.key = k;
+	ev.pressed = true;
+	ev.alt = alt;
+	ev.ctrl = ctrl;
+	ev.shift = shift;
+	app.editor.handleKey(ev);
+	app.dirty = true;
+}
+
+void handleMouse(App& app, const MouseEvent& mev) {
+	if (mev.wheel) {
+		if (app.editor.dialog() != Dialog::None &&
+			app.dialogHit.isList) {
+			pressKey(app, mev.wheelDir > 0 ? Key::Down : Key::Up);
+			return;
+		}
+		Layout layout = computeLayout(app);
+		bool onPercentBar = mev.x >= app.width - 2 &&
+			mev.y >= layout.firstRowY &&
+			mev.y < layout.firstRowY + layout.visibleRows;
+		if (onPercentBar) {
+			pressKey(app, mev.wheelDir > 0
+				? Key::PageDown : Key::PageUp);
+			return;
+		}
+		app.editor.scrollLines(mev.wheelDir * 3);
+		app.dirty = true;
+		return;
+	}
+	if (mev.pressed && mev.button == 2) { // right: close dialog
+		if (app.editor.dialog() != Dialog::None)
+			pressKey(app, Key::Escape);
+		return;
+	}
+	if (mev.pressed && mev.button == 1) { // middle: BkSp
+		pressKey(app, Key::Backspace);
+		return;
+	}
+	if (mev.button != 0)
+		return;
+	if (mev.motion) {
+		if (!app.dragPending && !app.dragging)
+			return;
+		size_t offset = app.editor.cursorOffset();
+		bool ascii = app.editor.asciiFocus();
+		int row = -1;
+		if (!pointerToOffset(app, mev.x, mev.y, &offset, &ascii, &row))
+			return;
+		if (!app.dragging && offset == app.dragStart)
+			return;
+		app.dragging = true;
+		if (app.editor.mode() == Mode::Disasm) {
+			app.editor.setCursorRow(row);
+		} else {
+			app.editor.setCursorOffset(offset);
+			app.editor.setAsciiFocus(ascii);
+		}
+		app.editor.setSelectionAnchor(app.dragStart);
+		app.dirty = true;
+		return;
+	}
+	if (!mev.pressed) { // left release
+		app.dragPending = false;
+		app.dragging = false;
+		return;
+	}
+	// Left press.
+	if (mev.y >= app.height - 1) { // status bar row
+		for (const auto& hit : app.statusHits) {
+			if (mev.x >= hit.x0 && mev.x < hit.x1) {
+				pressKey(app,
+					static_cast<Key>(
+						static_cast<int>(Key::F1) +
+						(hit.number - 1)),
+					hit.alt, hit.ctrl, hit.shift);
+				return;
+			}
+		}
+		return;
+	}
+	if (app.editor.dialog() != Dialog::None) {
+		const DialogHitInfo& hit = app.dialogHit;
+		if (hit.active && hit.isList && hit.selectedLine >= 0 &&
+			mev.x >= hit.boxX &&
+			mev.x < hit.boxX + hit.boxW &&
+			mev.y >= hit.boxY &&
+			mev.y < hit.boxY + hit.boxH) {
+			int target = hit.firstLine +
+				(mev.y - hit.firstLineRow);
+			if (target >= hit.firstLine &&
+				target < hit.lineCount) {
+				if (target == hit.selectedLine) {
+					pressKey(app, Key::Enter);
+				} else {
+					int diff = target - hit.selectedLine;
+					Key arrow = diff > 0
+						? Key::Down : Key::Up;
+					for (int i = 0; i < std::abs(diff); ++i)
+						pressKey(app, arrow);
+					if (app.editor.dialog() ==
+						Dialog::ModeMenu)
+						pressKey(app, Key::Enter);
+				}
+			}
+		}
+		return; // modal for the mouse
+	}
+	{
+		Layout layout = computeLayout(app);
+		if (mev.x >= app.width - 2 &&
+			mev.y >= layout.firstRowY &&
+			mev.y < layout.firstRowY + layout.visibleRows) {
+			double frac = layout.visibleRows > 0
+				? static_cast<double>(mev.y -
+					layout.firstRowY) /
+					layout.visibleRows
+				: 0.0;
+			app.editor.gotoPercent(frac);
+			app.dirty = true;
+			return;
+		}
+	}
+	uint64_t now = nowMsMono();
+	bool isDouble = app.lastClickMs != 0 &&
+		now - app.lastClickMs < 500 &&
+		mev.x == app.lastClickX && mev.y == app.lastClickY;
+	app.lastClickMs = now;
+	app.lastClickX = mev.x;
+	app.lastClickY = mev.y;
+	size_t offset = app.editor.cursorOffset();
+	bool ascii = app.editor.asciiFocus();
+	int row = -1;
+	if (!pointerToOffset(app, mev.x, mev.y, &offset, &ascii, &row))
+		return;
+	if (app.editor.mode() == Mode::Disasm) {
+		app.editor.setCursorRow(row);
+	} else {
+		app.editor.setCursorOffset(offset);
+		app.editor.setAsciiFocus(ascii);
+	}
+	app.dirty = true;
+	if (isDouble) {
+		app.lastClickMs = 0;
+		app.dragPending = app.dragging = false;
+		KeyEvent star;
+		star.key = Key::Char;
+		star.ch = U'*';
+		star.pressed = true;
+		app.editor.handleKey(star);
+		app.dirty = true;
+		return;
+	}
+	app.dragPending = true;
+	app.dragging = false;
+	app.dragStart = offset;
+}
+
+// --- signals / terminal guard --------------------------------------------
+
+volatile sig_atomic_t gResizeFlag = 0;
+volatile sig_atomic_t gQuitFlag = 0;
+
+void onSigWinch(int) { gResizeFlag = 1; }
+void onSigQuit(int) { gQuitFlag = 1; }
+
+struct TerminalGuard {
+	termios orig{};
+	bool entered = false;
+	static void writeStr(const char* s) {
+		size_t n = std::strlen(s);
+		while (n > 0) {
+			ssize_t w = ::write(STDOUT_FILENO, s, n);
+			if (w <= 0)
+				break;
+			s += w;
+			n -= static_cast<size_t>(w);
+		}
+	}
+	void enter() {
+		if (tcgetattr(STDIN_FILENO, &orig) != 0)
+			return;
+		termios raw = orig;
+		cfmakeraw(&raw);
+		raw.c_cc[VMIN] = 0;
+		raw.c_cc[VTIME] = 0;
+		tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+		writeStr("\e[?1049h"); // alternate screen
+		writeStr("\e[?1006h\e[?1002h"); // SGR mouse + button tracking
+		entered = true;
+	}
+	void leave() {
+		if (!entered)
+			return;
+		writeStr("\e[?1002l\e[?1006l");
+		writeStr("\e[?25h");
+		writeStr("\e[?1049l");
+		tcsetattr(STDIN_FILENO, TCSANOW, &orig);
+		entered = false;
+	}
+	~TerminalGuard() { leave(); }
+};
+
+void queryWinsize(App& app) {
+	struct winsize ws {};
+	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 &&
+		ws.ws_col > 0 && ws.ws_row > 0) {
+		app.width = ws.ws_col;
+		app.height = ws.ws_row;
+	}
+}
+
+void drainClipboard(App& app) {
+	if (auto text = app.editor.takeClipboardRequest()) {
+		std::string out = "\e]52;c;";
+		out += base64Encode(*text);
+		out += '\a';
+		TerminalGuard::writeStr(out.c_str());
+	}
+}
+
+void syncTitle(App& app) {
+	std::string title = app.editor.titleText();
+	if (title != app.lastTitle) {
+		app.lastTitle = title;
+		std::string clean;
+		for (char ch : title)
+			clean += (static_cast<uint8_t>(ch) < 0x20) ? ' ' : ch;
+		std::string out = "\e]2;";
+		out += clean;
+		out += '\a';
+		TerminalGuard::writeStr(out.c_str());
+	}
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	std::setlocale(LC_ALL, "");
+	App app;
+	for (int i = 1; i < argc; ++i)
+		app.argFiles.push_back(argv[i]);
+	if (!app.argFiles.empty())
+		app.initialPath = app.argFiles[0];
+	app.editor.setArgFiles(app.argFiles);
+	if (!app.initialPath.empty() &&
+		!app.editor.openFile(app.initialPath)) {
+		std::fprintf(stderr, "xiew-term: cannot open %s\n",
+			app.initialPath.c_str());
+		return 1;
+	}
+	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+		std::fprintf(stderr, "xiew-term: needs a terminal on stdin/stdout\n");
+		return 1;
+	}
+
+	struct sigaction sa {};
+	sa.sa_handler = onSigWinch;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;
+	sigaction(SIGWINCH, &sa, nullptr);
+	sa.sa_handler = onSigQuit;
+	sigaction(SIGINT, &sa, nullptr);
+	sigaction(SIGTERM, &sa, nullptr);
+
+	TerminalGuard guard;
+	guard.enter();
+	queryWinsize(app);
+	if (app.width <= 0 || app.height <= 0) {
+		app.width = 80;
+		app.height = 24;
+	}
+
+	InputParser parser;
+	std::vector<uint8_t> readBuf(8192);
+	while (!app.editor.quitRequested() && !gQuitFlag) {
+		if (gResizeFlag) {
+			gResizeFlag = 0;
+			queryWinsize(app);
+			app.dirty = true;
+		}
+		struct pollfd pfd {};
+		pfd.fd = STDIN_FILENO;
+		pfd.events = POLLIN;
+		int ready = poll(&pfd, 1, 16);
+		std::vector<InputEvent> events;
+		if (ready > 0 && (pfd.revents & POLLIN)) {
+			ssize_t n = ::read(STDIN_FILENO, readBuf.data(),
+				readBuf.size());
+			if (n <= 0)
+				break;
+			auto ev = parser.feed(readBuf.data(),
+				static_cast<size_t>(n), nowMsMono());
+			events.insert(events.end(), ev.begin(), ev.end());
+		}
+		auto flushed = parser.pollTimeout(nowMsMono());
+		events.insert(events.end(), flushed.begin(), flushed.end());
+		for (const auto& ev : events) {
+			if (ev.isMouse) {
+				handleMouse(app, ev.mouse);
+				drainClipboard(app);
+				continue;
+			}
+			// Ctrl+Z: suspend like a shell job-control program.
+			// (Raw mode delivers it as a byte, not SIGTSTP.)
+			if (ev.key.key == Key::Char && ev.key.ch == U'z' &&
+				ev.key.ctrl) {
+				guard.leave();
+				std::signal(SIGTSTP, SIG_DFL);
+				std::raise(SIGTSTP);
+				// Resumed here after SIGCONT: re-enter terminal.
+				guard.enter();
+				app.dirty = true;
+				continue;
+			}
+			app.altHeld = ev.key.alt;
+			app.ctrlHeld = ev.key.ctrl;
+			app.shiftHeld = ev.key.shift;
+			app.editor.handleKey(ev.key);
+			drainClipboard(app);
+			app.dirty = true;
+			if (app.editor.quitRequested())
+				break;
+		}
+		syncTitle(app);
+		if (app.dirty) {
+			syncViewport(app);
+			std::string frame = renderFrame(app);
+			size_t off = 0;
+			while (off < frame.size()) {
+				ssize_t w = ::write(STDOUT_FILENO,
+					frame.data() + off, frame.size() - off);
+				if (w <= 0)
+					break;
+				off += static_cast<size_t>(w);
+			}
+			app.dirty = false;
+		}
+	}
+	guard.leave();
+	return 0;
+}

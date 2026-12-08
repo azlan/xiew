@@ -147,6 +147,14 @@ else()
 	target_compile_options(xiew PRIVATE -Wall -Wextra)
 endif()
 
+# Linux terminal frontend (POSIX only; no extra dependencies).
+if(NOT WIN32)
+	add_executable(xiew-term gui/terminal/main.cpp gui/terminal/input.cpp)
+	target_include_directories(xiew-term PRIVATE gui)
+	target_link_libraries(xiew-term PRIVATE xiew_backend)
+	target_compile_options(xiew-term PRIVATE -Wall -Wextra)
+endif()
+
 # ---------------------------------------------------------------------------
 # Backend smoke test (no display required; runs the editor logic headless)
 # ---------------------------------------------------------------------------
