@@ -132,10 +132,14 @@ the terminal's theme), SGR mouse reporting
 (click/drag select, wheel, PercentBar and bottom-bar clicks,
 dialog clicks, right-click to close a dialog), OSC 52 clipboard,
 and handles resize, `Ctrl+Z` suspend, and clean terminal restore
-on exit. Keyboard repeat comes from the terminal's own settings;
-a lone held Alt/Ctrl/Shift can't be polled in a terminal, so the
-modifier F-key bars appear on combo presses rather than while the
-modifier is held down idle.
+on exit. Keyboard repeat comes from the terminal's own settings.
+In a terminal that speaks the Kitty keyboard protocol (Konsole
+does — its profile option "Kitty keyboard protocol"; also kitty,
+WezTerm, foot, ghostty, …), `xiew-term` negotiates it at startup
+so a plain tap of `Alt`/`Ctrl`/`Shift` switches the bottom F-key
+bar to that modifier's labels while held, just like the GUI
+frontends; in terminals without it, the modifier bars appear on
+combo presses only (a lone modifier tap sends nothing there).
 
 ## Usage
 

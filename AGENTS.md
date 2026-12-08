@@ -246,11 +246,32 @@ only `if(NOT WIN32)`, links `xiew_backend` only.
   incl. modifier params (`1;5A` etc.), Shift+Tab, Linux-console
   `ESC[[A`–`E` F-keys, SGR mouse (phase 2), bracketed-paste markers
   ignored in phase 1. Alt+char = ESC prefix + char with `alt=true`.
-- **Repeat**: terminals resend keys unfaced; each press re-arms the
-  backend timer so the terminal's rate effectively wins —
-  `tickRepeat` stays as fallback, track last-event modifiers only
-  for the bar variant (terminals cannot report a lone held
-  Alt/Ctrl/Shift, so modifier bars show transiently on combos).
+  Kitty `CSI u` (see Repeat): query replies, functional/keypad
+  codes, alternate (shifted) key subfield, event-type subfields
+  on all CSI forms.
+- **Repeat**: legacy terminals resend keys unfaced; each press
+  re-arms the backend timer so the terminal's rate effectively
+  wins — `tickRepeat` stays as fallback. **Kitty keyboard
+  protocol**: at startup `xiew-term` sends `CSI ? u`; a terminal
+  that replies (`CSI ?<flags>u`, e.g. Konsole — profile option
+  "Kitty keyboard protocol", on by default) gets flags 15 pushed
+  (`CSI >15u` = disambiguate | event types | alternate keys |
+  report all keys) and popped on exit (`CSI <u`, re-pushed on
+  Ctrl+Z resume). That last bit is what makes bare Alt/Ctrl/Shift
+  taps arrive at all (legacy encoding sends nothing for a lone
+  modifier): the parser surfaces modifier press/repeat/release
+  (`57441`–`57449`) as dedicated events whose modifier bits are
+  the post-event held state, so the F-key bar tracks a lone
+  modifier tap/hold like the GUI frontends; normal-key
+  press/repeat/release (`CSI u` + `:event` subfields on legacy
+  letter/tilde forms) map onto `pressed`/`repeat` and release
+  goes to `Editor::keyReleased()`. No reply within ~120 ms =>
+  legacy mode unchanged (keys typed during the window are
+  buffered as `backlog` and dispatched first thing). Verified
+  live in Konsole 26.08 (query `?0u`; captured `57443;3u` /
+  `57443;1:3u`, `97u`/`97;1:3u`, `15~`/`15;1:3~`) plus PTY
+  harness; terminals without kitty support keep the transient
+  combo-only modifier bars.
 - **Phase 2 (mouse)**: enable SGR mouse (1006) + button tracking
   (1002); click/drag selection, wheel (editor + list dialogs),
   PercentBar click/wheel, bottom-bar clicks, dialog row
