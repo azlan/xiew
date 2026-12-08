@@ -945,6 +945,29 @@ int main(int argc, char** argv) {
 				tlines[0].length == 2,
 				"Thumb decode of movs");
 		}
+		// Top bar shows the disasm mode prefix (16/32/64, a32),
+		// tracking Ctrl+F1 (x86 size) and Shift+F1 (machine).
+		{
+			xiew::Editor pe2;
+			pe2.setViewport(16, 24);
+			check(pe2.openFile(samplePath + ".exe"),
+				"open PE for top bar mode");
+			check(pe2.topBarRight().rfind("64 PE ", 0) == 0,
+				"top bar shows 64 PE");
+			xiew::KeyEvent cf1b = key(xiew::Key::F1);
+			cf1b.ctrl = true;
+			pe2.handleKey(cf1b);
+			check(pe2.topBarRight().rfind("16 PE ", 0) == 0,
+				"Ctrl+F1 top bar shows 16 PE");
+			pe2.handleKey(cf1b);
+			check(pe2.topBarRight().rfind("32 PE ", 0) == 0,
+				"Ctrl+F1 top bar shows 32 PE");
+			xiew::KeyEvent sf1b = key(xiew::Key::F1);
+			sf1b.shift = true;
+			pe2.handleKey(sf1b);
+			check(pe2.topBarRight().rfind("a32 PE ", 0) == 0,
+				"Shift+F1 top bar shows a32 PE");
+		}
 		// Alt+F1 toggles VA / file-offset display.
 		xiew::KeyEvent af1 = key(xiew::Key::F1);
 		af1.alt = true;

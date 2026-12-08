@@ -1653,9 +1653,15 @@ std::string Editor::topBarRight() const {
 	if (!executable_.valid())
 		return modeName();
 	std::string fmt = formatName(executable_.format);
+	// Hiew prefixes the format with the current disasm mode:
+	// "16 PE .00400000", "32 PE …", "64 PE …", "a32 PE …" (ARM).
+	std::string modeTok = disasmArch_ == 2 ? "a64"
+		: disasmArch_ == 1 ? "a32"
+		: std::to_string(disasmMode_);
 	char buf[96];
 	uint64_t va = displayAddressForOffset(cursor_);
-	std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
+	std::snprintf(buf, sizeof(buf), "%s %s .%08llX", modeTok.c_str(),
+		fmt.c_str(),
 		static_cast<unsigned long long>(va));
 	std::string out = buf;
 	if (const SectionInfo* sec =
