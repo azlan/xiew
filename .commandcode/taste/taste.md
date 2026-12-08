@@ -1,0 +1,1 @@
+- Prefers periodic git commits during ongoing work rather than waiting until the end. Confidence: 0.8

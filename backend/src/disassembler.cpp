@@ -1,0 +1,141 @@
+// Capstone decoding through a small dynamically loaded ABI subset.
+// Capstone development headers are not required, and when the shared
+// library is unavailable every byte decodes as a ".byte" fallback.
+
+#include "xiew/disassembler.h"
+
+#include <cstdio>
+#include <cstring>
+
+#include <dlfcn.h>
+
+namespace xiew {
+
+struct Disassembler::Impl {
+	int unused = 0;
+};
+
+namespace {
+
+// Capstone 5 cs_insn layout (only the fields used here are named).
+struct CsInsn {
+	unsigned int id;
+	uint64_t address;
+	uint16_t size;
+	uint8_t bytes[24];
+	char mnemonic[32];
+	char op_str[160];
+	uint8_t detail;
+};
+
+constexpr int kArchX86 = 3;
+constexpr int kMode32 = 1 << 2;
+constexpr int kMode64 = 1 << 3;
+
+using CsOpenFn = int (*)(int arch, int mode, void** handle);
+using CsDisasmFn = size_t (*)(void* handle, const uint8_t* code,
+	size_t codeSize, uint64_t address, size_t count, CsInsn** insn);
+using CsCloseFn = int (*)(void** handle);
+using CsFreeFn = void (*)(CsInsn* insn, size_t count);
+
+struct CapstoneApi {
+	void* library = nullptr;
+	CsOpenFn open = nullptr;
+	CsDisasmFn disasm = nullptr;
+	CsCloseFn close = nullptr;
+	CsFreeFn freeInsn = nullptr;
+	bool ok = false;
+
+	mutable void* handle32 = nullptr;
+	mutable void* handle64 = nullptr;
+
+	void* handleFor(bool addr64) const {
+		void** slot = addr64 ? &handle64 : &handle32;
+		if (*slot)
+			return *slot;
+		void* handle = nullptr;
+		if (open && open(kArchX86, addr64 ? kMode64 : kMode32, &handle) == 0)
+			*slot = handle;
+		// A failed open leaves the slot null and the caller falls back.
+		return *slot;
+	}
+};
+
+CapstoneApi loadCapstone() {
+	CapstoneApi api;
+	const char* candidates[] = { "libcapstone.so.5", "libcapstone.so" };
+	for (const char* name : candidates) {
+		void* library = dlopen(name, RTLD_LAZY);
+		if (!library)
+			continue;
+		api.library = library;
+		api.open = reinterpret_cast<CsOpenFn>(dlsym(library, "cs_open"));
+		api.disasm = reinterpret_cast<CsDisasmFn>(dlsym(library, "cs_disasm"));
+		api.close = reinterpret_cast<CsCloseFn>(dlsym(library, "cs_close"));
+		api.freeInsn = reinterpret_cast<CsFreeFn>(dlsym(library, "cs_free"));
+		api.ok = api.open && api.disasm && api.close && api.freeInsn;
+		if (api.ok)
+			return api;
+		dlclose(library);
+		api = CapstoneApi();
+	}
+	return api;
+}
+
+const CapstoneApi& capstone() {
+	static const CapstoneApi api = loadCapstone();
+	return api;
+}
+
+Instruction byteFallback(uint8_t byte) {
+	Instruction instruction;
+	instruction.offset = 0;
+	instruction.size = 1;
+	instruction.mnemonic = ".byte";
+	char buffer[8];
+	std::snprintf(buffer, sizeof(buffer), "0x%02X",
+		static_cast<unsigned int>(byte));
+	instruction.operands = buffer;
+	instruction.valid = false;
+	return instruction;
+}
+
+} // namespace
+
+Disassembler::~Disassembler() {
+	delete impl_;
+}
+
+bool Disassembler::available() const {
+	return capstone().ok;
+}
+
+Instruction Disassembler::decodeAt(const uint8_t* code, size_t length,
+	uint64_t addr, bool addr64) const {
+	if (!code || length == 0)
+		return byteFallback(0);
+
+	const CapstoneApi& api = capstone();
+	if (!api.ok)
+		return byteFallback(code[0]);
+
+	void* handle = api.handleFor(addr64);
+	if (!handle)
+		return byteFallback(code[0]);
+
+	CsInsn* insns = nullptr;
+	size_t count = api.disasm(handle, code, length, addr, 1, &insns);
+	if (count == 0 || !insns)
+		return byteFallback(code[0]);
+
+	Instruction instruction;
+	instruction.offset = 0;
+	instruction.size = insns[0].size > 0 ? insns[0].size : 1;
+	instruction.mnemonic = insns[0].mnemonic;
+	instruction.operands = insns[0].op_str;
+	instruction.valid = true;
+	api.freeInsn(insns, count);
+	return instruction;
+}
+
+} // namespace xiew

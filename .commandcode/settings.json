@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Shell(ls -la; echo ---; pkg-config --modversion cairo wayland-client xkbcommon 2>&1; echo ---; which capstone-disasm objdump; pkg-config --modversion capstone 2>&1; ls /usr/include/capstone 2>&1 | head)",
+      "Shell(echo \"WAYLAND_DISPLAY=$WAYLAND_DISPLAY XDG_SESSION=$XDG_SESSION_TYPE\"; which wayland-scanner g++ gcc; pkg-config --variable=pkgdatadir wayland-protocols; ls $(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/ $(pkg-config --variable=pkgdatadir wayland-protocols)/unstable/xdg-decoration/ 2>&1; ldconfig -p | grep -iE 'capstone|zydis|udis|distorm' || echo \"no disasm libs\")",
+      "Shell(strings:*)",
+      "Shell(find:*)",
+      "Shell(grep:*)",
+      "Shell(ls:*)",
+      "Shell(rpm:*)",
+      "Shell(dpkg:*)"
+    ],
+    "deny": [],
+    "defaultMode": "default"
+  }
+}

@@ -1,0 +1,653 @@
+// xiew -- Wayland frontend.
+//
+// This file is the only platform-specific part of xiew besides wlgui: it
+// translates wlgui keyboard/pointer events into the backend's neutral
+// KeyEvents, derives the backend viewport geometry from the window size,
+// and draws the Hiew-style screen with Cairo. All editing behavior lives
+// in backend/ (see backend/include/xiew/editor.h), so a future Windows
+// frontend can reuse the backend unchanged.
+//
+// The look deliberately echoes the DOS original: a blue full-screen
+// editing area, an offset ruler, hex bytes grouped in fours, an ASCII
+// pane on the right, a cyan status line, and pop-up dialogs. The window
+// is client-decorated with a small dark title bar (wlgui draws it only
+// when the compositor does not provide server-side decorations).
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include <cairo.h>
+
+#include "wlgui/wlgui.h"
+#include "xiew/editor.h"
+
+namespace {
+
+using xiew::Dialog;
+using xiew::Editor;
+using xiew::Key;
+using xiew::KeyEvent;
+using xiew::LineView;
+using xiew::Mode;
+
+// --- geometry ------------------------------------------------------------
+// Fixed metrics so DOS-style rows stay aligned at any window size. The
+// backend viewport (bytes per row / visible rows) is derived from these.
+
+constexpr int kFontSize = 15;
+constexpr int kCellW = 11; // monospace advance, tuned below with real metrics
+constexpr int kRowH = 20;
+
+constexpr int kTitleH = WGUI_TITLE_BAR_HEIGHT;
+constexpr int kTopBarH = 22;
+constexpr int kRulerH = 22;
+constexpr int kStatusH = 24;
+constexpr int kMarginX = 12;
+
+constexpr double kBlueR = 0.00, kBlueG = 0.00, kBlueB = 0.66;
+constexpr double kCursorR = 0.00, kCursorG = 0.66, kCursorB = 0.66;
+constexpr double kFgR = 1.00, kFgG = 1.00, kFgB = 1.00;
+constexpr double kOffR = 0.55, kOffG = 0.85, kOffB = 1.00;
+constexpr double kSelR = 0.00, kSelG = 0.45, kSelB = 0.85;
+constexpr double kBarR = 0.66, kBarG = 0.00, kBarB = 0.00;
+
+struct App {
+	wgui_window* window = nullptr;
+	Editor editor;
+	std::string initialPath;
+	bool minimizeOnClose = false;
+	float cellW = kCellW;
+	float cellH = kRowH;
+	int bytesPerRow = 16;
+	int visibleRows = 24;
+	int width = 0;
+	int height = 0;
+};
+
+char asciiGlyph(uint8_t byte) {
+	return byte >= 0x20 && byte < 0x7f ? static_cast<char>(byte) : '.';
+}
+
+char hexDigitChar(unsigned int nibble) {
+	return nibble < 10 ? static_cast<char>('0' + nibble)
+		: static_cast<char>('A' + nibble - 10);
+}
+
+void drawText(cairo_t* cr, double x, double y, const std::string& text,
+	double r, double g, double b) {
+	cairo_set_source_rgb(cr, r, g, b);
+	cairo_move_to(cr, x, y);
+	cairo_show_text(cr, text.c_str());
+}
+
+void fillRect(cairo_t* cr, double x, double y, double w, double h,
+	double r, double g, double b) {
+	cairo_set_source_rgb(cr, r, g, b);
+	cairo_rectangle(cr, x, y, w, h);
+	cairo_fill(cr);
+}
+
+void measureCell(App& app, cairo_t* cr) {
+	cairo_select_font_face(cr, "monospace", CAIRO_FONT_SLANT_NORMAL,
+		CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, kFontSize);
+	cairo_text_extents_t extents;
+	cairo_text_extents(cr, "M", &extents);
+	if (extents.x_advance > 1)
+		app.cellW = static_cast<float>(extents.x_advance);
+	app.cellH = kRowH;
+}
+
+struct Layout {
+	// Content band between the top bar and the status line.
+	int editTop = 0;
+	int editHeight = 0;
+	int rulerY = 0;
+	int firstRowY = 0;
+
+	// Column starts (in cells, converted to pixels at draw time).
+	float offsetX = 0;
+	float hexX = 0;
+	float asciiX = 0;
+	float disasmX = 0;
+
+	int bytesPerRow = 16;
+	int visibleRows = 24;
+};
+
+float hexCellX(const Layout& layout, int column) {
+	// Two hex digits plus a space, with an extra gap every 4 bytes.
+	int cells = column * 3 + column / 4;
+	return layout.hexX + static_cast<float>(cells);
+}
+
+int offsetColumnWidth(const App& app) {
+	// Offset field shows 8 hex digits (DOS style).
+	(void)app;
+	return 8;
+}
+
+Layout computeLayout(const App& app) {
+	Layout layout;
+	int top = kTitleH + kTopBarH;
+	layout.editTop = top;
+	layout.rulerY = top;
+	layout.firstRowY = top + kRulerH;
+	int editBottom = app.height - kStatusH;
+	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
+
+	layout.offsetX = static_cast<float>(kMarginX);
+	int offsetCells = offsetColumnWidth(app);
+	layout.hexX = layout.offsetX + offsetCells + 2;
+
+	// Bytes per row: fit "offset + hex + ascii" into the width using the
+	// classic 16 with wide windows, fewer when narrow.
+	float availableCells = (app.width - kMarginX * 2) / app.cellW;
+	int best = 8;
+	for (int candidate = 8; candidate <= 48; candidate += 4) {
+		float needed = (layout.hexX / app.cellW) +
+			candidate * 3 + (candidate - 1) / 4 + 2 + candidate;
+		if (needed <= availableCells)
+			best = candidate;
+	}
+	layout.bytesPerRow = best;
+
+	int hexCells = best * 3 + (best - 1) / 4;
+	layout.asciiX = layout.hexX + hexCells + 2;
+	layout.disasmX = layout.offsetX + offsetCells + 2;
+
+	layout.visibleRows = layout.editHeight / kRowH;
+	if (layout.visibleRows < 0)
+		layout.visibleRows = 0;
+	return layout;
+}
+
+void syncViewport(App& app) {
+	Layout layout = computeLayout(app);
+	app.bytesPerRow = layout.bytesPerRow;
+	app.visibleRows = layout.visibleRows;
+	app.editor.setViewport(layout.bytesPerRow, layout.visibleRows);
+}
+
+// --- drawing -------------------------------------------------------------
+
+void drawTopBar(App& app, cairo_t* cr, const Layout& layout) {
+	int y = kTitleH;
+	fillRect(cr, 0, y, app.width, kTopBarH, kBarR, kBarG, kBarB);
+	std::string left = " xiew  Hex Editor";
+	std::string modeText = app.editor.modeName();
+	if (app.editor.mode() == Mode::Disasm)
+		modeText += std::string(" (") + app.editor.archName() + ")";
+	std::string right = modeText + " ";
+	drawText(cr, 0, y + kTopBarH - 6, left, 1, 1, 1);
+	cairo_text_extents_t extents;
+	cairo_text_extents(cr, right.c_str(), &extents);
+	drawText(cr, app.width - extents.x_advance - 8, y + kTopBarH - 6,
+		right, 1, 1, 1);
+	(void)layout;
+}
+
+void drawRuler(App& app, cairo_t* cr, const Layout& layout) {
+	int y = layout.rulerY;
+	fillRect(cr, 0, y, app.width, kRulerH, 0.0, 0.45, 0.55);
+	std::string label = "Offset";
+	drawText(cr, layout.offsetX * app.cellW, y + kRulerH - 6, label,
+		kOffR, kOffG, kOffB);
+
+	if (app.editor.mode() == Mode::Disasm) {
+		drawText(cr, layout.disasmX * app.cellW, y + kRulerH - 6,
+			"Disassembly", kOffR, kOffG, kOffB);
+		return;
+	}
+
+	// Column numbers over each hex byte (units digit), DOS style.
+	for (int i = 0; i < layout.bytesPerRow; ++i) {
+		float x = hexCellX(layout, i) * app.cellW;
+		char digit = hexDigitChar(static_cast<unsigned int>(i) & 0xF);
+		std::string s(1, digit);
+		drawText(cr, x, y + kRulerH - 6, s, kOffR, kOffG, kOffB);
+	}
+	std::string asciiLabel = "ASCII";
+	drawText(cr, layout.asciiX * app.cellW, y + kRulerH - 6, asciiLabel,
+		kOffR, kOffG, kOffB);
+}
+
+void drawRows(App& app, cairo_t* cr, const Layout& layout) {
+	std::vector<LineView> lines = app.editor.visibleLines();
+	size_t cursor = app.editor.cursorOffset();
+	bool asciiFocus = app.editor.asciiFocus();
+	Mode mode = app.editor.mode();
+
+	for (size_t row = 0; row < lines.size(); ++row) {
+		const LineView& line = lines[row];
+		int rowY = layout.firstRowY + static_cast<int>(row) * kRowH;
+		int rowBottom = rowY + kRowH;
+
+		// Selection background across the active pane.
+		auto paintSelection = [&](float x0, float x1) {
+			fillRect(cr, x0, rowY + 1, (x1 - x0) * app.cellW, kRowH - 2,
+				kSelR, kSelG, kSelB);
+		};
+
+		// Offset.
+		char offsetText[16];
+		std::snprintf(offsetText, sizeof(offsetText), "%08llX",
+			static_cast<unsigned long long>(line.offset));
+		drawText(cr, layout.offsetX * app.cellW, rowBottom - 5,
+			offsetText, kOffR, kOffG, kOffB);
+
+		if (mode == Mode::Disasm) {
+			bool selected = app.editor.isSelected(
+				static_cast<size_t>(line.offset));
+			if (selected || static_cast<size_t>(line.offset) == cursor) {
+				paintSelection(layout.disasmX, layout.disasmX + 40);
+			}
+			std::string text = line.disasm;
+			drawText(cr, layout.disasmX * app.cellW, rowBottom - 5,
+				text, kFgR, kFgG, kFgB);
+			continue;
+		}
+
+		// Hex pane.
+		for (size_t i = 0; i < line.length; ++i) {
+			size_t offset = static_cast<size_t>(line.offset) + i;
+			float cellX = hexCellX(layout, static_cast<int>(i));
+			bool isCursor = offset == cursor;
+			if (isCursor) {
+				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
+					app.cellW * 3 - 1, kRowH - 2,
+					kCursorR, kCursorG, kCursorB);
+			} else if (app.editor.isSelected(offset)) {
+				paintSelection(cellX, cellX + 3);
+			}
+			uint8_t byte = app.editor.byteAt(offset);
+			char text[3] = { hexDigitChar(byte >> 4),
+				hexDigitChar(byte & 0xF), '\0' };
+			drawText(cr, cellX * app.cellW, rowBottom - 5, text,
+				kFgR, kFgG, kFgB);
+		}
+
+		// ASCII pane.
+		for (size_t i = 0; i < line.length; ++i) {
+			size_t offset = static_cast<size_t>(line.offset) + i;
+			float cellX = layout.asciiX + static_cast<float>(i);
+			bool isCursor = offset == cursor;
+			if (isCursor && mode != Mode::Disasm) {
+				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
+					app.cellW + 1, kRowH - 2,
+					kCursorR, kCursorG, kCursorB);
+			} else if (app.editor.isSelected(offset)) {
+				paintSelection(cellX, cellX + 1);
+			}
+			char glyph[2] = { asciiGlyph(app.editor.byteAt(offset)), '\0' };
+			drawText(cr, cellX * app.cellW, rowBottom - 5, glyph,
+				kFgR, kFgG, kFgB);
+		}
+		(void)asciiFocus;
+	}
+
+	if (app.editor.size() == 0) {
+		std::string message = app.initialPath.empty()
+			? "[no file loaded - pass a path: xiew <file>]"
+			: "[empty file]";
+		drawText(cr, layout.offsetX * app.cellW,
+			layout.firstRowY + kRowH - 5, message, kFgR, kFgG, kFgB);
+	}
+}
+
+void drawStatus(App& app, cairo_t* cr) {
+	int y = app.height - kStatusH;
+	fillRect(cr, 0, y, app.width, kStatusH, 0.0, 0.45, 0.55);
+	std::string text = app.editor.message().empty()
+		? app.editor.statusLine()
+		: app.editor.message();
+	drawText(cr, 6, y + kStatusH - 7, text, 1, 1, 0);
+	(void)app;
+}
+
+void drawDialog(App& app, cairo_t* cr) {
+	Dialog dialog = app.editor.dialog();
+	if (dialog == Dialog::None)
+		return;
+
+	std::string title = app.editor.dialogTitle();
+	std::string body = app.editor.dialogText();
+	bool isTextDialog = dialog == Dialog::Message || dialog == Dialog::Help;
+
+	int boxW, boxH;
+	if (isTextDialog) {
+		boxW = std::min(app.width - 40, 640);
+		boxH = std::min(app.height - 80, 420);
+	} else {
+		boxW = std::min(app.width - 40, 520);
+		boxH = dialog == Dialog::Quit ? 110 : 120;
+	}
+	int boxX = std::max(0, (app.width - boxW) / 2);
+	int boxY = std::max(0, (app.height - boxH) / 2);
+
+	// Dim the editor behind the dialog.
+	fillRect(cr, 0, 0, app.width, app.height, 0, 0, 0);
+
+	// Box with a maroon title strip, DOS style.
+	fillRect(cr, boxX, boxY, boxW, boxH, 0.0, 0.0, 0.72);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_set_line_width(cr, 1);
+	cairo_rectangle(cr, boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+	cairo_stroke(cr);
+	fillRect(cr, boxX + 1, boxY + 1, boxW - 2, 24, kBarR, kBarG, kBarB);
+	drawText(cr, boxX + 8, boxY + 19, title, 1, 1, 1);
+
+	int textY = boxY + 48;
+	if (dialog == Dialog::Quit) {
+		std::string text = "Save changes before quitting? (Y/N)";
+		drawText(cr, boxX + 10, textY, text, kFgR, kFgG, kFgB);
+		return;
+	}
+	if (isTextDialog) {
+		// body holds '\n'-separated lines.
+		size_t start = 0;
+		int lineY = textY;
+		while (start <= body.size() && lineY < boxY + boxH - 8) {
+			size_t nl = body.find('\n', start);
+			std::string lineText = body.substr(start,
+				nl == std::string::npos ? std::string::npos : nl - start);
+			drawText(cr, boxX + 10, lineY, lineText, kFgR, kFgG, kFgB);
+			lineY += kRowH;
+			if (nl == std::string::npos)
+				break;
+			start = nl + 1;
+		}
+		drawText(cr, boxX + 10, boxY + boxH - 10,
+			"Press any key to close", kOffR, kOffG, kOffB);
+		return;
+	}
+
+	std::string prompt = app.editor.dialogPrompt();
+	drawText(cr, boxX + 10, textY, prompt, kFgR, kFgG, kFgB);
+	std::string input = app.editor.dialogInput();
+	int inputY = textY + kRowH + 4;
+	drawText(cr, boxX + 10, inputY, input, 1, 1, 0);
+	// Block cursor after the input text.
+	cairo_text_extents_t extents;
+	cairo_text_extents(cr, input.c_str(), &extents);
+	double cursorX = boxX + 10 + extents.x_advance;
+	fillRect(cr, cursorX, inputY - kFontSize + 2, app.cellW,
+		kRowH - 4, 1, 1, 0);
+}
+
+void onDraw(cairo_t* cr, int width, int height, void* userdata) {
+	App& app = *static_cast<App*>(userdata);
+	app.width = width;
+	app.height = height;
+	measureCell(app, cr);
+	syncViewport(app);
+	Layout layout = computeLayout(app);
+
+	fillRect(cr, 0, 0, width, height, kBlueR, kBlueG, kBlueB);
+
+	cairo_select_font_face(cr, "monospace", CAIRO_FONT_SLANT_NORMAL,
+		CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, kFontSize);
+
+	// Client-side title bar (a no-op when the compositor decorates).
+	wgui_rect titleRect = { 0, 0, width, kTitleH };
+	// wgui_title_bar needs a wgui_ui; we drive input through plain
+	// callbacks instead, so replicate its look only when undecorated.
+	if (app.window && !wgui_window_server_decorated(app.window)) {
+		fillRect(cr, 0, 0, width, kTitleH, 0.16, 0.16, 0.18);
+		std::string title = app.editor.titleText();
+		cairo_text_extents_t extents;
+		cairo_text_extents(cr, title.c_str(), &extents);
+		drawText(cr, (width - extents.width) / 2.0 - extents.x_bearing,
+			23, title, 1, 1, 1);
+	}
+	(void)titleRect;
+
+	drawTopBar(app, cr, layout);
+	drawRuler(app, cr, layout);
+	drawRows(app, cr, layout);
+	drawStatus(app, cr);
+	drawDialog(app, cr);
+}
+
+// --- input translation ---------------------------------------------------
+//
+// wlgui's raw callbacks (not wgui_ui widgets) keep every key flowing to the
+// backend controller; the frontend simply translates shapes.
+
+KeyEvent translateKey(const wgui_key_event* event) {
+	KeyEvent out;
+	out.pressed = event->pressed;
+	out.ctrl = event->ctrl;
+	out.shift = event->shift;
+	out.alt = event->alt;
+	out.super = event->super;
+	switch (event->key) {
+	case WGUI_KEY_TEXT: {
+		out.key = Key::Char;
+		out.ch = 0;
+		if (event->text && event->text[0]) {
+			// Decode one UTF-8 code point (test inputs are ASCII, but
+			// keep this correct for real keyboard layouts).
+			const unsigned char* s =
+				reinterpret_cast<const unsigned char*>(event->text);
+			if ((s[0] & 0x80) == 0)
+				out.ch = s[0];
+			else if ((s[0] & 0xE0) == 0xC0 && s[1])
+				out.ch = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+			else if ((s[0] & 0xF0) == 0xE0 && s[1] && s[2])
+				out.ch = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) |
+					(s[2] & 0x3F);
+			else if ((s[0] & 0xF8) == 0xF0 && s[1] && s[2] && s[3])
+				out.ch = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
+					((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+		}
+		break;
+	}
+	case WGUI_KEY_BACKSPACE: out.key = Key::Backspace; break;
+	case WGUI_KEY_DELETE: out.key = Key::Delete; break;
+	case WGUI_KEY_LEFT: out.key = Key::Left; break;
+	case WGUI_KEY_RIGHT: out.key = Key::Right; break;
+	case WGUI_KEY_UP: out.key = Key::Up; break;
+	case WGUI_KEY_DOWN: out.key = Key::Down; break;
+	case WGUI_KEY_HOME: out.key = Key::Home; break;
+	case WGUI_KEY_END: out.key = Key::End; break;
+	case WGUI_KEY_PAGE_UP: out.key = Key::PageUp; break;
+	case WGUI_KEY_PAGE_DOWN: out.key = Key::PageDown; break;
+	case WGUI_KEY_INSERT: out.key = Key::Insert; break;
+	case WGUI_KEY_ESCAPE: out.key = Key::Escape; break;
+	case WGUI_KEY_ENTER: out.key = Key::Enter; break;
+	case WGUI_KEY_TAB: out.key = Key::Tab; break;
+	case WGUI_KEY_F1: out.key = Key::F1; break;
+	case WGUI_KEY_F2: out.key = Key::F2; break;
+	case WGUI_KEY_F3: out.key = Key::F3; break;
+	case WGUI_KEY_F4: out.key = Key::F4; break;
+	case WGUI_KEY_F5: out.key = Key::F5; break;
+	case WGUI_KEY_F6: out.key = Key::F6; break;
+	case WGUI_KEY_F7: out.key = Key::F7; break;
+	case WGUI_KEY_F8: out.key = Key::F8; break;
+	case WGUI_KEY_F9: out.key = Key::F9; break;
+	case WGUI_KEY_F10: out.key = Key::F10; break;
+	case WGUI_KEY_F11: out.key = Key::F11; break;
+	case WGUI_KEY_F12: out.key = Key::F12; break;
+	default: out.key = Key::Other; break;
+	}
+	return out;
+}
+
+void finishEvent(App& app) {
+	if (auto text = app.editor.takeClipboardRequest())
+		wgui_window_set_clipboard(app.window, text->c_str());
+	if (app.editor.quitRequested())
+		wgui_window_close(app.window);
+	else
+		wgui_window_request_redraw(app.window);
+}
+
+void onKey(const wgui_key_event* event, void* userdata) {
+	App& app = *static_cast<App*>(userdata);
+	if (!event->pressed)
+		return;
+	KeyEvent translated = translateKey(event);
+	// Ctrl+C arrives as Char 'c' with ctrl from xkbcommon; some layouts
+	// report the raw control byte instead, so accept both.
+	if (translated.key == Key::Char && translated.ch >= 1 && translated.ch <= 26) {
+		translated.ch = static_cast<char32_t>('a' + translated.ch - 1);
+		translated.ctrl = true;
+	}
+	app.editor.handleKey(translated);
+	finishEvent(app);
+}
+
+// Map a pointer position to a document offset (hex/text) or pass the row
+// (disasm). Returns false when the click misses the editing area.
+bool pointerToOffset(App& app, int x, int y, size_t* offset, bool* ascii,
+	int* row) {
+	Layout layout = computeLayout(app);
+	if (y < layout.firstRowY)
+		return false;
+	int rowIndex = (y - layout.firstRowY) / kRowH;
+	if (rowIndex < 0 || rowIndex >= layout.visibleRows)
+		return false;
+	if (row)
+		*row = rowIndex;
+
+	std::vector<LineView> lines = app.editor.visibleLines();
+	if (rowIndex >= static_cast<int>(lines.size()))
+		return false;
+	const LineView& line = lines[static_cast<size_t>(rowIndex)];
+
+	if (app.editor.mode() == Mode::Disasm) {
+		if (offset)
+			*offset = static_cast<size_t>(line.offset);
+		return true;
+	}
+
+	float cellX = static_cast<float>(x) / app.cellW;
+	if (ascii)
+		*ascii = cellX >= layout.asciiX;
+	// Column from the hex pane geometry; clicking the ascii pane maps by
+	// its own cell index.
+	int column;
+	if (cellX >= layout.asciiX) {
+		column = static_cast<int>(cellX - layout.asciiX);
+	} else {
+		column = 0;
+		if (cellX >= layout.hexX) {
+			float rel = cellX - layout.hexX;
+			// invert hexCellX: 3 cells per byte + 1 extra every 4 bytes
+			int bytes = static_cast<int>(rel / 3.0f);
+			while (bytes > 0 && hexCellX(layout, bytes) > cellX)
+				--bytes;
+			while (hexCellX(layout, bytes + 1) <= cellX)
+				++bytes;
+			column = bytes;
+		} else {
+			return true; // offset gutter: keep the row, same column 0
+		}
+	}
+	if (column < 0)
+		column = 0;
+	if (offset) {
+		size_t candidate = static_cast<size_t>(line.offset) +
+			static_cast<size_t>(column);
+		if (candidate >= app.editor.size())
+			candidate = app.editor.size() ? app.editor.size() - 1 : 0;
+		*offset = candidate;
+	}
+	return true;
+}
+
+void onPointerButton(const wgui_pointer_event* event, void* userdata) {
+	App& app = *static_cast<App*>(userdata);
+
+	if (event->wheel != 0) {
+		int delta = event->wheel > 0 ? 1 : -1;
+		int notches = std::abs(event->wheel) / 120;
+		if (notches == 0)
+			notches = 1;
+		app.editor.scrollLines(delta * notches * 3);
+		wgui_window_request_redraw(app.window);
+		return;
+	}
+	if (!event->pressed || event->button != WGUI_MOUSE_LEFT)
+		return;
+
+	// Title-bar buttons when client-decorated (classic wlgui layout:
+	// three 40px targets at the right edge ending in the close box).
+	if (app.window && !wgui_window_server_decorated(app.window) &&
+		event->y < kTitleH) {
+		int closeX = app.width - 40;
+		int maxX = closeX - 40;
+		int minX = maxX - 40;
+		if (event->x >= closeX)
+			wgui_window_request_redraw(app.window), wgui_window_close(app.window);
+		else if (event->x >= maxX)
+			wgui_window_toggle_maximize(app.window);
+		else if (event->x >= minX)
+			wgui_window_minimize(app.window);
+		else
+			wgui_window_move(app.window, event->serial);
+		return;
+	}
+
+	size_t offset = app.editor.cursorOffset();
+	bool ascii = app.editor.asciiFocus();
+	int row = -1;
+	if (!pointerToOffset(app, event->x, event->y, &offset, &ascii, &row))
+		return;
+	if (app.editor.mode() == Mode::Disasm) {
+		app.editor.setCursorRow(row);
+	} else {
+		app.editor.setCursorOffset(offset);
+		app.editor.setAsciiFocus(ascii);
+	}
+	wgui_window_request_redraw(app.window);
+}
+
+void onClose(void* userdata) {
+	(void)userdata;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	App app;
+	if (argc > 1)
+		app.initialPath = argv[1];
+
+	if (!app.initialPath.empty() && !app.editor.openFile(app.initialPath)) {
+		std::fprintf(stderr, "xiew: cannot open %s\n",
+			app.initialPath.c_str());
+		return 1;
+	}
+
+	wgui_window_options options;
+	wgui_window_options_init(&options);
+	options.title = "xiew";
+	options.width = 1024;
+	options.height = 640;
+	options.request_server_decoration = false;
+
+	app.window = wgui_window_create(&options);
+	if (!app.window) {
+		std::fprintf(stderr, "xiew: %s\n", wgui_last_error());
+		return 1;
+	}
+
+	wgui_callbacks callbacks = {};
+	callbacks.draw = onDraw;
+	callbacks.key = onKey;
+	callbacks.pointer_button = onPointerButton;
+	callbacks.close = onClose;
+	wgui_window_set_callbacks(app.window, &callbacks, &app);
+	wgui_window_set_title(app.window, app.editor.titleText().c_str());
+
+	int result = wgui_window_run(app.window);
+	wgui_window_destroy(app.window);
+	return result;
+}
