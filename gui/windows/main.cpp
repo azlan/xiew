@@ -1,0 +1,1096 @@
+// xiew -- Windows (Win32) frontend.
+//
+// Pure Windows API (GDI) frontend: translates Win32 keyboard/pointer
+// messages into backend KeyEvents, derives the backend viewport
+// geometry from the client area, and draws the Hiew-style screen with
+// GDI. All editing behavior lives in backend/ (the same backend the
+// Wayland frontend drives), so this file is the only Windows-specific
+// part besides the backend's Win32 Capstone loading.
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "xiew/editor.h"
+
+namespace {
+
+using xiew::Dialog;
+using xiew::Editor;
+using xiew::Key;
+using xiew::KeyEvent;
+using xiew::LineView;
+using xiew::Mode;
+
+// --- geometry ------------------------------------------------------------
+
+constexpr int kFontPx = -16;
+constexpr int kTopBarH = 22;
+constexpr int kRulerH = 22;
+constexpr int kStatusH = 24;
+constexpr int kMarginX = 12;
+
+constexpr COLORREF kBlue = RGB(0, 0, 168);
+constexpr COLORREF kCursor = RGB(0, 168, 168);
+constexpr COLORREF kFg = RGB(255, 255, 255);
+constexpr COLORREF kOff = RGB(140, 217, 255);
+constexpr COLORREF kSel = RGB(0, 115, 217);
+constexpr COLORREF kBar = RGB(168, 0, 0);
+constexpr COLORREF kStatusBg = RGB(0, 115, 140);
+constexpr COLORREF kKeyActive = RGB(0, 153, 153);
+constexpr double kBlockPalette[16][3] = {
+	{ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.66 }, { 0.0, 0.66, 0.0 },
+	{ 0.0, 0.66, 0.66 }, { 0.66, 0.0, 0.0 }, { 0.66, 0.0, 0.66 },
+	{ 0.66, 0.33, 0.0 }, { 0.75, 0.75, 0.75 }, { 0.33, 0.33, 0.33 },
+	{ 0.0, 0.0, 1.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 1.0, 1.0 },
+	{ 1.0, 0.0, 0.0 }, { 1.0, 0.0, 1.0 }, { 1.0, 1.0, 0.0 },
+	{ 1.0, 1.0, 1.0 },
+};
+
+struct App {
+	HWND hwnd = nullptr;
+	Editor editor;
+	std::string initialPath;
+	std::vector<std::string> argFiles;
+	HFONT font = nullptr;
+	int fontHeight = 16;
+	float cellW = 11;
+	int rowH = 20;
+	int bytesPerRow = 16;
+	int visibleRows = 24;
+	int width = 0;
+	int height = 0;
+	uint64_t lastClickMs = 0;
+	int lastClickX = 0;
+	int lastClickY = 0;
+	std::string lastTitle;
+};
+
+App g_app;
+
+char hexDigitChar(unsigned int nibble) {
+	return nibble < 10 ? static_cast<char>('0' + nibble)
+		: static_cast<char>('A' + nibble - 10);
+}
+
+std::wstring utf8ToWide(const std::string& s) {
+	if (s.empty())
+		return std::wstring();
+	int n = MultiByteToWideChar(CP_UTF8, 0, s.data(),
+		static_cast<int>(s.size()), nullptr, 0);
+	if (n <= 0)
+		return std::wstring();
+	std::wstring out(static_cast<size_t>(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()),
+		out.data(), n);
+	return out;
+}
+
+// y is a baseline, matching the Cairo frontend's drawText convention.
+void drawText(HDC dc, int x, int yBaseline, const std::string& text,
+	COLORREF color) {
+	SetTextColor(dc, color);
+	SetBkMode(dc, TRANSPARENT);
+	std::wstring w = utf8ToWide(text);
+	TextOutW(dc, x, yBaseline - g_app.fontHeight, w.c_str(),
+		static_cast<int>(w.size()));
+}
+
+float textWidth(HDC dc, const std::string& text) {
+	std::wstring w = utf8ToWide(text);
+	SIZE sz{};
+	if (GetTextExtentPoint32W(dc, w.c_str(), static_cast<int>(w.size()), &sz))
+		return static_cast<float>(sz.cx);
+	return static_cast<float>(text.size()) * g_app.cellW;
+}
+
+void fillRect(HDC dc, int x, int y, int w, int h, COLORREF color) {
+	HBRUSH brush = CreateSolidBrush(color);
+	RECT rc{ x, y, x + w, y + h };
+	FillRect(dc, &rc, brush);
+	DeleteObject(brush);
+}
+
+COLORREF blockColorRef(int idx) {
+	const double* c = kBlockPalette[std::max(0, std::min(15, idx))];
+	return RGB(static_cast<int>(c[0] * 255), static_cast<int>(c[1] * 255),
+		static_cast<int>(c[2] * 255));
+}
+
+struct Layout {
+	int editTop = 0;
+	int editHeight = 0;
+	int rulerY = 0;
+	int firstRowY = 0;
+	float offsetX = 0;
+	float hexX = 0;
+	float asciiX = 0;
+	float textX = 0;
+	float disasmX = 0;
+	int bytesPerRow = 16;
+	int textBytesPerRow = 16;
+	int visibleRows = 24;
+};
+
+float hexCellX(const Layout& layout, int column) {
+	int cells = column * 3 + column / 4;
+	return layout.hexX + static_cast<float>(cells);
+}
+
+int offsetColumnWidth(const App& app) {
+	if (!app.editor.hasExecutable())
+		return 8;
+	uint64_t maxVa = app.editor.executable().imageBase +
+		static_cast<uint64_t>(app.editor.size());
+	maxVa = std::max(maxVa, app.editor.executable().entryPoint);
+	int digits = 1;
+	for (uint64_t v = maxVa; v; v >>= 4)
+		++digits;
+	return std::max(8, digits);
+}
+
+Layout computeLayout(const App& app) {
+	Layout layout;
+	int top = kTopBarH;
+	layout.editTop = top;
+	layout.rulerY = top;
+	int rulerH = app.editor.mode() == Mode::Hex ? 0 : kRulerH;
+	layout.firstRowY = top + rulerH;
+	int editBottom = app.height - kStatusH;
+	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
+	float cellW = app.cellW > 0 ? app.cellW : 11.0f;
+	layout.offsetX = static_cast<float>(kMarginX) / cellW;
+	int offsetCells = offsetColumnWidth(app);
+	layout.hexX = layout.offsetX + offsetCells + 2;
+	float availableCells =
+		std::max(0.0f, (app.width - kMarginX) / cellW);
+	int best = 8;
+	for (int candidate = 8; candidate <= 48; candidate += 4) {
+		float needed = layout.hexX +
+			candidate * 3 + (candidate - 1) / 4 + 2 + candidate;
+		if (needed <= availableCells)
+			best = candidate;
+	}
+	layout.bytesPerRow = best;
+	int hexCells = best * 3 + (best - 1) / 4;
+	layout.asciiX = layout.hexX + hexCells + 2;
+	layout.disasmX = layout.offsetX + offsetCells + 2;
+	layout.textX = layout.hexX;
+	{
+		int fit = static_cast<int>(availableCells - layout.textX);
+		layout.textBytesPerRow = fit < 8 ? 8 : fit;
+	}
+	layout.visibleRows = layout.editHeight / std::max(1, g_app.rowH);
+	if (layout.visibleRows < 0)
+		layout.visibleRows = 0;
+	return layout;
+}
+
+void syncViewport(App& app) {
+	Layout layout = computeLayout(app);
+	app.bytesPerRow = app.editor.mode() == Mode::Text
+		? layout.textBytesPerRow
+		: layout.bytesPerRow;
+	app.visibleRows = layout.visibleRows;
+	app.editor.setViewport(app.bytesPerRow, layout.visibleRows);
+}
+
+// --- drawing -------------------------------------------------------------
+
+void drawTopBar(App& app, HDC dc, const Layout& layout) {
+	int y = 0;
+	bool hasFile = app.editor.size() > 0;
+	COLORREF bg = hasFile ? RGB(191, 191, 191) : kBar;
+	COLORREF fg = hasFile ? RGB(0, 0, 0) : kFg;
+	fillRect(dc, 0, y, app.width, kTopBarH, bg);
+	std::string left = app.editor.topBarLeft();
+	std::string right = app.editor.topBarRight();
+	if (app.editor.mode() == Mode::Disasm && !app.editor.hasExecutable())
+		right += std::string(" (") + app.editor.archName() + ")";
+	right += " ";
+	drawText(dc, 0, y + kTopBarH - 6, left, fg);
+	float rw = textWidth(dc, right);
+	drawText(dc, static_cast<int>(app.width - rw - 8), y + kTopBarH - 6,
+		right, fg);
+	(void)layout;
+}
+
+void drawRuler(App& app, HDC dc, const Layout& layout) {
+	if (app.editor.mode() == Mode::Hex)
+		return;
+	int y = layout.rulerY;
+	fillRect(dc, 0, y, app.width, kRulerH, RGB(0, 115, 140));
+	if (app.editor.mode() == Mode::Disasm) {
+		drawText(dc, static_cast<int>(layout.disasmX * app.cellW),
+			y + kRulerH - 6, "Disassembly", kOff);
+		return;
+	}
+	drawText(dc, static_cast<int>(layout.textX * app.cellW),
+		y + kRulerH - 6, "Text", kOff);
+}
+
+void drawRows(App& app, HDC dc, const Layout& layout) {
+	std::vector<LineView> lines = app.editor.visibleLines();
+	size_t cursor = app.editor.cursorOffset();
+	Mode mode = app.editor.mode();
+	int rowH = app.rowH;
+	size_t hexColCells = 0;
+	if (mode == Mode::Disasm) {
+		for (const auto& l : lines)
+			hexColCells = std::max(hexColCells, l.opcodes.size());
+		hexColCells += 2 + static_cast<size_t>(
+			app.editor.disasmOpcodePad());
+		if (hexColCells < 8)
+			hexColCells = 8;
+	}
+
+	for (size_t row = 0; row < lines.size(); ++row) {
+		const LineView& line = lines[row];
+		int rowY = layout.firstRowY + static_cast<int>(row) * rowH;
+		int rowBottom = rowY + rowH;
+		auto paintSelection = [&](float x0, float x1) {
+			fillRect(dc, static_cast<int>(x0 * app.cellW), rowY + 1,
+				static_cast<int>((x1 - x0) * app.cellW), rowH - 2, kSel);
+		};
+		auto colorAt = [&](size_t i) -> int {
+			return i < line.colors.size() ? line.colors[i] : -1;
+		};
+
+		char offsetText[24];
+		if (app.editor.hasExecutable()) {
+			std::snprintf(offsetText, sizeof(offsetText), ".%08llX:",
+				static_cast<unsigned long long>(line.address));
+		} else {
+			std::snprintf(offsetText, sizeof(offsetText), "%08llX:",
+				static_cast<unsigned long long>(line.offset));
+		}
+		if (mode != Mode::Disasm) {
+			drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
+				rowBottom - 5, offsetText, kOff);
+		}
+
+		if (mode == Mode::Disasm) {
+			bool selected = app.editor.isSelected(
+				static_cast<size_t>(line.offset));
+			bool isCursor = static_cast<size_t>(line.offset) == cursor;
+			float hexW = static_cast<float>(hexColCells);
+			int bc = colorAt(0) >= 0 && !line.colors.empty()
+				? line.colors[0] : -1;
+			if (bc >= 0 && !isCursor) {
+				fillRect(dc,
+					static_cast<int>((layout.disasmX - 1) * app.cellW),
+					rowY + 1,
+					static_cast<int>((hexW + 31) * app.cellW), rowH - 2,
+					blockColorRef(bc));
+			} else if (selected || isCursor) {
+				paintSelection(layout.disasmX - 1,
+					layout.disasmX + hexW + 30);
+			}
+			std::string padded = line.opcodes;
+			if (padded.size() < hexColCells)
+				padded += std::string(hexColCells - padded.size(), ' ');
+			drawText(dc, static_cast<int>(layout.disasmX * app.cellW),
+				rowBottom - 5, padded, kOff);
+			float mnemX = (layout.disasmX + hexW) * app.cellW;
+			if (line.destKey) {
+				char kbd[2] = { line.destKey, '\0' };
+				drawText(dc, static_cast<int>(mnemX - app.cellW),
+					rowBottom - 5, kbd, RGB(191, 191, 0));
+			}
+			float tx = mnemX;
+			if (!line.mnemonic.empty()) {
+				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+					line.mnemonic, kOff);
+				tx += textWidth(dc, line.mnemonic);
+				if (!line.operands.empty())
+					tx += textWidth(dc, " ");
+			}
+			for (const auto& seg : line.segments) {
+				COLORREF col = kFg;
+				if (seg.kind == 1)
+					col = RGB(255, 0, 255);
+				else if (seg.kind == 2)
+					col = RGB(0, 255, 0);
+				else if (seg.kind == 3)
+					col = RGB(255, 255, 0);
+				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+					seg.text, col);
+				tx += textWidth(dc, seg.text);
+			}
+			if (line.branchKey) {
+				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+					" --", kOff);
+				tx += textWidth(dc, " --");
+				std::string arrow = line.branchUp ? u8"\u2191" : u8"\u2193";
+				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+					arrow, kOff);
+				tx += textWidth(dc, arrow);
+				char kbd[2] = { line.branchKey, '\0' };
+				drawText(dc, static_cast<int>(tx), rowBottom - 5, kbd,
+					RGB(191, 191, 0));
+				tx += textWidth(dc, kbd);
+			}
+			if (!line.comment.empty()) {
+				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+					" ;" + line.comment, kOff);
+			}
+			{
+				double gr = isCursor ? 1.0 : 0.55;
+				double gg = isCursor ? 1.0 : 0.85;
+				double gb = isCursor ? 1.0 : 1.0;
+				COLORREF gc = RGB(static_cast<int>(gr * 255),
+					static_cast<int>(gg * 255), static_cast<int>(gb * 255));
+				drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
+					rowBottom - 5, offsetText, gc);
+			}
+			continue;
+		}
+
+		if (mode == Mode::Text) {
+			std::string rowText = line.text;
+			for (size_t i = 0; i < line.length; ++i) {
+				size_t offset = static_cast<size_t>(line.offset) + i;
+				float cellX = layout.textX + static_cast<float>(i);
+				bool isCursor = offset == cursor;
+				int bc = colorAt(i);
+				if (isCursor) {
+					fillRect(dc,
+						static_cast<int>(cellX * app.cellW - 1),
+						rowY + 1, static_cast<int>(app.cellW + 1),
+						rowH - 2, kCursor);
+				} else if (bc >= 0) {
+					fillRect(dc,
+						static_cast<int>(cellX * app.cellW - 1),
+						rowY + 1, static_cast<int>(app.cellW + 1),
+						rowH - 2, blockColorRef(bc));
+				} else if (app.editor.isSelected(offset)) {
+					paintSelection(cellX, cellX + 1);
+				}
+			}
+			drawText(dc, static_cast<int>(layout.textX * app.cellW),
+				rowBottom - 5, rowText, kFg);
+			continue;
+		}
+
+		for (size_t i = 0; i < line.length; ++i) {
+			size_t offset = static_cast<size_t>(line.offset) + i;
+			float cellX = hexCellX(layout, static_cast<int>(i));
+			bool isCursor = offset == cursor;
+			int bc = colorAt(i);
+			if (isCursor) {
+				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
+					rowY + 1, static_cast<int>(app.cellW * 3 - 1),
+					rowH - 2, kCursor);
+			} else if (bc >= 0) {
+				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
+					rowY + 1, static_cast<int>(app.cellW * 3 - 1),
+					rowH - 2, blockColorRef(bc));
+			} else if (app.editor.isSelected(offset)) {
+				paintSelection(cellX, cellX + 3);
+			}
+			uint8_t byte = app.editor.byteAt(offset);
+			char text[3] = { hexDigitChar(byte >> 4),
+				hexDigitChar(byte & 0xF), '\0' };
+			drawText(dc, static_cast<int>(cellX * app.cellW),
+				rowBottom - 5, text, kFg);
+			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
+				float dashX = (cellX + 2) * app.cellW;
+				drawText(dc, static_cast<int>(dashX), rowBottom - 5,
+					"-", kFg);
+			}
+		}
+
+		for (size_t i = 0; i < line.length; ++i) {
+			size_t offset = static_cast<size_t>(line.offset) + i;
+			float cellX = layout.asciiX + static_cast<float>(i);
+			bool isCursor = offset == cursor;
+			int bc = colorAt(i);
+			if (isCursor) {
+				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
+					rowY + 1, static_cast<int>(app.cellW + 1),
+					rowH - 2, kCursor);
+			} else if (bc >= 0) {
+				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
+					rowY + 1, static_cast<int>(app.cellW + 1),
+					rowH - 2, blockColorRef(bc));
+			} else if (app.editor.isSelected(offset)) {
+				paintSelection(cellX, cellX + 1);
+			}
+			std::string glyph = app.editor.xlatGlyph(
+				app.editor.byteAt(offset));
+			drawText(dc, static_cast<int>(cellX * app.cellW),
+				rowBottom - 5, glyph, kFg);
+		}
+	}
+
+	if (app.editor.size() == 0) {
+		std::string message = app.initialPath.empty()
+			? "[no file loaded - pass a path: xiew <file>]"
+			: "[empty file]";
+		drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
+			layout.firstRowY + rowH - 5, message, kFg);
+	}
+
+	{
+		int x0 = app.width - 14;
+		int yTop = layout.firstRowY + 2;
+		int yBot = layout.firstRowY + layout.visibleRows * rowH - 10;
+		if (yBot > yTop) {
+			auto arrow = [&](int cx, int cy, bool up) {
+				POINT pts[3] = {
+					{ cx - 5, up ? cy + 5 : cy - 5 },
+					{ cx + 5, up ? cy + 5 : cy - 5 },
+					{ cx, up ? cy - 5 : cy + 5 },
+				};
+				HBRUSH brush = CreateSolidBrush(kOff);
+				HRGN reg = CreatePolygonRgn(pts, 3, WINDING);
+				FillRgn(dc, reg, brush);
+				DeleteObject(reg);
+				DeleteObject(brush);
+			};
+			arrow(x0 + 5, yTop, true);
+			arrow(x0 + 5, yBot, false);
+		}
+	}
+}
+
+void drawStatus(App& app, HDC dc) {
+	int y = app.height - kStatusH;
+	fillRect(dc, 0, y, app.width, kStatusH, kStatusBg);
+	auto bar = app.editor.dialogKeyBar();
+	if (bar.empty() && app.editor.message().empty())
+		bar = app.editor.mainKeyBar();
+	if (!bar.empty()) {
+		float x = 2;
+		for (const auto& item : bar) {
+			std::string num = std::to_string(item.number);
+			std::string label = item.label;
+			// Blank labels still draw their number (black segments).
+			double nw = app.cellW * static_cast<double>(num.size());
+			double lw = app.cellW * static_cast<double>(label.size());
+			if (item.active) {
+				fillRect(dc, static_cast<int>(x), y + 2,
+					static_cast<int>(nw + lw + 6), kStatusH - 4,
+					kKeyActive);
+			}
+			drawText(dc, static_cast<int>(x + 3), y + kStatusH - 7, num,
+				RGB(0, 0, 0));
+			drawText(dc, static_cast<int>(x + 3 + nw + 2),
+				y + kStatusH - 7, label, kOff);
+			x += static_cast<float>(nw + lw + 10);
+			if (x > app.width - 40)
+				break;
+		}
+		return;
+	}
+	std::string text = app.editor.message().empty()
+		? app.editor.statusLine()
+		: app.editor.message();
+	drawText(dc, 6, y + kStatusH - 7, text, RGB(255, 255, 0));
+}
+
+void drawDialog(App& app, HDC dc) {
+	Dialog dialog = app.editor.dialog();
+	if (dialog == Dialog::None)
+		return;
+	std::string title = app.editor.dialogTitle();
+	std::string body = app.editor.dialogText();
+	bool isFiles = dialog == Dialog::Files;
+	bool isTextDialog = dialog == Dialog::Message ||
+		dialog == Dialog::Help || dialog == Dialog::Sections ||
+		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
+		dialog == Dialog::Names || dialog == Dialog::Strings ||
+		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
+		dialog == Dialog::Xlat || dialog == Dialog::BlockColor ||
+		isFiles;
+	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
+	bool isImport = app.editor.inImportTable();
+	int rowH = app.rowH;
+	int boxW, boxH;
+	if (isImport || isFiles) {
+		boxW = std::min(app.width - 40, 980);
+		boxH = std::min(app.height - 90, 620);
+	} else if (isHeader) {
+		boxW = std::min(app.width - 40, 860);
+		boxH = std::min(app.height - 110, 520);
+	} else if (isTextDialog) {
+		boxW = std::min(app.width - 40, 640);
+		boxH = std::min(app.height - 80, 420);
+	} else {
+		boxW = std::min(app.width - 40, 520);
+		boxH = dialog == Dialog::Quit ? 110 : 120;
+	}
+	int boxX = std::max(0, (app.width - boxW) / 2);
+	int boxY = std::max(0, (app.height - boxH) / 2);
+
+	if (!isHeader && !isImport && !isFiles)
+		fillRect(dc, 0, 0, app.width, app.height, RGB(0, 0, 0));
+
+	auto frameRect = [&](int x, int y, int w, int h, COLORREF color) {
+		HPEN pen = CreatePen(PS_SOLID, 1, color);
+		HGDIOBJ oldPen = SelectObject(dc, pen);
+		HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+		Rectangle(dc, x, y, x + w, y + h);
+		SelectObject(dc, oldBrush);
+		SelectObject(dc, oldPen);
+		DeleteObject(pen);
+	};
+	if (isImport || isFiles) {
+		fillRect(dc, boxX, boxY, boxW, boxH, RGB(0, 140, 140));
+		frameRect(boxX, boxY + 3, boxW - 1, boxH - 6, RGB(0, 0, 0));
+		frameRect(boxX + 6, boxY + 9, boxW - 13, boxH - 18, RGB(0, 0, 0));
+		if (isFiles) {
+			std::string shown = title;
+			while (shown.size() > 4 && textWidth(dc, shown) > boxW - 48)
+				shown = shown.substr(1);
+			float tw = textWidth(dc, shown);
+			fillRect(dc, boxX + 12, boxY - 3,
+				static_cast<int>(tw + 8), 20, RGB(0, 140, 140));
+			drawText(dc, boxX + 16, boxY + 12, shown, RGB(0, 0, 89));
+		}
+	} else if (isHeader) {
+		fillRect(dc, boxX, boxY, boxW, boxH, RGB(191, 191, 191));
+		frameRect(boxX, boxY, boxW - 1, boxH - 1, RGB(0, 0, 0));
+		frameRect(boxX + 6, boxY + 6, boxW - 13, boxH - 13, RGB(0, 0, 0));
+	} else {
+		fillRect(dc, boxX, boxY, boxW, boxH, RGB(0, 0, 184));
+		frameRect(boxX, boxY, boxW - 1, boxH - 1, kFg);
+		fillRect(dc, boxX + 1, boxY + 1, boxW - 2, 24, kBar);
+		drawText(dc, boxX + 8, boxY + 19, title, kFg);
+	}
+
+	int textY = (isHeader || isImport || isFiles) ? boxY + 34 : boxY + 48;
+	if (dialog == Dialog::Quit) {
+		drawText(dc, boxX + 10, textY,
+			"Save changes before quitting? (Y/N)", kFg);
+		return;
+	}
+	if (isTextDialog) {
+		std::vector<std::string> allLines;
+		{
+			size_t start = 0;
+			while (start <= body.size()) {
+				size_t nl = body.find('\n', start);
+				allLines.push_back(body.substr(start,
+					nl == std::string::npos
+						? std::string::npos : nl - start));
+				if (nl == std::string::npos)
+					break;
+				start = nl + 1;
+			}
+		}
+		int maxRows = std::max(1,
+			(boxY + boxH - (isHeader || isImport || isFiles ? 16 : 24)
+				- textY) / rowH);
+		size_t selLine = 0;
+		for (size_t i = 0; i < allLines.size(); ++i) {
+			if (!allLines[i].empty() && allLines[i][0] == '>') {
+				selLine = i;
+				break;
+			}
+		}
+		size_t first = 0;
+		if (static_cast<int>(allLines.size()) > maxRows &&
+			selLine >= static_cast<size_t>(maxRows))
+			first = selLine - static_cast<size_t>(maxRows) + 1;
+		int lineY = textY;
+		for (size_t li = first;
+			li < allLines.size() &&
+			static_cast<int>(li - first) < maxRows; ++li) {
+			const std::string& lineText = allLines[li];
+			bool selected = !lineText.empty() && lineText[0] == '>';
+			std::string shown = selected ? lineText.substr(1) : lineText;
+			if (selected && isImport) {
+				fillRect(dc, boxX + 8, lineY - 14, boxW - 16, rowH - 2,
+					kFg);
+			} else if (selected && isFiles) {
+				fillRect(dc, boxX + 8, lineY - 14, boxW - 16, rowH - 2,
+					RGB(0, 0, 0));
+			}
+			COLORREF col = (isHeader || isImport || isFiles)
+				? RGB(0, 0, 0) : kFg;
+			if (selected && isFiles)
+				col = kFg;
+			else if (selected && !isImport)
+				col = RGB(255, 255, 0);
+			drawText(dc, boxX + 14, lineY, shown, col);
+			lineY += rowH;
+		}
+		if (!isHeader && !isImport && !isFiles) {
+			drawText(dc, boxX + 10, boxY + boxH - 10,
+				"Press any key to close", kOff);
+		}
+		return;
+	}
+
+	std::string prompt = app.editor.dialogPrompt();
+	drawText(dc, boxX + 10, textY, prompt, kFg);
+	std::string input = app.editor.dialogInput();
+	int inputY = textY + rowH + 4;
+	drawText(dc, boxX + 10, inputY, input, RGB(255, 255, 0));
+	float cursorX = boxX + 10 + textWidth(dc, input);
+	fillRect(dc, static_cast<int>(cursorX), inputY - g_app.fontHeight + 2,
+		static_cast<int>(app.cellW), rowH - 4, RGB(255, 255, 0));
+}
+
+void onPaint(App& app, HDC dc) {
+	RECT client{};
+	GetClientRect(app.hwnd, &client);
+	app.width = client.right;
+	app.height = client.bottom;
+	Layout layout = computeLayout(app);
+	fillRect(dc, 0, 0, app.width, app.height, kBlue);
+	HGDIOBJ oldFont = SelectObject(dc, app.font);
+	drawTopBar(app, dc, layout);
+	drawRuler(app, dc, layout);
+	drawRows(app, dc, layout);
+	drawStatus(app, dc);
+	drawDialog(app, dc);
+	SelectObject(dc, oldFont);
+}
+
+// --- input translation ---------------------------------------------------
+
+bool keyDown(int vk) {
+	return (GetKeyState(vk) & 0x8000) != 0;
+}
+
+std::optional<KeyEvent> translateKeyDown(WPARAM vkRaw, LPARAM lp,
+	bool sysKey) {
+	int vk = static_cast<int>(vkRaw);
+	KeyEvent ev;
+	ev.pressed = true;
+	ev.ctrl = keyDown(VK_CONTROL);
+	ev.shift = keyDown(VK_SHIFT);
+	ev.alt = sysKey || keyDown(VK_MENU);
+	ev.repeat = (lp & (1 << 30)) != 0;
+	switch (vk) {
+	case VK_BACK: ev.key = Key::Backspace; return ev;
+	case VK_DELETE: ev.key = Key::Delete; return ev;
+	case VK_LEFT: ev.key = Key::Left; return ev;
+	case VK_RIGHT: ev.key = Key::Right; return ev;
+	case VK_UP: ev.key = Key::Up; return ev;
+	case VK_DOWN: ev.key = Key::Down; return ev;
+	case VK_HOME: ev.key = Key::Home; return ev;
+	case VK_END: ev.key = Key::End; return ev;
+	case VK_PRIOR: ev.key = Key::PageUp; return ev;
+	case VK_NEXT: ev.key = Key::PageDown; return ev;
+	case VK_INSERT: ev.key = Key::Insert; return ev;
+	case VK_ESCAPE: ev.key = Key::Escape; return ev;
+	case VK_RETURN: ev.key = Key::Enter; return ev;
+	case VK_TAB: ev.key = Key::Tab; return ev;
+	default: break;
+	}
+	if (vk >= VK_F1 && vk <= VK_F12) {
+		ev.key = static_cast<Key>(static_cast<int>(Key::F1) + (vk - VK_F1));
+		return ev;
+	}
+	// Character keys with Ctrl held do not produce a usable WM_CHAR
+	// (it carries a control code, filtered in WM_CHAR below); the
+	// backend expects Char events for them (Ctrl+C, Ctrl+digits,
+	// Ctrl+-, ...), so synthesize them here. Alt characters DO
+	// arrive via WM_SYSCHAR with the right character and shift
+	// state, so they must not be synthesized here as well (that
+	// would deliver every Alt+char twice: Alt+N would jump two
+	// blocks, Alt+- would delete two bookmarks, ...).
+	if (ev.ctrl && !ev.alt) {
+		char32_t cp = 0;
+		if (vk >= '0' && vk <= '9')
+			cp = static_cast<char32_t>(vk);
+		else if (vk >= 'A' && vk <= 'Z')
+			cp = static_cast<char32_t>(vk - 'A' + 'a');
+		else if (vk == VK_OEM_MINUS) cp = U'-';
+		else if (vk == VK_OEM_PLUS) cp = U'=';
+		else if (vk == VK_OEM_4) cp = U'[';
+		else if (vk == VK_OEM_6) cp = U']';
+		else if (vk == VK_OEM_1) cp = U';';
+		else if (vk == VK_OEM_2) cp = U'/';
+		else if (vk == VK_OEM_3) cp = U'`';
+		else if (vk == VK_SPACE) cp = U' ';
+		else if (vk == VK_OEM_COMMA) cp = U',';
+		else if (vk == VK_OEM_PERIOD) cp = U'.';
+		if (cp) {
+			ev.key = Key::Char;
+			ev.ch = cp;
+			return ev;
+		}
+	}
+	return std::nullopt;
+}
+
+void finishEvent(App& app) {
+	if (auto text = app.editor.takeClipboardRequest()) {
+		std::wstring wide = utf8ToWide(*text);
+		if (OpenClipboard(app.hwnd)) {
+			EmptyClipboard();
+			HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE,
+				(wide.size() + 1) * sizeof(wchar_t));
+			if (mem) {
+				void* p = GlobalLock(mem);
+				if (p) {
+					std::memcpy(p, wide.c_str(),
+						(wide.size() + 1) * sizeof(wchar_t));
+					GlobalUnlock(mem);
+					SetClipboardData(CF_UNICODETEXT, mem);
+				} else {
+					GlobalFree(mem);
+				}
+			}
+			CloseClipboard();
+		}
+	}
+	std::string title = app.editor.titleText();
+	if (title != app.lastTitle) {
+		app.lastTitle = title;
+		SetWindowTextW(app.hwnd, utf8ToWide(title).c_str());
+	}
+	if (app.editor.quitRequested()) {
+		DestroyWindow(app.hwnd);
+	} else {
+		InvalidateRect(app.hwnd, nullptr, FALSE);
+	}
+}
+
+void handleKeyEvent(App& app, const KeyEvent& ev) {
+	app.editor.handleKey(ev);
+	finishEvent(app);
+}
+
+bool pointerToOffset(App& app, int x, int y, size_t* offset, bool* ascii,
+	int* row) {
+	Layout layout = computeLayout(app);
+	if (y < layout.firstRowY)
+		return false;
+	int rowIndex = (y - layout.firstRowY) / app.rowH;
+	if (rowIndex < 0 || rowIndex >= layout.visibleRows)
+		return false;
+	if (row)
+		*row = rowIndex;
+	std::vector<LineView> lines = app.editor.visibleLines();
+	if (rowIndex >= static_cast<int>(lines.size()))
+		return false;
+	const LineView& line = lines[static_cast<size_t>(rowIndex)];
+	if (app.editor.mode() == Mode::Disasm) {
+		if (offset)
+			*offset = static_cast<size_t>(line.offset);
+		return true;
+	}
+	if (app.editor.mode() == Mode::Text) {
+		float cellX = static_cast<float>(x) / app.cellW;
+		if (ascii)
+			*ascii = true;
+		int column = cellX >= layout.textX
+			? static_cast<int>(cellX - layout.textX) : 0;
+		if (column < 0)
+			column = 0;
+		if (offset) {
+			size_t candidate = static_cast<size_t>(line.offset) +
+				static_cast<size_t>(column);
+			if (candidate >= app.editor.size())
+				candidate = app.editor.size()
+					? app.editor.size() - 1 : 0;
+			*offset = candidate;
+		}
+		return true;
+	}
+	float cellX = static_cast<float>(x) / app.cellW;
+	if (ascii)
+		*ascii = cellX >= layout.asciiX;
+	int column;
+	if (cellX >= layout.asciiX) {
+		column = static_cast<int>(cellX - layout.asciiX);
+	} else {
+		column = 0;
+		if (cellX >= layout.hexX) {
+			float rel = cellX - layout.hexX;
+			int bytes = static_cast<int>(rel / 3.0f);
+			while (bytes > 0 && hexCellX(layout, bytes) > cellX)
+				--bytes;
+			while (hexCellX(layout, bytes + 1) <= cellX)
+				++bytes;
+			column = bytes;
+		} else {
+			return true;
+		}
+	}
+	if (column < 0)
+		column = 0;
+	if (offset) {
+		size_t candidate = static_cast<size_t>(line.offset) +
+			static_cast<size_t>(column);
+		if (candidate >= app.editor.size())
+			candidate = app.editor.size()
+				? app.editor.size() - 1 : 0;
+		*offset = candidate;
+	}
+	return true;
+}
+
+LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
+	LPARAM lParam) {
+	App& app = g_app;
+	switch (msg) {
+	case WM_CREATE: {
+		app.hwnd = hwnd;
+		app.font = CreateFontW(kFontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE,
+			FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			CLEARTYPE_QUALITY, FF_MODERN, L"Consolas");
+		if (!app.font)
+			app.font = CreateFontW(kFontPx, 0, 0, 0, FW_NORMAL, FALSE,
+				FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+				CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FF_MODERN,
+				L"Courier New");
+		HDC dc = GetDC(hwnd);
+		HGDIOBJ old = SelectObject(dc, app.font);
+		TEXTMETRICW tm{};
+		GetTextMetricsW(dc, &tm);
+		app.fontHeight = tm.tmHeight;
+		app.rowH = tm.tmHeight + tm.tmExternalLeading + 2;
+		SIZE sz{};
+		if (GetTextExtentPoint32W(dc, L"MMMMMMMMMM", 10, &sz) && sz.cx > 10)
+			app.cellW = static_cast<float>(sz.cx) / 10.0f;
+		SelectObject(dc, old);
+		ReleaseDC(hwnd, dc);
+		RECT client{};
+		GetClientRect(hwnd, &client);
+		app.width = client.right;
+		app.height = client.bottom;
+		syncViewport(app);
+		SetTimer(hwnd, 1, 16, nullptr);
+		return 0;
+	}
+	case WM_SIZE:
+		app.width = LOWORD(lParam);
+		app.height = HIWORD(lParam);
+		syncViewport(app);
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	case WM_TIMER:
+		if (app.editor.tickRepeat(GetTickCount64()))
+			finishEvent(app);
+		return 0;
+	case WM_KEYDOWN:
+	case WM_SYSKEYDOWN: {
+		auto ev = translateKeyDown(wParam, lParam, msg == WM_SYSKEYDOWN);
+		if (ev)
+			handleKeyEvent(app, *ev);
+		return 0;
+	}
+	case WM_KEYUP:
+	case WM_SYSKEYUP: {
+		auto ev = translateKeyDown(wParam, lParam, msg == WM_SYSKEYUP);
+		if (ev) {
+			ev->pressed = false;
+			app.editor.keyReleased(*ev);
+		}
+		return 0;
+	}
+	case WM_CHAR:
+	case WM_SYSCHAR: {
+		char32_t cp = static_cast<char32_t>(wParam);
+		if (cp >= 0x20 && cp != 0x7f) {
+			KeyEvent ev;
+			ev.key = Key::Char;
+			ev.ch = cp;
+			ev.ctrl = keyDown(VK_CONTROL);
+			ev.shift = keyDown(VK_SHIFT);
+			ev.alt = msg == WM_SYSCHAR || keyDown(VK_MENU);
+			ev.repeat = (lParam & (1 << 30)) != 0;
+			handleKeyEvent(app, ev);
+		}
+		return 0;
+	}
+	case WM_MOUSEWHEEL: {
+		int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+		POINT pt{ static_cast<short>(LOWORD(lParam)),
+			static_cast<short>(HIWORD(lParam)) };
+		ScreenToClient(hwnd, &pt);
+		Layout layout = computeLayout(app);
+		bool onPercentBar = pt.x >= app.width - 18
+			&& pt.y >= layout.firstRowY
+			&& pt.y < layout.firstRowY + layout.visibleRows * app.rowH;
+		if (onPercentBar) {
+			KeyEvent page;
+			page.key = delta > 0 ? Key::PageDown : Key::PageUp;
+			handleKeyEvent(app, page);
+			return 0;
+		}
+		int notches = std::abs(delta) / WHEEL_DELTA;
+		if (notches == 0)
+			notches = 1;
+		app.editor.scrollLines((delta > 0 ? 1 : -1) * notches * 3);
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
+	case WM_MBUTTONDOWN: {
+		KeyEvent bk;
+		bk.key = Key::Backspace;
+		handleKeyEvent(app, bk);
+		return 0;
+	}
+	case WM_LBUTTONDOWN: {
+		int x = static_cast<short>(LOWORD(lParam));
+		int y = static_cast<short>(HIWORD(lParam));
+		Layout layout = computeLayout(app);
+		if (x >= app.width - 18 && y >= layout.firstRowY
+			&& y < layout.firstRowY + layout.visibleRows * app.rowH) {
+			double frac = static_cast<double>(y - layout.firstRowY)
+				/ std::max(1, layout.visibleRows * app.rowH);
+			app.editor.gotoPercent(frac);
+			InvalidateRect(hwnd, nullptr, FALSE);
+			return 0;
+		}
+		uint64_t now = GetTickCount64();
+		bool isDouble = app.lastClickMs != 0
+			&& now - app.lastClickMs < 500
+			&& std::abs(x - app.lastClickX) < static_cast<int>(app.cellW)
+			&& std::abs(y - app.lastClickY) < app.rowH;
+		app.lastClickMs = now;
+		app.lastClickX = x;
+		app.lastClickY = y;
+		size_t offset = app.editor.cursorOffset();
+		bool ascii = app.editor.asciiFocus();
+		int row = -1;
+		if (!pointerToOffset(app, x, y, &offset, &ascii, &row))
+			return 0;
+		if (app.editor.mode() == Mode::Disasm) {
+			app.editor.setCursorRow(row);
+		} else {
+			app.editor.setCursorOffset(offset);
+			app.editor.setAsciiFocus(ascii);
+		}
+		if (isDouble) {
+			app.lastClickMs = 0;
+			KeyEvent star;
+			star.key = Key::Char;
+			star.ch = U'*';
+			handleKeyEvent(app, star);
+			return 0;
+		}
+		InvalidateRect(hwnd, nullptr, FALSE);
+		return 0;
+	}
+	case WM_CLOSE: {
+		KeyEvent esc;
+		esc.key = Key::Escape;
+		handleKeyEvent(app, esc);
+		return 0;
+	}
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_PAINT: {
+		PAINTSTRUCT ps{};
+		HDC dc = BeginPaint(hwnd, &ps);
+		RECT client{};
+		GetClientRect(hwnd, &client);
+		if (client.right > 0 && client.bottom > 0) {
+			HDC mem = CreateCompatibleDC(dc);
+			HBITMAP bmp = CreateCompatibleBitmap(dc, client.right,
+				client.bottom);
+			HGDIOBJ oldBmp = SelectObject(mem, bmp);
+			onPaint(app, mem);
+			BitBlt(dc, 0, 0, client.right, client.bottom, mem, 0, 0,
+				SRCCOPY);
+			SelectObject(mem, oldBmp);
+			DeleteObject(bmp);
+			DeleteDC(mem);
+		}
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+	case WM_DESTROY:
+		KillTimer(hwnd, 1);
+		if (app.font)
+			DeleteObject(app.font);
+		PostQuitMessage(0);
+		return 0;
+	default:
+		return DefWindowProcW(hwnd, msg, wParam, lParam);
+	}
+}
+
+std::string wideToUtf8(const wchar_t* s) {
+	if (!s)
+		return std::string();
+	int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr,
+		nullptr);
+	if (n <= 0)
+		return std::string();
+	std::string out(static_cast<size_t>(n - 1), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
+	return out;
+}
+
+} // namespace
+
+namespace {
+int xiewWinMain(HINSTANCE hInstance) {
+	App& app = g_app;
+	int argc = 0;
+	LPWSTR* argvW = CommandLineToArgvW(GetCommandLineW(), &argc);
+	if (argvW) {
+		for (int i = 1; i < argc; ++i)
+			app.argFiles.push_back(wideToUtf8(argvW[i]));
+		LocalFree(argvW);
+	}
+	if (!app.argFiles.empty())
+		app.initialPath = app.argFiles[0];
+	app.editor.setArgFiles(app.argFiles);
+	if (!app.initialPath.empty() && !app.editor.openFile(app.initialPath)) {
+		std::string text = "xiew: cannot open " + app.initialPath;
+		MessageBoxA(nullptr, text.c_str(), "xiew", MB_OK | MB_ICONERROR);
+		return 1;
+	}
+
+	WNDCLASSEXW wc{};
+	wc.cbSize = sizeof(wc);
+	wc.style = CS_HREDRAW | CS_VREDRAW;
+	wc.lpfnWndProc = wndProc;
+	wc.hInstance = hInstance;
+	wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW
+	wc.lpszClassName = L"XiewWindow";
+	if (!RegisterClassExW(&wc))
+		return 1;
+	HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"xiew",
+		WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1024, 640,
+		nullptr, nullptr, hInstance, nullptr);
+	if (!hwnd)
+		return 1;
+	app.hwnd = hwnd;
+	app.lastTitle = app.editor.titleText();
+	SetWindowTextW(hwnd, utf8ToWide(app.lastTitle).c_str());
+	ShowWindow(hwnd, SW_SHOWDEFAULT);
+	UpdateWindow(hwnd);
+
+	MSG msg{};
+	while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+		TranslateMessage(&msg);
+		DispatchMessageW(&msg);
+	}
+	return static_cast<int>(msg.wParam);
+}
+} // namespace
+
+// Both entry points call the common implementation: the ANSI CRT
+// startup references WinMain, the Unicode (-municode / UNICODE MSVC)
+// startup references wWinMain. Providing both links either way.
+int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
+	return xiewWinMain(hInstance);
+}
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
+	return xiewWinMain(hInstance);
+}

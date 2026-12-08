@@ -1,8 +1,9 @@
 # xiew — agent notes
 
 xiew is a Hiew clone (hex editor / disassembler) built as a native
-Wayland GUI on `wlgui/`. A Windows frontend is planned, so the editor
-core is split from the frontend and must stay reusable unchanged.
+Wayland GUI on `wlgui/`, plus a pure-Win32 (GDI) frontend in
+`gui/windows/`. The editor core is split from both frontends and must
+stay reusable unchanged.
 
 ## Build & verify
 
@@ -12,6 +13,11 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ./build/xiew_backend_test build/xiew_backend_test_sample.bin  # single test binary; no per-case filter
 ./build/xiew path/to/binary   # GUI smoke test; needs a Wayland display
+# Windows cross-build (MinGW-w64 from Linux; needs wine64 for smoke tests):
+cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win -j
+wine64 build-win/xiew_backend_test.exe build-win/xiew_backend_test_sample.bin  # 9 Capstone-dependent checks fail without capstone.dll
+timeout 8 wine64 build-win/xiew.exe build/xiew_backend_test_sample.bin         # GUI smoke; exit 124 (killed while in message loop) = OK
 ```
 
 - Deps: CMake ≥ 3.16, C++17, pkg-config `cairo`, `wayland-client`,
@@ -19,9 +25,13 @@ ctest --test-dir build --output-on-failure
   There is no CI, linter, or formatter config — `-Wall -Wextra` on the
   backend/frontend/test targets is the whole gate besides the test.
 - Capstone is **not** a build dependency: `backend/src/disassembler.cpp`
-  dlopens `libcapstone.so.5`/`libcapstone.so` at runtime and falls back
+  dlopens `libcapstone.so.5`/`libcapstone.so` (POSIX) or `LoadLibrary`s
+  `capstone.dll`/`libcapstone.dll` (Win32) at runtime and falls back
   to one `.byte` row per byte when unavailable. Don't add a link-time
-  Capstone dependency.
+  Capstone dependency. The Win32 targets link MinGW-static
+  (`-static -static-libgcc -static-libstdc++`, guarded by `MINGW`) so
+  `xiew.exe`/`xiew_backend_test.exe` run under Wine without runtime
+  DLLs; Wayland deps/protocol generation are inside `if(NOT WIN32)`.
 - CMake generates Wayland protocol code into
   `build/generated/wlgui-protocols/` (xdg-shell, xdg-decoration, and
   `wlgui/protocols/plasma-window-management.xml`). Never edit generated
@@ -38,8 +48,9 @@ ctest --test-dir build --output-on-failure
 ## Architecture: the backend/frontend seam
 
 - `backend/` is platform-independent: C++ standard library plus
-  dlopen only. **No Wayland/X11/Win32/GUI types or calls** — this is
-  the part a future Windows frontend reuses unchanged.
+  runtime Capstone loading only (dlopen, or Win32 `LoadLibrary` in the
+  disassembler). **No Wayland/X11/Win32 GUI types or calls** — this is
+  the part both frontends reuse unchanged.
 - `backend/include/xiew/editor.h` is the seam. `Editor`
   (`backend/src/editor.cpp`) owns modes (Hex/Disasm/Text), cursor,
   selection, dialogs, search/goto, the edit-mode snapshot, and all
@@ -49,13 +60,24 @@ ctest --test-dir build --output-on-failure
   `visibleLines()`, `statusLine()`, `titleText()`, `topBarLeft/Right()`,
   dialog state, `mainKeyBar()` / `dialogKeyBar()`.
 - `gui/wayland/main.cpp` is the only Wayland-specific file besides
-  `wlgui/`. Frontend duties beyond drawing/key translation: call
+  `wlgui/`; `gui/windows/main.cpp` is its pure-Win32/GDI twin.
+  Frontend duties beyond drawing/key translation: call
   `setViewport()` on resize, drain `takeClipboardRequest()` and
   `quitRequested()` after every event, and service held-key repeat —
   set a short poll timeout (~16 ms), call `tickRepeat(nowMs)` in the
   dispatch loop, forward key releases to `keyReleased()`, and pass
   compositor repeats through flagged `repeat=true` (the backend then
-  disables its own 400 ms/55 ms timer).
+  disables its own 400 ms/55 ms timer). Win32 specifics: a 16 ms
+  `SetTimer` drives `tickRepeat(GetTickCount64())`; Ctrl+char combos
+  are synthesized on `WM_KEYDOWN` (their `WM_CHAR` is a filtered
+  control code) but Alt+chars must **not** be synthesized — they
+  arrive via `WM_SYSCHAR`, and synthesizing both delivers them twice.
+  Both `WinMain` and `wWinMain` wrappers call one implementation;
+  `GetTextMetricsW` (plural), `MAKEINTRESOURCEW(32512)` for
+  `IDC_ARROW`, and `<shellapi.h>` for `CommandLineToArgvW` are the
+  MinGW-correct spellings. Files-dialog root is `fs::absolute("/")`
+  (`C:\` on Windows) — backend guards `..`/Ctrl+PgUp at
+  `root_path()` since `parent_path("C:\")` is `"C:"`, not empty.
 - `Document` starts fixed-size (typing overwrites) but also has
   `insertBytesAt`/`eraseRange`/`truncateTo`/`replaceAt` for block
   ops, Trunc, and insert-mode typing. `snapshot()`/`restoreSnapshot()`

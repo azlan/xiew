@@ -16,8 +16,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
 
+if(NOT WIN32)
 # ---------------------------------------------------------------------------
-# Dependencies
+# Dependencies (Wayland frontend only; the Win32 frontend needs none)
 # ---------------------------------------------------------------------------
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAIRO REQUIRED cairo)
@@ -29,6 +30,7 @@ pkg_check_modules(XKBCOMMON REQUIRED xkbcommon)
 find_library(CAPSTONE_RUNTIME_NAMES capstone)
 # (dlopen/dlsym live in libdl on glibc < 2.34; harmless elsewhere.)
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -ldl")
+# (the -ldl flag above is inside the NOT WIN32 block)
 
 # wayland-scanner + protocol XMLs needed by wlgui's generated code.
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
@@ -69,7 +71,9 @@ generate_wayland_protocol(
 generate_wayland_protocol(
 	${CMAKE_SOURCE_DIR}/wlgui/protocols/plasma-window-management.xml
 	plasma-window-management)
+endif() # NOT WIN32 (Wayland deps + protocol generation)
 
+if(NOT WIN32)
 # ---------------------------------------------------------------------------
 # wlgui (bundled local copy)
 # ---------------------------------------------------------------------------
@@ -96,6 +100,7 @@ target_link_libraries(wlgui PUBLIC
 
 # internal.h includes "wlgui/wlgui.h" and the generated protocol headers.
 target_include_directories(wlgui PRIVATE ${CMAKE_SOURCE_DIR})
+endif() # NOT WIN32 (wlgui)
 
 # ---------------------------------------------------------------------------
 # Backend (platform-independent; reuse this for the Windows frontend)
@@ -109,11 +114,22 @@ target_include_directories(xiew_backend PUBLIC backend/include)
 target_compile_options(xiew_backend PRIVATE -Wall -Wextra)
 
 # ---------------------------------------------------------------------------
-# Wayland frontend
+# Frontend: Win32 (pure Windows API) on Windows/MinGW, Wayland elsewhere
 # ---------------------------------------------------------------------------
-add_executable(xiew gui/wayland/main.cpp)
-target_link_libraries(xiew PRIVATE xiew_backend wlgui)
-target_compile_options(xiew PRIVATE -Wall -Wextra)
+if(WIN32)
+	add_executable(xiew WIN32 gui/windows/main.cpp)
+	target_link_libraries(xiew PRIVATE xiew_backend shell32)
+	# Self-contained binary for Wine/portable use: no MinGW runtime DLLs.
+	if(MINGW)
+		target_link_options(xiew PRIVATE
+			-static -static-libgcc -static-libstdc++)
+	endif()
+	target_compile_options(xiew PRIVATE -Wall -Wextra)
+else()
+	add_executable(xiew gui/wayland/main.cpp)
+	target_link_libraries(xiew PRIVATE xiew_backend wlgui)
+	target_compile_options(xiew PRIVATE -Wall -Wextra)
+endif()
 
 # ---------------------------------------------------------------------------
 # Backend smoke test (no display required; runs the editor logic headless)
@@ -122,5 +138,11 @@ enable_testing()
 add_executable(xiew_backend_test tests/backend_test.cpp)
 target_link_libraries(xiew_backend_test PRIVATE xiew_backend)
 target_compile_options(xiew_backend_test PRIVATE -Wall -Wextra)
+if(WIN32 AND MINGW)
+	# Same self-contained linking as the GUI, so the test runs under Wine
+	# without MinGW runtime DLLs next to it.
+	target_link_options(xiew_backend_test PRIVATE
+		-static -static-libgcc -static-libstdc++)
+endif()
 add_test(NAME backend COMMAND xiew_backend_test
 	${CMAKE_BINARY_DIR}/xiew_backend_test_sample.bin)

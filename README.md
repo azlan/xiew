@@ -2,8 +2,9 @@
 
 A Hiew clone — hex editor and x86/x86-64 disassembler with the look and
 feel of the DOS original — built as a native Wayland GUI on top of the
-bundled [wlgui](wlgui/) library. The editor core is deliberately
-platform-independent so a Windows frontend can reuse it unchanged.
+bundled [wlgui](wlgui/) library on Linux, with a pure Win32 (GDI)
+frontend for Windows in [gui/windows/](gui/windows/). The editor core
+is platform-independent and shared unchanged by both frontends.
 
 **Highlights**
 
@@ -39,6 +40,26 @@ ctest --test-dir build        # backend logic test (no display needed)
 Running with no argument opens an empty editor; pass one or more file
 paths to open them as buffers (`Ctrl+F11`/`Ctrl+F12` cycle the
 command-line files).
+
+### Windows (MinGW cross-compile from Linux)
+
+With `mingw-w64` installed, the pure-WinAPI frontend cross-builds with
+the bundled toolchain file — no Wayland/Cairo dependencies:
+
+```sh
+cmake -S . -B build-win \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win -j
+wine64 build-win/xiew.exe path/to/binary   # GUI smoke test under Wine
+wine64 build-win/xiew_backend_test.exe build-win/xiew_backend_test_sample.bin
+```
+
+The resulting `xiew.exe` is statically linked (no MinGW runtime DLLs
+needed). Drop a Capstone 5 `capstone.dll` next to it for real
+disassembly; without it the Code view falls back to `.byte` rows, same
+as on Linux without `libcapstone.so.5`. (The few backend checks that
+assert on decoded instructions need that DLL to pass under Wine.)
 
 ## Usage
 
@@ -261,18 +282,24 @@ wrap/line-feed interaction with Unicode tables is approximate.
 
 | Path | What it is |
 | --- | --- |
-| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Executable` parser (ELF + PE/COFF, VA↔offset mapping), `Disassembler` (Capstone via dlopen), `Editor` controller (modes, cursor, selection, dialogs, macros, names), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — this is the part a future Windows port reuses. |
+| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Executable` parser (ELF + PE/COFF, VA↔offset mapping), `Disassembler` (Capstone via dlopen/`LoadLibrary`), `Editor` controller (modes, cursor, selection, dialogs, macros, names), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — shared unchanged by both frontends. |
 | `gui/wayland/main.cpp` | The Linux Wayland frontend. Translates wlgui events into backend `KeyEvent`s, derives the viewport geometry, and draws the DOS-style screen with Cairo. |
+| `gui/windows/main.cpp` | The Windows frontend: pure Win32/GDI. Translates `WM_KEYDOWN`/`WM_CHAR`/mouse messages into the same backend `KeyEvent`s and draws the same screen; cross-builds with MinGW (see above). |
 | `wlgui/` | Local copy of the custom Wayland widget library (window, input, widgets). |
 | `tests/backend_test.cpp` | Headless backend test suite (synthetic ELF/PE fixtures built in code). |
 
-## Porting notes (Windows frontend)
+## Porting notes (frontends)
 
 The seam is `backend/include/xiew/editor.h`: a frontend feeds the
 controller `KeyEvent`s and mouse offsets, reports its cell geometry via
 `setViewport(bytesPerRow, visibleRows)`, drives held-key repeat with
-`tickRepeat(nowMs)`/`keyReleased()`, and renders `visibleLines()`,
-`statusLine()`, `titleText()`, and the dialog view-model. `backend/`
-uses only the C++ standard library plus dlopen for Capstone, so a Win32
-frontend only needs to translate `WM_KEYDOWN`/`WM_CHAR` into `KeyEvent`
-and draw cells — no backend changes required.
+`tickRepeat(nowMs)`/`keyReleased()`, drains clipboard/quit requests
+after every event, and renders `visibleLines()`, `statusLine()`,
+`titleText()`, and the dialog view-model. `backend/` uses only the C++
+standard library plus runtime Capstone loading (dlopen on POSIX,
+`LoadLibrary` on Windows), so a frontend only needs to translate its
+native keyboard/pointer events into `KeyEvent` and draw cells. The
+Win32 frontend (`gui/windows/main.cpp`) does exactly that with GDI —
+double-buffered painting, a 16 ms timer for held-key repeat, and
+Ctrl-modified character synthesis from `WM_KEYDOWN` (Alt characters
+arrive via `WM_SYSCHAR` and are not synthesized, to avoid duplicates).
