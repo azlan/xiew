@@ -217,8 +217,16 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   rejected (DLL → `*invalid*`, function → entry skipped).
   Exports: function RVAs inside the export directory become
   forwarders (recorded in `ExportInfo.forwarder`), duplicate
-  guards (named >10, ordinal addr >120). Synthetic PE32/PE32+
-  fixtures live in `tests/backend_test.cpp` (in-code only).
+  guards (named >10, ordinal addr >120). Also pefile-parity:
+  Rich header decode (XOR DanS..Rich, checksum-validated →
+  `richChecksum`/`richValues`), overlay detection
+  (`overlayOffset`, suppressed when a section is truncated
+  past EOF), and CodeView PDB path extraction from the debug
+  directory (`pdbPath`, RSDS/NB10) — all surfaced as extra F8
+  header fields. Synthetic PE32/PE32+ fixtures live in
+  `tests/backend_test.cpp` (in-code only), including a
+  deterministic mutation sweep (truncation prefixes + seeded
+  byte flips through `parseExecutable`).
 - **Layout units (frontend):** `Layout` column positions are in
   *cells*; multiply by `cellW` at draw time only. Pixel constants
   (`kMarginX`) must be converted to cells exactly once in
