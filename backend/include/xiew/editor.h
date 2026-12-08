@@ -55,6 +55,13 @@ enum class Dialog {
 	StringsStore,
 	ImportFilter,
 	ExportFilter,
+	Assembler,
+	Crypt,
+	CryptEdit,
+	CryptFile,
+	MacroManager,
+	MacroPrompt,
+	MacroFile,
 	Message,
 	Help,
 	Quit
@@ -321,6 +328,35 @@ private:
 	void enterBitsEdit(int unit);
 	std::string bitsPattern() const;
 	bool findRefToVa(uint64_t targetVa, bool fromCursor);
+	// Tier 3: assembler line, Crypt interpreter, keyboard macros.
+	bool assembleAtCursor(const std::string& text);
+	std::string currentDisasmText() const;
+	bool applyCryptProgram();
+	int validateCryptProgram() const; // first bad line index, -1 if OK
+	struct CryptOp {
+		bool isReg = false;
+		int regIndex = 0;
+		int regSize = 4;
+		int regShift = 0;
+		uint64_t imm = 0;
+	};
+	struct CryptCmd {
+		std::string mn;
+		std::vector<CryptOp> args;
+	};
+	bool parseCryptCmd(const std::string& line, CryptCmd* out) const;
+	bool cryptExecOne(const CryptCmd& cmd, std::string* err);
+	void traceCryptLine();
+	struct Macro {
+		std::string name;
+		std::vector<KeyEvent> events;
+		int delayMs = 0;
+		bool loop = false;
+		bool failSr = false;
+	};
+	void playMacro(int idx);
+	bool storeMacroToText(int idx, const std::string& path);
+	bool loadMacroFromText(int idx, const std::string& path);
 	std::vector<ExportInfo> visibleExports() const;
 	std::vector<size_t> importOrder() const; // imports[] indices, sorted+filtered
 	bool loadNamesFromText(const std::string& path);
@@ -407,6 +443,24 @@ private:
 	size_t argIndex_ = 0;
 	bool displayVa_ = true; // Alt+F1: show VA (true) or file offset
 	bool insertMode_ = false; // Ins: insert (true) vs overwrite typing/block ops
+	int asmContext_ = 0; // Assembler dialog: 0 = assemble at cursor, 1 = search
+	bool searchFailed_ = false; // set by runSearch miss (macro FailSr)
+	// Crypt dialog state (program lines are plain text, parsed on apply).
+	std::vector<std::string> cryptProgram_;
+	size_t cryptSelect_ = 0;
+	size_t cryptIp_ = 0; // execution start line (Plus/Minus)
+	int cryptSize_ = 1; // unit size bytes: 1/2/4/8 (F2)
+	bool cryptForward_ = true; // F3 direction
+	bool cryptFileStore_ = true; // CryptFile dialog mode
+	uint64_t cryptRegs_[16] = {};
+	// Keyboard macros (9 slots; slot 0 is the recording target).
+	Macro macros_[9];
+	bool recording_ = false;
+	bool playing_ = false;
+	size_t macroIndex_ = 0; // manager selection
+	int macroPromptKind_ = 0; // MacroPrompt: 0 rename, 1 delay
+	bool macroFileStore_ = true;
+	int macroFileIndex_ = 0;
 	bool searchReverse_ = false; // Alt+F7 / search-dialog F2
 	bool searchBlockScope_ = false; // search-dialog F4: limit to block
 	int searchParity_ = -1; // search-dialog F6: UTF-16 even/odd, -1 any

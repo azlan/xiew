@@ -151,6 +151,15 @@ until F3. Stray keystrokes must never corrupt bytes.
   Edit-mode F4/F5/F6 enter BitsEdit (bit cursor, F2 invert, F3
   restore original bit, F9 leave bits mode, Backspace restore
   previous bit) — typing is always byte-wise.
+- Assembler/Crypt/macros: CodeEdit Enter/F2 (or typing in asm focus)
+  opens the Assembler dialog (F2 opcode size, F4 command-select by
+  mnemonic prefix; Enter assembles at the cursor, and from search
+  context Enter searches instead); `Alt+F3`/edit `F7` opens Crypt
+  (program list editor: Enter edit line, Ins insert, Del delete,
+  +/− move IP, F2 size, F3 direction, F4 clear, F5 clear registers,
+  F6 next error, F7 apply, F9/F10 store/load, F11 trace one command);
+  `Ctrl+.` records Macro0, `Ctrl+0..8` plays, `Ctrl+-` opens the
+  macro manager (rename/delay/FailSr/loop/store/load/reorder).
 - Blocks: `*` sets the shared selection anchor (same anchor as
   Shift-selection, so rendering/`Ctrl+C` are shared); `Ctrl+*`
   extends to the whole file, `Alt+*` resizes the start to the
@@ -218,12 +227,14 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 ## Not implemented (don't assume; several keys are placeholders)
 
-Inline assembler (code-view Asm focus is state only), macros,
-Crypt (edit-mode `F7` shows "not supported yet"), PE resources
-view, MZ/NE/LE/LX/NLM headers, Xlat translation tables, HEM plugins
-(`F11` message only), block colours, `/oc=oep`-style switches,
-Ctrl+F5 goto origin, and Shift+F1 architecture selection (x86
-family only). Text-view Wrap/LnFeed/Table are placeholder messages.
+PE resources view, MZ/NE/LE/LX/NLM headers, Xlat translation
+tables, HEM plugins (`F11` message only), block colours,
+`/oc=oep`-style switches, Ctrl+F5 goto origin, and Shift+F1
+architecture selection (x86 family only). Text-view
+Wrap/LnFeed/Table are placeholder messages. Assembler/Crypt/Macro
+simplifications: assembler is a subset (see below), Crypt Trace
+steps one command on the first unit, macro loop caps at 100
+iterations and playback delay is stored but not timed.
 
 ## Roadmap (gap plan vs `hiew.txt` help file)
 
@@ -245,9 +256,13 @@ were missing at the time of analysis. Priority order decided:
   import name/DLL filters + Refer/RefAny, delay-import toggle, TLS
   callbacks, ELF symbol/needed-lib views). Header pages: 3 =
   exports (PE) / symbols (ELF), 4 = TLS, 5 = needed libs.
-- **Tier 3 (signature, big)**: inline assembler + assembler line
-  (subset first, Capstone-decode-validated), Crypt interpreter,
-  keyboard macros + manager.
+- **Tier 3 (signature, big) — DONE**: inline assembler + assembler
+  line (subset first, Capstone-decode-validated), Crypt interpreter,
+  keyboard macros + manager. Assembler subset: common integer
+  instructions (mov/movzx/movsx/lea, ALU group, test, inc/dec/neg/
+  not/mul/imul/div/idiv, shifts, xchg, push/pop, call/jmp/jcc/loop,
+  ret, system basics) with reg/imm/mem (incl. RIP-relative) operands
+  in 16/32/64-bit modes; 16-bit addressing is absolute-only.
 - **Tier 4 (niche)**: Xlat/codepage tables, Text wrap mode, MZ/NE/
   LE/LX/NLM headers, block colours, drive/device FileList entries.
 

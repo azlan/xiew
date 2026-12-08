@@ -819,7 +819,10 @@ int main(int argc, char** argv) {
 			s.setCursorOffset(0);
 			s.handleKey(key(xiew::Key::F7));
 			typeIntoDialog(s, "push rbp");
-			s.handleKey(key(xiew::Key::F7));
+			s.handleKey(key(xiew::Key::F7)); // calls the assembler
+			check(s.dialog() == xiew::Dialog::Assembler,
+				"search F7 opens the assembler dialog");
+			s.handleKey(key(xiew::Key::Enter)); // search context: search
 			check(s.dialog() == xiew::Dialog::None &&
 				s.mode() == xiew::Mode::Disasm &&
 				s.cursorOffset() == 44,
@@ -1478,6 +1481,175 @@ int main(int argc, char** argv) {
 		elf.handleKey(key(xiew::Key::Enter));
 		check(elf.cursorOffset() == 0x1008,
 			"needed-lib Enter jumps to its string");
+	}
+
+	// Assembler (CodeEdit Enter, subset encoder).
+	{
+		xiew::Editor asmEd;
+		asmEd.setViewport(16, 24);
+		check(asmEd.openFile(samplePath), "open file for assembler");
+		asmEd.handleKey(key(xiew::Key::Enter)); // -> Code
+		asmEd.setCursorOffset(44);
+		asmEd.handleKey(key(xiew::Key::F3)); // edit mode in Code view
+		check(asmEd.editMode(), "F3 enters edit mode in Code view");
+		auto asmType = [&](const std::string& text) {
+			asmEd.handleKey(key(xiew::Key::Enter)); // open assembler
+			for (int i = 0; i < 40; ++i)
+				asmEd.handleKey(key(xiew::Key::Backspace));
+			for (char c2 : text)
+				asmEd.handleKey(ch(static_cast<char32_t>(c2)));
+			asmEd.handleKey(key(xiew::Key::Enter));
+		};
+		asmEd.handleKey(key(xiew::Key::Enter)); // call assembler
+		check(asmEd.dialog() == xiew::Dialog::Assembler,
+			"CodeEdit Enter opens the assembler");
+		asmEd.handleKey(key(xiew::Key::Escape));
+		asmType("nop");
+		check(asmEd.dialog() == xiew::Dialog::None &&
+			asmEd.byteAt(44) == 0x90, "assembler nop");
+		asmType("mov eax, 0x2A");
+		check(asmEd.byteAt(44) == 0xC7 && asmEd.byteAt(45) == 0xC0 &&
+			asmEd.byteAt(46) == 0x2A, "assembler mov eax, imm32");
+		asmType("add rsp, 0x28");
+		check(asmEd.byteAt(44) == 0x48 && asmEd.byteAt(45) == 0x83 &&
+			asmEd.byteAt(46) == 0xC4 && asmEd.byteAt(47) == 0x28,
+			"assembler add rsp, imm8 (REX.W + 83)");
+		asmType("jmp $+5");
+		check(asmEd.byteAt(44) == 0xE9 && asmEd.byteAt(45) == 0x00,
+			"assembler jmp $+5 rel32 zero");
+		asmType("mov eax,");
+		check(asmEd.dialog() == xiew::Dialog::Message,
+			"assembler error shows a message");
+		asmEd.handleKey(key(xiew::Key::Escape));
+		asmEd.handleKey(key(xiew::Key::Escape)); // discard edit session
+		// 32-bit opcode size: no REX prefix on mov.
+		xiew::KeyEvent cf1 = key(xiew::Key::F1);
+		cf1.ctrl = true;
+		asmEd.handleKey(cf1); // 64 -> 16
+		asmEd.handleKey(cf1); // 16 -> 32
+		check(asmEd.disasmMode() == 32, "Ctrl+F1 to 32-bit for assembler");
+		asmEd.setCursorOffset(44);
+		asmEd.handleKey(key(xiew::Key::F3)); // edit
+		asmType("push rbp");
+		check(asmEd.byteAt(44) == 0x55, "assembler push rbp in 32-bit");
+		asmEd.handleKey(key(xiew::Key::Escape));
+	}
+
+	// Crypt (Alt+F3): sequential-fill program over a marked block,
+	// size/direction keys, store/load, clear.
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		fs::remove("crypt.txt", ec);
+		xiew::Editor cy;
+		cy.setViewport(16, 24);
+		check(cy.openFile(samplePath), "open file for crypt");
+		cy.setCursorOffset(0);
+		cy.handleKey(ch(U'*'));
+		for (int i = 0; i < 3; ++i)
+			cy.handleKey(key(xiew::Key::Right));
+		xiew::KeyEvent af3 = key(xiew::Key::F3);
+		af3.alt = true;
+		cy.handleKey(af3);
+		check(cy.dialog() == xiew::Dialog::Crypt, "Alt+F3 opens Crypt");
+		cy.handleKey(key(xiew::Key::Enter)); // edit first line
+		for (char c2 : std::string("mov al, cl"))
+			cy.handleKey(ch(static_cast<char32_t>(c2)));
+		cy.handleKey(key(xiew::Key::Enter));
+		check(cy.dialog() == xiew::Dialog::Crypt,
+			"Crypt line edit returns to the program");
+		cy.handleKey(key(xiew::Key::Insert)); // new line + edit
+		for (char c2 : std::string("add cl, 1"))
+			cy.handleKey(ch(static_cast<char32_t>(c2)));
+		cy.handleKey(key(xiew::Key::Enter));
+		cy.handleKey(key(xiew::Key::F9)); // Store
+		cy.handleKey(key(xiew::Key::Enter)); // default crypt.txt
+		check(cy.dialog() == xiew::Dialog::Crypt &&
+			fs::exists("crypt.txt", ec), "Crypt F9 stores the program");
+		cy.handleKey(key(xiew::Key::F4)); // Clear
+		check(cy.dialogText().find("(empty") != std::string::npos,
+			"Crypt F4 clears the program");
+		cy.handleKey(key(xiew::Key::F10)); // Load
+		cy.handleKey(key(xiew::Key::Enter));
+		check(cy.dialogText().find("mov al, cl") != std::string::npos,
+			"Crypt F10 loads the program");
+		cy.handleKey(key(xiew::Key::F2)); // Size -> Word
+		check(cy.dialogText().find("Word") != std::string::npos,
+			"Crypt F2 cycles the unit size");
+		cy.handleKey(key(xiew::Key::F2));
+		cy.handleKey(key(xiew::Key::F2));
+		cy.handleKey(key(xiew::Key::F2)); // back to Byte
+		cy.handleKey(key(xiew::Key::F7)); // Exit/apply
+		check(cy.dialog() == xiew::Dialog::None &&
+			cy.byteAt(0) == 0 && cy.byteAt(1) == 1 &&
+			cy.byteAt(2) == 2 && cy.byteAt(3) == 3,
+			"Crypt fills the block 00 01 02 03");
+		fs::remove("crypt.txt", ec);
+	}
+
+	// Keyboard macros: record to Macro0, play with Ctrl+0, FailSr
+	// abort, manager rename/store/load.
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		fs::remove("macro0.txt", ec);
+		xiew::Editor m;
+		m.setViewport(16, 24);
+		check(m.openFile(samplePath), "open file for macros");
+		auto ctrlDot = [&]() {
+			xiew::KeyEvent e = ch(U'.');
+			e.ctrl = true;
+			m.handleKey(e);
+		};
+		ctrlDot(); // start recording Macro0
+		m.handleKey(key(xiew::Key::Right));
+		m.handleKey(key(xiew::Key::Right));
+		ctrlDot(); // stop
+		m.setCursorOffset(0);
+		xiew::KeyEvent c0 = ch(U'0');
+		c0.ctrl = true;
+		m.handleKey(c0);
+		check(m.cursorOffset() == 2, "Ctrl+0 plays Macro0");
+		// Record a failing search into Macro0, enable FailSr.
+		ctrlDot();
+		m.handleKey(key(xiew::Key::F7));
+		for (char c2 : std::string("zzzz"))
+			m.handleKey(ch(static_cast<char32_t>(c2)));
+		m.handleKey(key(xiew::Key::Enter));
+		ctrlDot();
+		xiew::KeyEvent cMinus = ch(U'-');
+		cMinus.ctrl = true;
+		m.handleKey(cMinus);
+		check(m.dialog() == xiew::Dialog::MacroManager,
+			"Ctrl+- opens the macro manager");
+		xiew::KeyEvent af2 = key(xiew::Key::F2);
+		af2.alt = true;
+		m.handleKey(af2); // FailSr on
+		m.handleKey(key(xiew::Key::Escape));
+		m.setCursorOffset(0);
+		m.handleKey(c0);
+		check(m.message().find("search failed") != std::string::npos,
+			"FailSr aborts playback on a failed search");
+		// Rename + store + unload + load round-trip.
+		m.handleKey(cMinus);
+		m.handleKey(key(xiew::Key::F5)); // Rename
+		for (char c2 : std::string("mysearch"))
+			m.handleKey(ch(static_cast<char32_t>(c2)));
+		m.handleKey(key(xiew::Key::Enter));
+		check(m.dialogText().find("mysearch") != std::string::npos,
+			"macro rename shows in the manager");
+		m.handleKey(key(xiew::Key::F9)); // Store
+		m.handleKey(key(xiew::Key::Enter)); // macro0.txt
+		check(fs::exists("macro0.txt", ec), "macro stored to file");
+		m.handleKey(key(xiew::Key::F8)); // Unload Macro0
+		m.handleKey(key(xiew::Key::F10)); // Load
+		m.handleKey(key(xiew::Key::Enter));
+		m.handleKey(key(xiew::Key::Escape));
+		m.setCursorOffset(0);
+		m.handleKey(c0);
+		check(m.message().find("search failed") != std::string::npos,
+			"loaded macro plays (and FailSr still aborts)");
+		fs::remove("macro0.txt", ec);
 	}
 
 	// --- F9 Files dialog (Hiew-style explorer) -----------------------

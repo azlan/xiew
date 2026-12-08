@@ -53,6 +53,9 @@ press `F3` for edit mode. `Esc` discards an edit session, `F9` saves it.
 | `Alt+=` | Calculator (`@D` reads the DWORD under the cursor; `…h/…t/…o/…i` bases) |
 | `;` / `Shift+F12` / `F12` | Comment / name / Names window for the current location |
 | `Alt+F6` | Strings dialog (ASCII/Unicode strings; Enter jumps or finds references in Code view) |
+| `Enter`/`F2` (Code edit) | Assembler line (subset: common integer instructions, reg/imm/mem operands) |
+| `Alt+F3` / edit `F7` | Crypt dialog (tiny interpreter over the marked block) |
+| `Ctrl+.` / `Ctrl+0..8` / `Ctrl+-` | Record macro0 / play macro / macro manager |
 | `Ctrl+Enter` / `Shift+F7` | Repeat last search (`Alt+F7` toggles direction) |
 | `F6` | DatRef (Hex/Text: find cursor address stored as data) / Refer (Code: find call/jmp to cursor); `Ctrl+F6` = next |
 | Edit-mode F-keys | `F3` Undo, `F4`/`F5`/`F6` Byte/Word/Dword entry unit, `F8` Xor, `F9` Update (save+exit), `F10` Trunc; `Ctrl+F1` cycles opcode size 16/32/64, `Alt+F1` VA/offset display, `Shift+F9` offsets-under-cursor table, `Shift+F10` follow offset at cursor; in Code view `1`–`9`/`A`–`Z` follow the annotated branch, `0` returns; `Tab` cycles open files, `Ctrl+BkSp` file-history manager, `Alt+F10` closes the current buffer |

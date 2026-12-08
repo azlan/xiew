@@ -311,6 +311,851 @@ bool compileHexNibbles(const std::string& in, std::vector<int>* out) {
 	return out->size() >= 2 && out->size() % 2 == 0;
 }
 
+// --- assembler (subset) -------------------------------------------------
+std::string lowerAscii(const std::string& s); // defined below with fs helpers
+
+struct RegInfo {
+	int index = 0; // canonical encoding index 0..15
+	int size = 4; // bytes
+	int shift = 0; // bit shift for high-byte regs (ah..bh)
+};
+
+std::string trimStr(const std::string& s) {
+	size_t b = s.find_first_not_of(" \t");
+	if (b == std::string::npos)
+		return std::string();
+	size_t e = s.find_last_not_of(" \t");
+	return s.substr(b, e - b + 1);
+}
+
+std::optional<RegInfo> parseRegName(const std::string& raw) {
+	std::string s = lowerAscii(trimStr(raw));
+	static const char* n64[] = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp",
+		"rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15" };
+	static const char* n32[] = { "eax", "ecx", "edx", "ebx", "esp", "ebp",
+		"esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d",
+		"r15d" };
+	static const char* n16[] = { "ax", "cx", "dx", "bx", "sp", "bp",
+		"si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w",
+		"r15w" };
+	static const char* n8l[] = { "al", "cl", "dl", "bl", "spl", "bpl",
+		"sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b",
+		"r15b" };
+	static const char* n8h[] = { "ah", "ch", "dh", "bh" };
+	for (int i = 0; i < 16; ++i)
+		if (s == n64[i]) return RegInfo{ i, 8, 0 };
+	for (int i = 0; i < 16; ++i)
+		if (s == n32[i]) return RegInfo{ i, 4, 0 };
+	for (int i = 0; i < 16; ++i)
+		if (s == n16[i]) return RegInfo{ i, 2, 0 };
+	for (int i = 0; i < 16; ++i)
+		if (s == n8l[i]) return RegInfo{ i, 1, 0 };
+	for (int i = 0; i < 4; ++i)
+		if (s == n8h[i]) return RegInfo{ i + 4, 1, 8 };
+	return std::nullopt;
+}
+
+// Hiew number: hex by default, suffixes h/t/o/i, 0x prefix, leading-0
+// octal (all-octal-digit tokens only). Optional leading sign.
+bool parseHiewNumber(const std::string& raw, uint64_t* out) {
+	std::string t = trimStr(raw);
+	bool neg = false;
+	if (!t.empty() && (t[0] == '-' || t[0] == '+')) {
+		neg = t[0] == '-';
+		t = t.substr(1);
+	}
+	long long base = 16;
+	bool baseSet = false;
+	if (!t.empty()) {
+		char last = t.back();
+		if (last == 'h' || last == 'H') { base = 16; baseSet = true; }
+		else if (last == 't' || last == 'T') { base = 10; baseSet = true; }
+		else if (last == 'o' || last == 'O') { base = 8; baseSet = true; }
+		else if (last == 'i' || last == 'I') { base = 2; baseSet = true; }
+		if (baseSet)
+			t.pop_back();
+	}
+	if (!baseSet && t.size() > 2 && t[0] == '0'
+		&& (t[1] == 'x' || t[1] == 'X')) {
+		base = 16;
+		baseSet = true;
+		t = t.substr(2);
+	} else if (!baseSet && t.size() > 1 && t[0] == '0') {
+		bool allOctal = true;
+		for (char c : t)
+			if (c < '0' || c > '7')
+				allOctal = false;
+		if (allOctal) {
+			base = 8;
+			baseSet = true;
+		}
+	}
+	if (t.empty())
+		return false;
+	uint64_t v = 0;
+	for (char c : t) {
+		int digit;
+		if (c >= '0' && c <= '9')
+			digit = c - '0';
+		else if (base == 16 && c >= 'a' && c <= 'f')
+			digit = c - 'a' + 10;
+		else if (base == 16 && c >= 'A' && c <= 'F')
+			digit = c - 'A' + 10;
+		else
+			return false;
+		if (digit >= base)
+			return false;
+		v = v * static_cast<uint64_t>(base) + static_cast<uint64_t>(digit);
+	}
+	*out = neg ? (0 - v) : v;
+	return true;
+}
+
+struct AsmOp {
+	int kind = 0; // 0 none, 1 reg, 2 imm, 3 mem
+	RegInfo reg;
+	uint64_t imm = 0;
+	int memSize = 0; // explicit byte/word/dword/qword prefix, 0 if none
+	bool hasRip = false;
+	int base = -1; // canonical reg index, -1 none, -2 absolute (16-bit)
+	int index = -1;
+	int scale = 1;
+	int64_t disp = 0;
+	bool hasDisp = false;
+};
+
+bool parseAsmOperand(const std::string& raw, int modeBits, uint64_t addr,
+	AsmOp* op, std::string* err) {
+	std::string s = trimStr(raw);
+	std::string low = lowerAscii(s);
+	// Optional size prefix: byte/word/dword/qword [ptr]
+	static const std::pair<const char*, int> kSizes[] = {
+		{ "qword", 8 }, { "dword", 4 }, { "word", 2 }, { "byte", 1 } };
+	for (const auto& kp : kSizes) {
+		std::string kw = kp.first;
+		if (low.rfind(kw, 0) == 0) {
+			std::string rest = trimStr(low.substr(kw.size()));
+			if (rest.rfind("ptr", 0) == 0)
+				rest = trimStr(rest.substr(3));
+			if (!rest.empty() && rest[0] == '[') {
+				op->memSize = kp.second;
+				s = rest;
+				low = rest;
+				break;
+			}
+		}
+	}
+	if (!s.empty() && s[0] == '[') {
+		if (s.back() != ']') {
+			*err = "unterminated memory operand";
+			return false;
+		}
+		op->kind = 3;
+		std::string inner = s.substr(1, s.size() - 2);
+		if (modeBits == 16) {
+			uint64_t v = 0;
+			if (!parseHiewNumber(inner, &v)) {
+				*err = "16-bit addressing not supported (absolute only)";
+				return false;
+			}
+			op->base = -2;
+			op->disp = static_cast<int64_t>(v);
+			op->hasDisp = true;
+			return true;
+		}
+		// Split by +/- keeping signs; bracket depth is 0 here.
+		size_t i = 0;
+		int sign = 1;
+		bool first = true;
+		while (i < inner.size()) {
+			if (!first) {
+				char c = inner[i];
+				if (c != '+' && c != '-') {
+					*err = "bad memory operand";
+					return false;
+				}
+				sign = c == '-' ? -1 : 1;
+				++i;
+			}
+			first = false;
+			size_t j = i;
+			while (j < inner.size() && inner[j] != '+' && inner[j] != '-')
+				++j;
+			std::string term = trimStr(inner.substr(i, j - i));
+			i = j;
+			if (term.empty())
+				continue;
+			std::string lt = lowerAscii(term);
+			if (lt == "rip") {
+				if (sign < 0 || op->hasRip) {
+					*err = "bad rip-relative operand";
+					return false;
+				}
+				op->hasRip = true;
+				continue;
+			}
+			size_t star = lt.find('*');
+			if (star != std::string::npos) {
+				std::string a = trimStr(lt.substr(0, star));
+				std::string b = trimStr(lt.substr(star + 1));
+				auto ra = parseRegName(a);
+				uint64_t bn = 0;
+				if (ra && parseHiewNumber(b, &bn)) {
+					op->index = ra->index;
+					op->scale = static_cast<int>(bn);
+				} else if (auto rb = parseRegName(b)) {
+					uint64_t an = 0;
+					if (!parseHiewNumber(a, &an)) {
+						*err = "bad scaled index";
+						return false;
+					}
+					op->index = rb->index;
+					op->scale = static_cast<int>(an);
+				} else {
+					*err = "bad scaled index";
+					return false;
+				}
+				if (op->scale != 1 && op->scale != 2 && op->scale != 4
+					&& op->scale != 8) {
+					*err = "scale must be 1/2/4/8";
+					return false;
+				}
+				if (sign < 0) {
+					*err = "index register cannot be subtracted";
+					return false;
+				}
+				continue;
+			}
+			if (auto r = parseRegName(term)) {
+				if (r->size < 4) {
+					*err = "addressing register must be 32/64-bit";
+					return false;
+				}
+				if (sign < 0) {
+					*err = "base register cannot be subtracted";
+					return false;
+				}
+				if (op->base < 0 && op->index < 0) {
+					op->base = r->index;
+				} else if (op->index < 0) {
+					op->index = r->index;
+					op->scale = 1;
+				} else {
+					*err = "too many registers in memory operand";
+					return false;
+				}
+				continue;
+			}
+			uint64_t v = 0;
+			if (!parseHiewNumber(term, &v)) {
+				*err = "bad memory term '" + term + "'";
+				return false;
+			}
+			op->disp += sign * static_cast<int64_t>(v);
+			op->hasDisp = true;
+		}
+		if (op->hasRip && (op->base >= 0 || op->index >= 0)) {
+			*err = "rip-relative operand cannot have base/index";
+			return false;
+		}
+		return true;
+	}
+	if (auto r = parseRegName(s)) {
+		op->kind = 1;
+		op->reg = *r;
+		return true;
+	}
+	if (!s.empty() && s[0] == '\'') {
+		if (s.size() < 3 || s.back() != '\'') {
+			*err = "unterminated character literal";
+			return false;
+		}
+		uint64_t v = 0;
+		for (size_t i = 1; i + 1 < s.size() && i <= 8; ++i)
+			v = (v << 8) | static_cast<unsigned char>(s[i]);
+		op->kind = 2;
+		op->imm = v;
+		return true;
+	}
+	if (!s.empty() && s[0] == '$') {
+		std::string rest = trimStr(s.substr(1));
+		op->kind = 2;
+		if (rest.empty()) {
+			op->imm = addr;
+			return true;
+		}
+		if (rest[0] == '+' || rest[0] == '-') {
+			bool neg = rest[0] == '-';
+			uint64_t v = 0;
+			if (!parseHiewNumber(rest.substr(1), &v)) {
+				*err = "bad $-relative operand";
+				return false;
+			}
+			op->imm = neg ? addr - v : addr + v;
+			return true;
+		}
+		*err = "bad $-relative operand";
+		return false;
+	}
+	uint64_t v = 0;
+	if (parseHiewNumber(s, &v)) {
+		op->kind = 2;
+		op->imm = v;
+		return true;
+	}
+	*err = "bad operand '" + raw + "'";
+	return false;
+}
+
+struct RmEnc {
+	uint8_t modrm = 0;
+	std::vector<uint8_t> tail; // SIB + displacement
+	bool rexB = false;
+	bool rexX = false;
+};
+
+bool assembleLine(const std::string& text, int modeBits, uint64_t addr,
+	std::vector<uint8_t>* outBytes, std::string* errOut) {
+	*outBytes = std::vector<uint8_t>();
+	auto fail = [&](const std::string& m) {
+		*errOut = m;
+		return false;
+	};
+	std::string t = trimStr(text);
+	if (t.empty())
+		return fail("empty line");
+	size_t sp = t.find_first_of(" \t");
+	std::string mn = lowerAscii(sp == std::string::npos ? t
+		: t.substr(0, sp));
+	std::string rest = sp == std::string::npos ? std::string()
+		: trimStr(t.substr(sp + 1));
+	// Split operands on top-level commas.
+	std::vector<std::string> operandStrs;
+	if (!rest.empty()) {
+		size_t begin = 0;
+		int depth = 0;
+		for (size_t i = 0; i <= rest.size(); ++i) {
+			if (i == rest.size() || (rest[i] == ',' && depth == 0)) {
+				operandStrs.push_back(trimStr(
+					rest.substr(begin, i - begin)));
+				begin = i + 1;
+				continue;
+			}
+			if (rest[i] == '[')
+				++depth;
+			else if (rest[i] == ']')
+				--depth;
+		}
+	}
+	std::vector<AsmOp> ops;
+	for (const std::string& os : operandStrs) {
+		AsmOp op;
+		std::string err;
+		if (!parseAsmOperand(os, modeBits, addr, &op, &err))
+			return fail(err);
+		if (op.kind == 1 && op.reg.size == 8 && modeBits != 64)
+			return fail("64-bit register in 16/32-bit mode");
+		ops.push_back(op);
+	}
+
+	std::vector<uint8_t>& out = *outBytes;
+	auto emitImm = [&](uint64_t v, int nbytes) {
+		for (int i = 0; i < nbytes; ++i)
+			out.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+	};
+	// REX/66 prefix emission. rexReg/rmBase/index are canonical
+	// indices or -1; byteReg marks spl/bpl/sil/dil/r8b involvement.
+	auto emitPrefix = [&](int opSize, int rexReg, int rmBase, int indexReg,
+		bool byteReg) {
+		if ((modeBits == 64 || modeBits == 32) && opSize == 2)
+			out.push_back(0x66);
+		else if (modeBits == 16 && opSize == 4)
+			out.push_back(0x66);
+		if (modeBits != 64)
+			return;
+		uint8_t rex = 0x40;
+		if (opSize == 8)
+			rex |= 0x08;
+		if (rexReg >= 8)
+			rex |= 0x04;
+		if (indexReg >= 8)
+			rex |= 0x02;
+		if (rmBase >= 8)
+			rex |= 0x01;
+		if (rex != 0x40 || byteReg)
+			out.push_back(rex);
+	};
+	auto encodeRm = [&](const AsmOp& op, int regDigit,
+		RmEnc* r) -> bool {
+		r->rexB = false;
+		r->rexX = false;
+		r->tail.clear();
+		if (op.kind == 1) {
+			r->modrm = static_cast<uint8_t>(0xC0
+				| ((regDigit & 7) << 3) | (op.reg.index & 7));
+			r->rexB = op.reg.index >= 8;
+			return true;
+		}
+		if (op.kind != 3)
+			return fail("expected register/memory operand");
+		if (modeBits == 16) {
+			if (op.base != -2)
+				return fail("16-bit addressing not supported (absolute only)");
+			r->modrm = static_cast<uint8_t>((regDigit & 7) << 3 | 6);
+			r->tail.push_back(static_cast<uint8_t>(op.disp & 0xFF));
+			r->tail.push_back(static_cast<uint8_t>((op.disp >> 8) & 0xFF));
+			return true;
+		}
+		auto dispBytes = [&](int mod) {
+			if (mod == 1) {
+				r->tail.push_back(static_cast<uint8_t>(op.disp));
+			} else if (mod == 2 || op.base < 0 || op.hasRip) {
+				uint32_t d32 = static_cast<uint32_t>(op.disp);
+				for (int i = 0; i < 4; ++i)
+					r->tail.push_back(static_cast<uint8_t>((d32 >> (8 * i)) & 0xFF));
+			}
+		};
+		if (op.hasRip) {
+			r->modrm = static_cast<uint8_t>(((regDigit & 7) << 3) | 5);
+			dispBytes(2);
+			return true;
+		}
+		auto modFor = [&](int baseIdx) {
+			if (!op.hasDisp && baseIdx >= 0 && (baseIdx & 7) != 5)
+				return 0;
+			if (op.disp >= -128 && op.disp <= 127
+				&& !(op.base < 0))
+				return 1;
+			return 2;
+		};
+		if (op.index >= 0) {
+			int mod = op.base < 0 ? 0 : modFor(op.base);
+			r->modrm = static_cast<uint8_t>((mod << 6)
+				| ((regDigit & 7) << 3) | 4);
+			int scaleBits = op.scale == 1 ? 0 : op.scale == 2 ? 1
+				: op.scale == 4 ? 2 : 3;
+			uint8_t sib = static_cast<uint8_t>((scaleBits << 6)
+				| ((op.index & 7) << 3)
+				| (op.base < 0 ? 5 : (op.base & 7)));
+			r->tail.push_back(sib);
+			r->rexB = op.base >= 8;
+			r->rexX = op.index >= 8;
+			if (op.base < 0)
+				dispBytes(2);
+			else
+				dispBytes(mod);
+			return true;
+		}
+		if (op.base < 0) {
+			// Absolute disp32 via SIB (mod 0, rm 4, SIB base 5).
+			r->modrm = static_cast<uint8_t>(((regDigit & 7) << 3) | 4);
+			r->tail.push_back(0x25);
+			dispBytes(2);
+			return true;
+		}
+		int mod = modFor(op.base);
+		r->modrm = static_cast<uint8_t>((mod << 6)
+			| ((regDigit & 7) << 3) | (op.base & 7));
+		r->rexB = op.base >= 8;
+		if ((op.base & 7) == 4) {
+			// rsp/r12 need a SIB byte (no index).
+			r->tail.push_back(static_cast<uint8_t>(
+				((op.base & 7) == 4 && op.base >= 8 ? 0x20 : 0x24)
+				| (op.base & 7)));
+			// SIB: scale 0, index 4 (none), base &7. The byte above
+			// for base 4 is 0x24; for r12 it is 0x24 as well (base 4).
+			r->tail.back() = 0x24;
+		}
+		dispBytes(mod);
+		return true;
+	};
+	auto operandSizeOf = [&](const AsmOp& op, int fallback) -> int {
+		if (op.kind == 1)
+			return op.reg.size;
+		if (op.kind == 3 && op.memSize)
+			return op.memSize;
+		return fallback;
+	};
+	// Generic r/m encoding: prefix + opcode + ModRM/SIB/disp + imm.
+	auto emitRm = [&](int opSize, int rexRegIdx, const AsmOp& rmOp,
+		int regDigit, const std::vector<uint8_t>& opcode,
+		const std::vector<uint8_t>& imm = std::vector<uint8_t>()) -> bool {
+		RmEnc r;
+		if (!encodeRm(rmOp, regDigit, &r))
+			return false;
+		bool byteReg = opSize == 1
+			&& ((rexRegIdx >= 4 && rexRegIdx < 8)
+				|| (rmOp.kind == 1 && rmOp.reg.index >= 4
+					&& rmOp.reg.index < 8 && rmOp.reg.shift == 0));
+		int rmBase = rmOp.kind == 1 ? rmOp.reg.index : rmOp.base;
+		emitPrefix(opSize, rexRegIdx, rmBase,
+			rmOp.kind == 3 ? rmOp.index : -1, byteReg);
+		out.insert(out.end(), opcode.begin(), opcode.end());
+		out.push_back(r.modrm);
+		out.insert(out.end(), r.tail.begin(), r.tail.end());
+		out.insert(out.end(), imm.begin(), imm.end());
+		return true;
+	};
+	auto immBytes = [&](uint64_t v, int nbytes) {
+		std::vector<uint8_t> b;
+		for (int i = 0; i < nbytes; ++i)
+			b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+		return b;
+	};
+	auto fitsInt8 = [&](uint64_t v) {
+		return static_cast<int64_t>(v) >= -128
+			&& static_cast<int64_t>(v) <= 127;
+	};
+
+	// --- fixed encodings -------------------------------------------------
+	if (mn == "nop") {
+		if (!ops.empty()) return fail("nop takes no operands");
+		out.push_back(0x90);
+		return true;
+	}
+	if (mn == "ret" || mn == "retn") {
+		if (ops.empty()) { out.push_back(0xC3); return true; }
+		if (ops.size() == 1 && ops[0].kind == 2) {
+			out.push_back(0xC2);
+			emitImm(ops[0].imm, 2);
+			return true;
+		}
+		return fail("bad ret operands");
+	}
+	if (mn == "leave") { out.push_back(0xC9); return true; }
+	if (mn == "hlt") { out.push_back(0xF4); return true; }
+	if (mn == "int3") { out.push_back(0xCC); return true; }
+	if (mn == "syscall") {
+		out.push_back(0x0F);
+		out.push_back(0x05);
+		return true;
+	}
+	if (mn == "cdqe" || mn == "cltq") {
+		if (modeBits == 64) out.push_back(0x48);
+		out.push_back(0x98);
+		return true;
+	}
+	if (mn == "cqo" || mn == "cltd") {
+		if (modeBits == 64) out.push_back(0x48);
+		out.push_back(0x99);
+		return true;
+	}
+	if (mn == "pushf" || mn == "pushfq" || mn == "pushfd") {
+		out.push_back(0x9C);
+		return true;
+	}
+	if (mn == "popf" || mn == "popfq" || mn == "popfd") {
+		out.push_back(0x9D);
+		return true;
+	}
+	if (mn == "xlat") {
+		out.push_back(0xD7);
+		return true;
+	}
+	if (mn == "cbw" || mn == "cwde") {
+		if (modeBits != 16) out.push_back(0x66);
+		out.push_back(0x98);
+		return true;
+	}
+
+	// --- branches ---------------------------------------------------------
+	auto relBytes = [&](uint64_t target, int totalLen, int nbytes) {
+		int64_t rel = static_cast<int64_t>(target)
+			- (static_cast<int64_t>(addr) + totalLen);
+		return immBytes(static_cast<uint64_t>(rel), nbytes);
+	};
+	auto isJcc = mn.rfind("j", 0) == 0 && mn != "jmp";
+	if (mn == "call" || mn == "jmp" || isJcc || mn.rfind("loop", 0) == 0
+		|| mn == "jrcxz" || mn == "jecxz" || mn == "jcxz") {
+		if (ops.size() != 1)
+			return fail(mn + " needs one operand");
+		const AsmOp& op = ops[0];
+		if (op.kind == 2) {
+			uint64_t target = op.imm;
+			if (mn == "call") {
+				out.push_back(0xE8);
+				int n = modeBits == 16 ? 2 : 4;
+				auto b = relBytes(target, 1 + n, n);
+				out.insert(out.end(), b.begin(), b.end());
+				return true;
+			}
+			if (mn == "jmp") {
+				out.push_back(0xE9);
+				int n = modeBits == 16 ? 2 : 4;
+				auto b = relBytes(target, 1 + n, n);
+				out.insert(out.end(), b.begin(), b.end());
+				return true;
+			}
+			struct Jcc { const char* name; uint8_t cc; };
+			static const Jcc kJcc[] = {
+				{ "jo", 0 }, { "jno", 1 }, { "jb", 2 }, { "jae", 3 },
+				{ "je", 4 }, { "jz", 4 }, { "jne", 5 }, { "jnz", 5 },
+				{ "jbe", 6 }, { "ja", 7 }, { "js", 8 }, { "jns", 9 },
+				{ "jp", 0xA }, { "jnp", 0xB }, { "jl", 0xC },
+				{ "jge", 0xD }, { "jle", 0xE }, { "jg", 0xF },
+				{ "jc", 2 }, { "jnc", 3 },
+			};
+			for (const Jcc& j : kJcc) {
+				if (mn == j.name) {
+					out.push_back(0x0F);
+					out.push_back(static_cast<uint8_t>(0x80 | j.cc));
+					int n = modeBits == 16 ? 2 : 4;
+					auto b = relBytes(target, 2 + n, n);
+					out.insert(out.end(), b.begin(), b.end());
+					return true;
+				}
+			}
+			uint8_t loopOp = mn == "loop" ? 0xE2
+				: mn == "loope" || mn == "loopz" ? 0xE1
+				: mn == "loopne" || mn == "loopnz" ? 0xE0
+				: mn == "jrcxz" ? 0xE3 : mn == "jecxz" ? 0xE3 : 0xE3;
+			int64_t rel = static_cast<int64_t>(target)
+				- (static_cast<int64_t>(addr) + 2);
+			if (rel < -128 || rel > 127)
+				return fail("loop target out of range");
+			out.push_back(loopOp);
+			out.push_back(static_cast<uint8_t>(rel));
+			return true;
+		}
+		if (op.kind == 1 || op.kind == 3) {
+			int digit = mn == "call" ? 2 : 4;
+			int sz = op.kind == 1 ? op.reg.size
+				: (op.memSize ? op.memSize : (modeBits == 16 ? 2 : 4));
+			if (mn == "jmp" || mn == "call")
+				return emitRm(sz, -1, op, digit, { 0xFF });
+			return fail("bad branch operand");
+		}
+		return fail("bad branch operand");
+	}
+
+	// --- push / pop --------------------------------------------------------
+	if (mn == "push") {
+		if (ops.size() != 1) return fail("push needs one operand");
+		const AsmOp& op = ops[0];
+		if (op.kind == 1) {
+			if (modeBits == 64 && op.reg.index >= 8)
+				out.push_back(0x41);
+			out.push_back(static_cast<uint8_t>(0x50 | (op.reg.index & 7)));
+			return true;
+		}
+		if (op.kind == 2) {
+			if (fitsInt8(op.imm)) {
+				out.push_back(0x6A);
+				out.push_back(static_cast<uint8_t>(op.imm));
+			} else {
+				out.push_back(0x68);
+				emitImm(op.imm, modeBits == 16 ? 2 : 4);
+			}
+			return true;
+		}
+		return emitRm(modeBits == 16 ? 2 : (modeBits == 64 ? 8 : 4),
+			-1, op, 6, { 0xFF });
+	}
+	if (mn == "pop") {
+		if (ops.size() != 1) return fail("pop needs one operand");
+		const AsmOp& op = ops[0];
+		if (op.kind == 1) {
+			if (modeBits == 64 && op.reg.index >= 8)
+				out.push_back(0x41);
+			out.push_back(static_cast<uint8_t>(0x58 | (op.reg.index & 7)));
+			return true;
+		}
+		return emitRm(modeBits == 16 ? 2 : (modeBits == 64 ? 8 : 4),
+			-1, op, 0, { 0x8F });
+	}
+
+	// --- mov / movzx / movsx / lea ----------------------------------------
+	if (mn == "mov" || mn == "movzx" || mn == "movsx" || mn == "lea") {
+		if (ops.size() != 2)
+			return fail(mn + " needs two operands");
+		const AsmOp& d = ops[0];
+		const AsmOp& s = ops[1];
+		if (mn == "lea") {
+			if (d.kind != 1 || s.kind != 3)
+				return fail("lea needs reg, mem");
+			return emitRm(d.reg.size, d.reg.index, s,
+				d.reg.index & 7, { 0x8D });
+		}
+		if (mn == "movzx" || mn == "movsx") {
+			if (d.kind != 1 || (s.kind != 1 && s.kind != 3))
+				return fail(mn + " needs reg, reg/mem");
+			int srcSize = s.kind == 1 ? s.reg.size
+				: (s.memSize ? s.memSize : 1);
+			uint8_t op2 = mn == "movzx"
+				? (srcSize == 1 ? 0xB6 : 0xB7)
+				: (srcSize == 1 ? 0xBE : 0xBF);
+			if (srcSize != 1 && srcSize != 2)
+				return fail("movzx/movsx source must be byte/word");
+			return emitRm(d.reg.size, d.reg.index, s,
+				d.reg.index & 7, { 0x0F, op2 });
+		}
+		if (d.kind == 1 && s.kind == 1) {
+			int sz = d.reg.size;
+			if (s.reg.size != sz)
+				return fail("operand size mismatch");
+			return emitRm(sz, s.reg.index, d, s.reg.index & 7, { 0x89 });
+		}
+		if (d.kind == 1 && s.kind == 3) {
+			int sz = d.reg.size;
+			return emitRm(sz, d.reg.index, s, d.reg.index & 7, { 0x8B });
+		}
+		if (d.kind == 3 && s.kind == 1) {
+			int sz = s.reg.size;
+			return emitRm(sz, s.reg.index, d, s.reg.index & 7, { 0x89 });
+		}
+		if (d.kind == 1 && s.kind == 2) {
+			int sz = d.reg.size;
+			if (sz == 8 && modeBits == 64
+				&& (s.imm > 0x7FFFFFFFULL && s.imm < 0xFFFFFFFF80000000ULL)) {
+				emitPrefix(8, -1, d.reg.index, -1, false);
+				out.push_back(static_cast<uint8_t>(
+					0xB8 | (d.reg.index & 7)));
+				emitImm(s.imm, 8);
+				return true;
+			}
+			int immN = sz == 1 ? 1 : sz == 2 ? 2 : 4;
+			uint8_t opc = sz == 1 ? 0xC6 : 0xC7;
+			return emitRm(sz, -1, d, 0, { opc }, immBytes(s.imm, immN));
+		}
+		if (d.kind == 3 && s.kind == 2) {
+			int sz = d.memSize ? d.memSize : 4;
+			int immN = sz == 1 ? 1 : sz == 2 ? 2 : 4;
+			uint8_t opc = sz == 1 ? 0xC6 : 0xC7;
+			return emitRm(sz, -1, d, 0, { opc }, immBytes(s.imm, immN));
+		}
+		return fail("bad mov operands");
+	}
+
+	// --- ALU group ----------------------------------------------------------
+	struct AluInfo { const char* name; int digit; uint8_t base; uint8_t base3; };
+	static const AluInfo kAlu[] = {
+		{ "add", 0, 0x01, 0x03 }, { "or", 1, 0x09, 0x0B },
+		{ "and", 4, 0x21, 0x23 }, { "sub", 5, 0x29, 0x2B },
+		{ "xor", 6, 0x31, 0x33 }, { "cmp", 7, 0x39, 0x3B },
+	};
+	for (const AluInfo& alu : kAlu) {
+		if (mn != alu.name)
+			continue;
+		if (ops.size() != 2)
+			return fail(mn + " needs two operands");
+		const AsmOp& d = ops[0];
+		const AsmOp& s = ops[1];
+		if (d.kind == 1 && s.kind == 1) {
+			int sz = d.reg.size;
+			// 8-bit forms are the even opcode below the 32-bit one.
+			uint8_t opc = static_cast<uint8_t>(sz == 1
+				? alu.base - 1 : alu.base);
+			return emitRm(sz, s.reg.index, d, s.reg.index & 7, { opc });
+		}
+		if (d.kind == 1 && s.kind == 3) {
+			int sz = d.reg.size;
+			uint8_t opc = static_cast<uint8_t>(sz == 1
+				? alu.base3 - 1 : alu.base3);
+			return emitRm(sz, d.reg.index, s, d.reg.index & 7, { opc });
+		}
+		if (d.kind == 3 && s.kind == 1) {
+			int sz = s.reg.size;
+			return emitRm(sz, s.reg.index, d, s.reg.index & 7,
+				{ static_cast<uint8_t>(sz == 1 ? alu.base - 1
+					: alu.base) });
+		}
+		if (s.kind == 2 && (d.kind == 1 || d.kind == 3)) {
+			int sz = operandSizeOf(d, 4);
+			if (fitsInt8(s.imm) && sz != 1) {
+				return emitRm(sz, -1, d, alu.digit, { 0x83 },
+					immBytes(s.imm, 1));
+			}
+			int immN = sz == 1 ? 1 : sz == 2 ? 2 : 4;
+			uint8_t opc = sz == 1 ? 0x80 : 0x81;
+			return emitRm(sz, -1, d, alu.digit, { opc },
+				immBytes(s.imm, immN));
+		}
+		return fail("bad " + mn + " operands");
+	}
+	if (mn == "test") {
+		if (ops.size() != 2)
+			return fail("test needs two operands");
+		const AsmOp& d = ops[0];
+		const AsmOp& s = ops[1];
+		if (d.kind == 1 && s.kind == 1)
+			return emitRm(d.reg.size, s.reg.index, d,
+				s.reg.index & 7,
+				{ static_cast<uint8_t>(d.reg.size == 1 ? 0x84 : 0x85) });
+		if (s.kind == 2 && (d.kind == 1 || d.kind == 3)) {
+			int sz = operandSizeOf(d, 4);
+			int immN = sz == 1 ? 1 : sz == 2 ? 2 : 4;
+			uint8_t opc = sz == 1 ? 0xF6 : 0xF7;
+			return emitRm(sz, -1, d, 0, { opc }, immBytes(s.imm, immN));
+		}
+		if (d.kind == 3 && s.kind == 1)
+			return emitRm(s.reg.size, s.reg.index, d,
+				s.reg.index & 7,
+				{ static_cast<uint8_t>(s.reg.size == 1 ? 0x84 : 0x85) });
+		return fail("bad test operands");
+	}
+
+	// --- inc/dec/neg/not/mul/div + shifts + xchg ----------------------------
+	struct GrpInfo { const char* name; int digit; };
+	auto grpF6F7 = [&](const std::vector<std::pair<std::string, int>>& table,
+		const AsmOp& op) -> bool {
+		for (const auto& kv : table) {
+			if (mn != kv.first)
+				continue;
+			int sz = operandSizeOf(op, modeBits == 64 ? 8 : 4);
+			uint8_t opc = sz == 1 ? 0xF6 : 0xF7;
+			return emitRm(sz, -1, op, kv.second, { opc });
+		}
+		return false;
+	};
+	if (ops.size() == 1 && (ops[0].kind == 1 || ops[0].kind == 3)) {
+		if (mn == "inc" || mn == "dec") {
+			int sz = operandSizeOf(ops[0], modeBits == 64 ? 8 : 4);
+			return emitRm(sz, -1, ops[0], mn == "inc" ? 0 : 1, { 0xFF });
+		}
+		if (grpF6F7({ { "neg", 3 }, { "not", 2 }, { "mul", 4 },
+			{ "imul", 5 }, { "div", 6 }, { "idiv", 7 } }, ops[0]))
+			return true;
+	}
+	if (ops.size() == 2) {
+		struct ShiftInfo { const char* name; int digit; };
+		static const ShiftInfo kShifts[] = {
+			{ "rol", 0 }, { "ror", 1 }, { "shl", 4 }, { "sal", 4 },
+			{ "shr", 5 }, { "sar", 7 },
+		};
+		for (const ShiftInfo& sh : kShifts) {
+			if (mn != sh.name)
+				continue;
+			const AsmOp& d = ops[0];
+			const AsmOp& s = ops[1];
+			int sz = operandSizeOf(d, 4);
+			uint8_t opc1 = sz == 1 ? 0xF6 : 0xF7; // unused placeholder
+			(void)opc1;
+			uint8_t base = sz == 1 ? 0xD0 : 0xD0;
+			(void)base;
+			if (s.kind == 1 && s.reg.index == 1 && s.reg.size == 1) {
+				uint8_t opc = sz == 1 ? 0xD2 : 0xD3;
+				return emitRm(sz, -1, d, sh.digit, { opc });
+			}
+			if (s.kind == 2 && s.imm == 1) {
+				uint8_t opc = sz == 1 ? 0xD0 : 0xD1;
+				return emitRm(sz, -1, d, sh.digit, { opc });
+			}
+			if (s.kind == 2) {
+				uint8_t opc = sz == 1 ? 0xC0 : 0xC1;
+				return emitRm(sz, -1, d, sh.digit, { opc },
+					immBytes(s.imm, 1));
+			}
+			return fail("bad shift count");
+		}
+		if (mn == "xchg" && ops[0].kind == 1 && ops[1].kind == 1) {
+			int sz = ops[0].reg.size;
+			return emitRm(sz, ops[1].reg.index, ops[0],
+				ops[1].reg.index & 7, { 0x87 });
+		}
+	}
+	return fail("unknown mnemonic '" + mn + "'");
+}
+
 namespace fs = std::filesystem;
 
 std::string lowerAscii(const std::string& s) {
@@ -399,7 +1244,10 @@ bool filterMatches(const std::string& name, const std::string& mask) {
 
 } // namespace
 
-Editor::Editor() = default;
+Editor::Editor() {
+	for (int i = 0; i < 9; ++i)
+		macros_[i].name = "Macro" + std::to_string(i);
+}
 
 std::string Editor::bufferKeyFor(const std::string& path) const {
 	if (path.empty())
@@ -736,6 +1584,8 @@ std::string Editor::topBarLeft() const {
 		out += " F";
 	if (!editMode_)
 		out += " R";
+	if (recording_)
+		out += " REC";
 	if (anchor_)
 		out += " *";
 	if (doc_.modified())
@@ -856,6 +1706,13 @@ std::string Editor::dialogTitle() const {
 	case Dialog::StringsStore: return "Store strings";
 	case Dialog::ImportFilter: return "Filter";
 	case Dialog::ExportFilter: return "Filter";
+	case Dialog::Assembler: return "Assembler";
+	case Dialog::Crypt: return "Crypt";
+	case Dialog::CryptEdit: return "Crypt command";
+	case Dialog::CryptFile: return "Crypt program file";
+	case Dialog::MacroManager: return "Macros";
+	case Dialog::MacroPrompt: return macroPromptKind_ == 1 ? "Macro delay" : "Macro name";
+	case Dialog::MacroFile: return "Macro file";
 	case Dialog::Message: return "xiew";
 	case Dialog::Help: return "Help";
 	case Dialog::Quit: return "Quit";
@@ -918,6 +1775,20 @@ std::string Editor::dialogPrompt() const {
 		return importFilterDll_ ? "DLL filter: " : "Name filter: ";
 	case Dialog::ExportFilter:
 		return "Export name filter: ";
+	case Dialog::Assembler:
+		return asmContext_ == 1
+			? "Instruction to search (Enter=search, Ctrl+Enter=assemble): "
+			: "Assemble at cursor (Enter=assemble): ";
+	case Dialog::CryptEdit:
+		return "Crypt command: ";
+	case Dialog::CryptFile:
+		return cryptFileStore_ ? "Store crypt program to file: "
+			: "Load crypt program from file: ";
+	case Dialog::MacroPrompt:
+		return macroPromptKind_ == 1 ? "Delay in ms: " : "Macro name: ";
+	case Dialog::MacroFile:
+		return macroFileStore_ ? "Store macro to file: "
+			: "Load macro from file: ";
 	default:
 		return "";
 	}
@@ -1010,6 +1881,39 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 9, "FilHis", filesHistoryMode_ },
 			{ 10, "Filter", !filesFilter_.empty() },
 			{ 11, "", false },
+			{ 12, "", false },
+		};
+	}
+	if (dialog_ == Dialog::MacroManager) {
+		const Macro& sel = macros_[macroIndex_];
+		return {
+			{ 1, "Help", sel.loop },
+			{ 2, "From0", sel.failSr },
+			{ 3, "", false },
+			{ 4, "Delay", true },
+			{ 5, "Rename", true },
+			{ 6, "", false },
+			{ 7, "", false },
+			{ 8, "Unload", true },
+			{ 9, "Store", true },
+			{ 10, "Load", true },
+			{ 11, "Up", true },
+			{ 12, "Down", true },
+		};
+	}
+	if (dialog_ == Dialog::Crypt) {
+		return {
+			{ 1, "Help", true },
+			{ 2, "Size", true },
+			{ 3, "Direct", !cryptForward_ },
+			{ 4, "Clear", true },
+			{ 5, "ClrReg", true },
+			{ 6, "GoErr", true },
+			{ 7, "Exit", true },
+			{ 8, "", false },
+			{ 9, "Store", true },
+			{ 10, "Load", true },
+			{ 11, "Trace", true },
 			{ 12, "", false },
 		};
 	}
@@ -1319,6 +2223,46 @@ std::string Editor::dialogText() const {
 			out += buf;
 		}
 		out += "\nEnter go/find refer, +/- min length, F6 type, Esc close";
+		return out;
+	}
+	if (dialog_ == Dialog::Crypt) {
+		const char* sizeName = cryptSize_ == 1 ? "Byte"
+			: cryptSize_ == 2 ? "Word"
+			: cryptSize_ == 4 ? "Dword" : "Qword";
+		std::string out = std::string("Size: ") + sizeName
+			+ "  Direction: " + (cryptForward_ ? "Forward" : "Backward")
+			+ "  IP: " + std::to_string(cryptIp_ + 1) + "\n\n";
+		if (cryptProgram_.empty()) {
+			out += "(empty program - Enter to add a command)\n";
+			return out;
+		}
+		for (size_t i = 0; i < cryptProgram_.size(); ++i) {
+			char buf[512];
+			std::snprintf(buf, sizeof(buf), "%c%c %s\n",
+				i == cryptSelect_ ? '>' : ' ',
+				i == cryptIp_ ? '*' : ' ',
+				cryptProgram_[i].empty() ? "(empty)"
+					: cryptProgram_[i].c_str());
+			out += buf;
+		}
+		out += "\nEnter edit, Ins insert, Del delete, F7 apply, Esc close";
+		return out;
+	}
+	if (dialog_ == Dialog::MacroManager) {
+		std::string out;
+		for (int i = 0; i < 9; ++i) {
+			const Macro& m = macros_[i];
+			std::string label = m.name.empty()
+				? "Macro" + std::to_string(i) : m.name;
+			char buf[256];
+			std::snprintf(buf, sizeof(buf), "%c Macro%d %-18s %4zu keys delay=%d%s%s\n",
+				static_cast<size_t>(i) == macroIndex_ ? '>' : ' ', i,
+				label.c_str(), m.events.size(), m.delayMs,
+				m.loop ? " LOOP" : "", m.failSr ? " FAILSR" : "");
+			out += buf;
+		}
+		out += "\nEnter play, F2 copy Macro0, F4 delay, F5 rename, "
+			"F8 unload, Alt+F1 loop, Alt+F2 fail-search";
 		return out;
 	}
 	if (dialog_ == Dialog::Files) {
@@ -2604,6 +3548,190 @@ void Editor::cycleArgFile(int dir) {
 		message_ = "Cannot open: " + argFiles_[argIndex_];
 }
 
+std::string Editor::currentDisasmText() const {
+	if (doc_.empty() || cursor_ >= doc_.size())
+		return std::string();
+	Instruction ins = disassembler_.decodeAtMode(
+		doc_.data().data() + cursor_, doc_.size() - cursor_,
+		displayAddressForOffset(cursor_), disasmMode_);
+	std::string out = ins.mnemonic;
+	if (!ins.operands.empty())
+		out += " " + ins.operands;
+	return out;
+}
+
+bool Editor::assembleAtCursor(const std::string& text) {
+	std::vector<uint8_t> bytes;
+	std::string err;
+	uint64_t va = cursor_;
+	if (executable_.valid()) {
+		if (auto mapped = addressForOffset(cursor_))
+			va = *mapped;
+	}
+	if (!assembleLine(text, disasmMode_, va, &bytes, &err)) {
+		showMessage("Assembler: " + err);
+		return false;
+	}
+	if (editMode_) {
+		UndoEdit undo;
+		undo.priorData = doc_.data();
+		undo.cursor = cursor_;
+		recordUndo(std::move(undo));
+	}
+	doc_.replaceAt(cursor_, bytes);
+	invalidateDisasmFrom(cursor_);
+	ensureVisible();
+	message_ = "Assembled " + std::to_string(bytes.size()) + " byte(s)";
+	return true;
+}
+
+namespace {
+const std::pair<const char*, Key> kKeyNames[] = {
+	{ "None", Key::None }, { "Char", Key::Char },
+	{ "Backspace", Key::Backspace }, { "Delete", Key::Delete },
+	{ "Left", Key::Left }, { "Right", Key::Right }, { "Up", Key::Up },
+	{ "Down", Key::Down }, { "Home", Key::Home }, { "End", Key::End },
+	{ "PageUp", Key::PageUp }, { "PageDown", Key::PageDown },
+	{ "Insert", Key::Insert }, { "Escape", Key::Escape },
+	{ "Enter", Key::Enter }, { "Tab", Key::Tab },
+	{ "F1", Key::F1 }, { "F2", Key::F2 }, { "F3", Key::F3 },
+	{ "F4", Key::F4 }, { "F5", Key::F5 }, { "F6", Key::F6 },
+	{ "F7", Key::F7 }, { "F8", Key::F8 }, { "F9", Key::F9 },
+	{ "F10", Key::F10 }, { "F11", Key::F11 }, { "F12", Key::F12 },
+	{ "Other", Key::Other },
+};
+const char* keyNameOf(Key k) {
+	for (const auto& kv : kKeyNames)
+		if (kv.second == k)
+			return kv.first;
+	return "Other";
+}
+std::optional<Key> keyFromName(const std::string& name) {
+	for (const auto& kv : kKeyNames)
+		if (name == kv.first)
+			return kv.second;
+	return std::nullopt;
+}
+} // namespace
+
+void Editor::playMacro(int idx) {
+	if (idx < 0 || idx > 8 || playing_)
+		return;
+	Macro macro = macros_[idx];
+	if (macro.events.empty()) {
+		message_ = "Macro is empty";
+		return;
+	}
+	playing_ = true;
+	bool wasRecording = recording_;
+	recording_ = false;
+	bool aborted = false;
+	int iter = 0;
+	do {
+		for (const KeyEvent& ev : macro.events) {
+			searchFailed_ = false;
+			handleKey(ev);
+			if (macro.failSr && searchFailed_) {
+				message_ = "Macro aborted: search failed";
+				aborted = true;
+				break;
+			}
+			if (quitRequested_) {
+				aborted = true;
+				break;
+			}
+		}
+		++iter;
+	} while (!aborted && macro.loop && iter < 100);
+	if (!aborted && macro.loop)
+		message_ = "Macro loop limit reached";
+	playing_ = false;
+	recording_ = wasRecording;
+}
+
+bool Editor::storeMacroToText(int idx, const std::string& path) {
+	if (idx < 0 || idx > 8)
+		return false;
+	std::ofstream out(path, std::ios::trunc);
+	if (!out) {
+		message_ = "Cannot store macro to: " + path;
+		return false;
+	}
+	const Macro& m = macros_[idx];
+	out << "name: " << m.name << "\n";
+	out << "delay: " << m.delayMs << "\n";
+	out << "loop: " << (m.loop ? 1 : 0) << "\n";
+	out << "failsr: " << (m.failSr ? 1 : 0) << "\n";
+	out << "events:\n";
+	for (const KeyEvent& ev : m.events) {
+		out << "K " << keyNameOf(ev.key) << " "
+			<< static_cast<long long>(ev.ch) << " "
+			<< (ev.ctrl ? 1 : 0) << " " << (ev.shift ? 1 : 0) << " "
+			<< (ev.alt ? 1 : 0) << "\n";
+	}
+	out.flush();
+	if (!out) {
+		message_ = "Cannot store macro to: " + path;
+		return false;
+	}
+	message_ = "Macro stored";
+	return true;
+}
+
+bool Editor::loadMacroFromText(int idx, const std::string& path) {
+	if (idx < 0 || idx > 8)
+		return false;
+	std::ifstream in(path);
+	if (!in) {
+		showMessage("Cannot load macro from: " + path);
+		return false;
+	}
+	Macro m;
+	m.name = "Macro" + std::to_string(idx);
+	std::string line;
+	while (std::getline(in, line)) {
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		if (line.rfind("name: ", 0) == 0) {
+			m.name = line.substr(6);
+		} else if (line.rfind("delay: ", 0) == 0) {
+			m.delayMs = std::atoi(line.c_str() + 7);
+		} else if (line.rfind("loop: ", 0) == 0) {
+			m.loop = line.find("1", 6) != std::string::npos;
+		} else if (line.rfind("failsr: ", 0) == 0) {
+			m.failSr = line.find("1", 8) != std::string::npos;
+		} else if (line.rfind("K ", 0) == 0) {
+			std::string keyName;
+			long long cp = 0;
+			int ct = 0, sh = 0, al = 0;
+			std::string rest = line.substr(2);
+			size_t sp1 = rest.find(' ');
+			if (sp1 == std::string::npos)
+				continue;
+			keyName = rest.substr(0, sp1);
+			auto kk = keyFromName(keyName);
+			if (!kk)
+				continue;
+			std::string tail = rest.substr(sp1 + 1);
+			char* endp = nullptr;
+			cp = std::strtoll(tail.c_str(), &endp, 10);
+			if (endp)
+				std::sscanf(endp, "%d %d %d", &ct, &sh, &al);
+			KeyEvent ev;
+			ev.key = *kk;
+			ev.ch = static_cast<char32_t>(cp);
+			ev.ctrl = ct != 0;
+			ev.shift = sh != 0;
+			ev.alt = al != 0;
+			ev.repeat = false;
+			m.events.push_back(ev);
+		}
+	}
+	macros_[idx] = std::move(m);
+	message_ = "Macro loaded";
+	return true;
+}
+
 void Editor::resyncDisasm() {
 	if (mode_ != Mode::Disasm || doc_.empty())
 		return;
@@ -3491,6 +4619,7 @@ void Editor::runGotoInput(const std::string& input) {
 }
 
 void Editor::runSearch(const std::string& input) {
+	searchFailed_ = false;
 	lastSearchText_ = input;
 	// Pattern compilation: hex nibbles (with '?' wildcards) first,
 	// then text wildcards, then plain hex, then raw text bytes.
@@ -3534,6 +4663,7 @@ void Editor::runSearch(const std::string& input) {
 	}
 
 	if (doc_.size() < minLen) {
+		searchFailed_ = true;
 		message_ = "Not found";
 		return;
 	}
@@ -3600,6 +4730,7 @@ void Editor::runSearch(const std::string& input) {
 		}
 	}
 	if (!found) {
+		searchFailed_ = true;
 		message_ = "Not found: " + input;
 		return;
 	}
@@ -3612,6 +4743,7 @@ void Editor::runSearch(const std::string& input) {
 }
 
 void Editor::runSearchAssembler(const std::string& input) {
+	searchFailed_ = false;
 	// Search-dialog F7: call the assembler to search for an
 	// instruction. Best-effort: decode at each offset and compare
 	// "mnemonic operands" (case-insensitive) with the typed text.
@@ -3678,6 +4810,7 @@ void Editor::runSearchAssembler(const std::string& input) {
 			found = pos;
 	}
 	if (!found) {
+		searchFailed_ = true;
 		message_ = "Instruction not found: " + input;
 		return;
 	}
@@ -3691,6 +4824,284 @@ void Editor::runSearchAssembler(const std::string& input) {
 	clearSelection();
 	ensureVisible();
 	message_ = "Found at " + hexOffset(cursor_);
+}
+
+bool Editor::parseCryptCmd(const std::string& line, CryptCmd* out) const {
+	out->mn.clear();
+	out->args.clear();
+	std::string t = trimStr(line);
+	if (t.empty())
+		return true;
+	size_t sp = t.find_first_of(" \t");
+	out->mn = lowerAscii(sp == std::string::npos ? t : t.substr(0, sp));
+	std::string rest = sp == std::string::npos ? std::string()
+		: trimStr(t.substr(sp + 1));
+	std::vector<std::string> parts;
+	if (!rest.empty()) {
+		size_t begin = 0;
+		for (size_t i = 0; i <= rest.size(); ++i) {
+			if (i == rest.size() || rest[i] == ',') {
+				parts.push_back(trimStr(rest.substr(begin, i - begin)));
+				begin = i + 1;
+			}
+		}
+	}
+	for (const std::string& p : parts) {
+		CryptOp op;
+		if (auto r = parseRegName(p)) {
+			op.isReg = true;
+			op.regIndex = r->index;
+			op.regSize = r->size;
+			op.regShift = r->shift;
+		} else if (parseHiewNumber(p, &op.imm)) {
+			op.isReg = false;
+		} else {
+			return false;
+		}
+		out->args.push_back(op);
+	}
+	const std::string& mn = out->mn;
+	auto isReg = [&](size_t i) { return out->args[i].isReg; };
+	if (mn == "mov" || mn == "xor" || mn == "add" || mn == "sub"
+		|| mn == "rol" || mn == "ror" || mn == "and" || mn == "or")
+		return out->args.size() == 2 && isReg(0);
+	if (mn == "xchg")
+		return out->args.size() == 2 && isReg(0) && isReg(1);
+	if (mn == "neg")
+		return out->args.size() == 1 && isReg(0);
+	if (mn == "mul" || mn == "div" || mn == "idiv")
+		return out->args.size() == 1;
+	if (mn == "loop")
+		return out->args.size() == 1 && !isReg(0);
+	return false;
+}
+
+int Editor::validateCryptProgram() const {
+	for (size_t i = 0; i < cryptProgram_.size(); ++i) {
+		CryptCmd cmd;
+		if (!parseCryptCmd(cryptProgram_[i], &cmd))
+			return static_cast<int>(i);
+		if (cmd.mn == "loop") {
+			uint64_t target = cmd.args.empty() ? 0 : cmd.args[0].imm;
+			if (target < 1 || target > cryptProgram_.size())
+				return static_cast<int>(i);
+		}
+	}
+	return -1;
+}
+
+bool Editor::cryptExecOne(const CryptCmd& cmd, std::string* err) {
+	auto maskFor = [](const CryptOp& op) -> uint64_t {
+		if (op.regSize >= 8)
+			return ~0ULL;
+		return (1ULL << (op.regSize * 8)) - 1;
+	};
+	auto getOp = [&](const CryptOp& op) -> uint64_t {
+		if (!op.isReg)
+			return op.imm;
+		return (cryptRegs_[op.regIndex] >> op.regShift) & maskFor(op);
+	};
+	auto setReg = [&](const CryptOp& op, uint64_t v) {
+		uint64_t mask = maskFor(op) << op.regShift;
+		cryptRegs_[op.regIndex] =
+			(cryptRegs_[op.regIndex] & ~mask) | ((v << op.regShift) & mask);
+	};
+	const std::string& mn = cmd.mn;
+	if (mn == "mov") {
+		setReg(cmd.args[0], getOp(cmd.args[1]));
+	} else if (mn == "xor") {
+		setReg(cmd.args[0], getOp(cmd.args[0]) ^ getOp(cmd.args[1]));
+	} else if (mn == "add") {
+		setReg(cmd.args[0], getOp(cmd.args[0]) + getOp(cmd.args[1]));
+	} else if (mn == "sub") {
+		setReg(cmd.args[0], getOp(cmd.args[0]) - getOp(cmd.args[1]));
+	} else if (mn == "and") {
+		setReg(cmd.args[0], getOp(cmd.args[0]) & getOp(cmd.args[1]));
+	} else if (mn == "or") {
+		setReg(cmd.args[0], getOp(cmd.args[0]) | getOp(cmd.args[1]));
+	} else if (mn == "rol" || mn == "ror") {
+		int bits = cmd.args[0].regSize * 8;
+		uint64_t v = getOp(cmd.args[0]);
+		unsigned sh = static_cast<unsigned>(getOp(cmd.args[1]) & (bits - 1));
+		uint64_t mask = bits >= 64 ? ~0ULL : ((1ULL << bits) - 1);
+		v &= mask;
+		if (sh) {
+			v = mn == "rol"
+				? ((v << sh) | (v >> (bits - sh))) & mask
+				: ((v >> sh) | (v << (bits - sh))) & mask;
+		}
+		setReg(cmd.args[0], v);
+	} else if (mn == "xchg") {
+		uint64_t a = getOp(cmd.args[0]);
+		uint64_t b = getOp(cmd.args[1]);
+		setReg(cmd.args[0], b);
+		setReg(cmd.args[1], a);
+	} else if (mn == "neg") {
+		setReg(cmd.args[0], 0 - getOp(cmd.args[0]));
+	} else if (mn == "mul") {
+		uint64_t res = static_cast<uint32_t>(cryptRegs_[0])
+			* static_cast<uint32_t>(getOp(cmd.args[0]));
+		cryptRegs_[0] = res;
+		cryptRegs_[2] = res >> 32;
+	} else if (mn == "div" || mn == "idiv") {
+		uint64_t op = getOp(cmd.args[0]);
+		if (op == 0) {
+			*err = "division by zero in Crypt";
+			return false;
+		}
+		if (mn == "div") {
+			uint64_t divisor = op;
+			cryptRegs_[2] = cryptRegs_[0] % divisor;
+			cryptRegs_[0] /= divisor;
+		} else {
+			int64_t divisor = static_cast<int64_t>(op);
+			int64_t a = static_cast<int64_t>(cryptRegs_[0]);
+			int64_t q = divisor == -1 && a == INT64_MIN ? a : a / divisor;
+			int64_t r = divisor == -1 && a == INT64_MIN ? 0 : a % divisor;
+			cryptRegs_[0] = static_cast<uint64_t>(q);
+			cryptRegs_[2] = static_cast<uint64_t>(r);
+		}
+	} else if (mn == "loop") {
+		// Handled by the apply loop (pc control), not here.
+	} else {
+		*err = "unknown Crypt command '" + mn + "'";
+		return false;
+	}
+	return true;
+}
+
+bool Editor::applyCryptProgram() {
+	int bad = validateCryptProgram();
+	if (bad >= 0) {
+		message_ = "Crypt error on line " + std::to_string(bad + 1);
+		return false;
+	}
+	if (doc_.empty())
+		return false;
+	std::vector<CryptCmd> cmds;
+	for (const std::string& line : cryptProgram_) {
+		CryptCmd cmd;
+		parseCryptCmd(line, &cmd);
+		cmds.push_back(std::move(cmd));
+	}
+	size_t lo = cursor_, hi = cursor_;
+	if (anchor_) {
+		lo = std::min(*anchor_, cursor_);
+		hi = std::max(*anchor_, cursor_);
+	} else {
+		hi = std::min(cursor_ + static_cast<size_t>(cryptSize_) - 1,
+			doc_.size() - 1);
+	}
+	std::memset(cryptRegs_, 0, sizeof(cryptRegs_));
+	size_t unit = static_cast<size_t>(std::max(1, cryptSize_));
+	size_t unitMask = unit >= 8 ? ~0ULL : ((1ULL << (unit * 8)) - 1);
+	std::vector<size_t> positions;
+	if (cryptForward_) {
+		for (size_t p = lo; p <= hi; p += unit)
+			positions.push_back(p);
+	} else {
+		long long end = static_cast<long long>(hi);
+		while (end >= static_cast<long long>(lo)) {
+			size_t p = end - static_cast<long long>(unit) + 1
+				< static_cast<long long>(lo)
+				? lo : static_cast<size_t>(end - unit + 1);
+			positions.push_back(p);
+			if (p == lo)
+				break;
+			end = static_cast<long long>(p) - 1;
+		}
+	}
+	size_t startPc = cryptIp_ < cmds.size() ? cryptIp_ : 0;
+	for (size_t pos : positions) {
+		size_t len = std::min(unit, hi - pos + 1);
+		len = std::min(len, doc_.size() - pos);
+		uint64_t value = 0;
+		for (size_t i = 0; i < len; ++i)
+			value |= static_cast<uint64_t>(doc_.byteAt(pos + i)) << (8 * i);
+		cryptRegs_[0] = (cryptRegs_[0] & ~unitMask) | (value & unitMask);
+		size_t pc = startPc;
+		size_t steps = 0;
+		std::string err;
+		while (pc < cmds.size()) {
+			const CryptCmd& cmd = cmds[pc];
+			if (cmd.mn.empty()) {
+				++pc;
+				continue;
+			}
+			if (cmd.mn == "loop") {
+				pc = cmd.args.empty() || cmd.args[0].imm == 0
+					? cmds.size()
+					: static_cast<size_t>(cmd.args[0].imm - 1);
+			} else {
+				if (!cryptExecOne(cmd, &err)) {
+					message_ = err;
+					return false;
+				}
+				++pc;
+			}
+			if (++steps > 1000000) {
+				message_ = "Crypt execution aborted (step limit)";
+				return false;
+			}
+		}
+		uint64_t outVal = cryptRegs_[0] & unitMask;
+		for (size_t i = 0; i < len; ++i)
+			doc_.setByte(pos + i,
+				static_cast<uint8_t>((outVal >> (8 * i)) & 0xFF));
+	}
+	invalidateDisasmFrom(lo);
+	message_ = "Crypt applied";
+	return true;
+}
+
+void Editor::traceCryptLine() {
+	if (cryptProgram_.empty()) {
+		message_ = "Crypt program is empty";
+		return;
+	}
+	if (cryptSelect_ >= cryptProgram_.size())
+		cryptSelect_ = cryptProgram_.size() - 1;
+	CryptCmd cmd;
+	if (!parseCryptCmd(cryptProgram_[cryptSelect_], &cmd)
+		|| cmd.mn == "loop") {
+		message_ = cmd.mn == "loop"
+			? "Trace: loop jumps to line "
+				+ std::to_string(cmd.args.empty() ? 0 : cmd.args[0].imm)
+			: "Trace: line " + std::to_string(cryptSelect_ + 1)
+				+ " has an error";
+		if (cmd.mn == "loop" && !cmd.args.empty())
+			cryptIp_ = static_cast<size_t>(cmd.args[0].imm - 1);
+		return;
+	}
+	size_t lo = cursor_;
+	if (anchor_)
+		lo = std::min(*anchor_, cursor_);
+	size_t len = std::min(static_cast<size_t>(cryptSize_),
+		doc_.size() - lo);
+	uint64_t value = 0;
+	for (size_t i = 0; i < len; ++i)
+		value |= static_cast<uint64_t>(doc_.byteAt(lo + i)) << (8 * i);
+	size_t unitMask = cryptSize_ >= 8 ? ~0ULL
+		: ((1ULL << (cryptSize_ * 8)) - 1);
+	cryptRegs_[0] = (cryptRegs_[0] & ~unitMask) | (value & unitMask);
+	std::string err;
+	if (!cryptExecOne(cmd, &err)) {
+		message_ = err;
+		return;
+	}
+	uint64_t outVal = cryptRegs_[0] & unitMask;
+	for (size_t i = 0; i < len; ++i)
+		doc_.setByte(lo + i,
+			static_cast<uint8_t>((outVal >> (8 * i)) & 0xFF));
+	invalidateDisasmFrom(lo);
+	char buf[160];
+	std::snprintf(buf, sizeof(buf),
+		"rax=%llX rcx=%llX rdx=%llX rbx=%llX",
+		static_cast<unsigned long long>(cryptRegs_[0]),
+		static_cast<unsigned long long>(cryptRegs_[1]),
+		static_cast<unsigned long long>(cryptRegs_[2]),
+		static_cast<unsigned long long>(cryptRegs_[3]));
+	message_ = buf;
 }
 
 void Editor::applyReplaceAll(const std::string& replacementText) {
@@ -3896,6 +5307,62 @@ void Editor::submitDialog() {
 		message_ = out ? "Strings stored" : "Cannot store strings";
 		break;
 	}
+	case Dialog::CryptEdit:
+		if (cryptProgram_.empty()) {
+			cryptProgram_.push_back(input);
+			cryptSelect_ = 0;
+		} else {
+			cryptProgram_[std::min(cryptSelect_,
+				cryptProgram_.size() - 1)] = input;
+		}
+		openDialog(Dialog::Crypt);
+		break;
+	case Dialog::CryptFile:
+		if (cryptFileStore_) {
+			std::ofstream out(input, std::ios::trunc);
+			if (!out) {
+				showMessage("Cannot store crypt program to: " + input);
+				break;
+			}
+			for (const std::string& line : cryptProgram_)
+				out << line << "\n";
+			out.flush();
+			message_ = "Crypt program stored";
+		} else {
+			std::ifstream in(input);
+			if (!in) {
+				showMessage("Cannot load crypt program from: " + input);
+				break;
+			}
+			cryptProgram_.clear();
+			std::string line;
+			while (std::getline(in, line)) {
+				if (!line.empty() && line.back() == '\r')
+					line.pop_back();
+				cryptProgram_.push_back(line);
+			}
+			cryptSelect_ = 0;
+			cryptIp_ = 0;
+			message_ = "Crypt program loaded";
+		}
+		openDialog(Dialog::Crypt);
+		break;
+	case Dialog::MacroPrompt:
+		if (macroPromptKind_ == 1) {
+			int v = std::atoi(input.c_str());
+			macros_[macroIndex_].delayMs = std::max(0, std::min(v, 60000));
+		} else {
+			macros_[macroIndex_].name = input;
+		}
+		openDialog(Dialog::MacroManager);
+		break;
+	case Dialog::MacroFile:
+		if (macroFileStore_)
+			storeMacroToText(macroFileIndex_, input);
+		else
+			loadMacroFromText(macroFileIndex_, input);
+		openDialog(Dialog::MacroManager);
+		break;
 	case Dialog::ImportFilter:
 		importFilter_ = input;
 		openDialog(Dialog::Sections);
@@ -4628,9 +6095,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			return;
 		case Key::F7: {
-			std::string input = dialogInput_;
-			closeDialog();
-			runSearchAssembler(input);
+			// Call the assembler: Enter there searches, Ctrl+Enter
+			// assembles at the cursor.
+			asmContext_ = 1;
+			openDialog(Dialog::Assembler, dialogInput_);
 			return;
 		}
 		default:
@@ -4863,6 +6331,276 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
+	if (dialog_ == Dialog::Assembler) {
+		switch (event.key) {
+		case Key::F2:
+			// Code size toggle 16 -> 32 -> 64 -> 16.
+			disasmMode_ = disasmMode_ == 16 ? 32
+				: disasmMode_ == 32 ? 64 : 16;
+			disasmCache_.clear();
+			topInstr_ = 0;
+			return;
+		case Key::F4: {
+			// Command select: cycle mnemonics sharing the typed prefix.
+			static const char* kMnemonics[] = {
+				"add", "and", "call", "cmp", "dec", "div", "idiv", "imul",
+				"inc", "int3", "ja", "jae", "jb", "jbe", "je", "jg", "jge",
+				"jl", "jle", "jmp", "jne", "jnl", "jno", "jnp", "jns",
+				"jo", "jp", "js", "jz", "lea", "leave", "loop", "mov",
+				"movsx", "movzx", "mul", "neg", "nop", "not", "or", "pop",
+				"popf", "push", "pushf", "ret", "rol", "ror", "sal", "sar",
+				"shl", "shr", "sub", "syscall", "test", "xor",
+			};
+			std::string cur = lowerAscii(dialogInput_);
+			size_t sp = cur.find_first_of(" \t");
+			std::string token = sp == std::string::npos ? cur
+				: cur.substr(0, sp);
+			std::vector<std::string> cands;
+			for (const char* m : kMnemonics)
+				if (std::string(m).rfind(token, 0) == 0)
+					cands.push_back(m);
+			if (!cands.empty()) {
+				size_t idx = 0;
+				for (size_t i = 0; i < cands.size(); ++i)
+					if (cands[i] == token)
+						idx = i + 1;
+				std::string next = cands[idx % cands.size()];
+				dialogInput_ = next
+					+ (sp == std::string::npos ? std::string()
+						: dialogInput_.substr(sp));
+			}
+			return;
+		}
+		case Key::Enter: {
+			std::string input = dialogInput_;
+			closeDialog();
+			if (event.ctrl || asmContext_ == 0)
+				assembleAtCursor(input);
+			else
+				runSearchAssembler(input);
+			return;
+		}
+		default:
+			break; // Char/Backspace/Escape fall through to generic input
+		}
+	}
+	if (dialog_ == Dialog::CryptEdit && event.key == Key::Escape) {
+		openDialog(Dialog::Crypt);
+		return;
+	}
+	if (dialog_ == Dialog::Crypt) {
+		size_t n = cryptProgram_.size();
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter:
+			openDialog(Dialog::CryptEdit, n
+				? cryptProgram_[std::min(cryptSelect_, n - 1)]
+				: std::string());
+			return;
+		case Key::Insert: {
+			size_t at = n ? std::min(cryptSelect_ + 1, n) : 0;
+			cryptProgram_.insert(
+				cryptProgram_.begin() + static_cast<long>(at),
+				std::string());
+			cryptSelect_ = at;
+			openDialog(Dialog::CryptEdit, std::string());
+			return;
+		}
+		case Key::Delete:
+			if (n) {
+				cryptProgram_.erase(cryptProgram_.begin()
+					+ static_cast<long>(
+						std::min(cryptSelect_, n - 1)));
+				if (cryptSelect_ >= cryptProgram_.size()
+					&& cryptSelect_ > 0)
+					--cryptSelect_;
+				if (cryptIp_ >= cryptProgram_.size() && cryptIp_ > 0)
+					--cryptIp_;
+			}
+			return;
+		case Key::Up:
+			if (cryptSelect_ > 0)
+				--cryptSelect_;
+			return;
+		case Key::Down:
+			if (n && cryptSelect_ + 1 < n)
+				++cryptSelect_;
+			return;
+		case Key::Home:
+			cryptSelect_ = 0;
+			return;
+		case Key::End:
+			if (n)
+				cryptSelect_ = n - 1;
+			return;
+		case Key::Char:
+			if (event.ch == U'+') {
+				if (n && cryptIp_ + 1 < n)
+					++cryptIp_;
+				cryptSelect_ = cryptIp_;
+			} else if (event.ch == U'-') {
+				if (cryptIp_ > 0)
+					--cryptIp_;
+				cryptSelect_ = cryptIp_;
+			}
+			return;
+		case Key::F2:
+			cryptSize_ = cryptSize_ == 1 ? 2 : cryptSize_ == 2 ? 4
+				: cryptSize_ == 4 ? 8 : 1;
+			return;
+		case Key::F3:
+			cryptForward_ = !cryptForward_;
+			return;
+		case Key::F4:
+			cryptProgram_.clear();
+			std::memset(cryptRegs_, 0, sizeof(cryptRegs_));
+			cryptSelect_ = 0;
+			cryptIp_ = 0;
+			return;
+		case Key::F5:
+			std::memset(cryptRegs_, 0, sizeof(cryptRegs_));
+			message_ = "Crypt registers cleared";
+			return;
+		case Key::F6: {
+			bool found = false;
+			for (size_t step = 1; step <= n && !found; ++step) {
+				size_t idx = (cryptSelect_ + step) % n;
+				CryptCmd cmd;
+				bool bad = !parseCryptCmd(cryptProgram_[idx], &cmd);
+				if (!bad && cmd.mn == "loop") {
+					uint64_t target = cmd.args.empty() ? 0
+						: cmd.args[0].imm;
+					bad = target < 1 || target > n;
+				}
+				if (bad) {
+					cryptSelect_ = idx;
+					message_ = "Error on line "
+						+ std::to_string(idx + 1);
+					found = true;
+				}
+			}
+			if (!found)
+				message_ = "No errors";
+			return;
+		}
+		case Key::F7: {
+			int bad = validateCryptProgram();
+			if (bad >= 0) {
+				cryptSelect_ = static_cast<size_t>(bad);
+				message_ = "Crypt error on line "
+					+ std::to_string(bad + 1);
+				return;
+			}
+			closeDialog();
+			applyCryptProgram();
+			return;
+		}
+		case Key::F9:
+			cryptFileStore_ = true;
+			openDialog(Dialog::CryptFile, std::string("crypt.txt"));
+			return;
+		case Key::F10:
+			cryptFileStore_ = false;
+			openDialog(Dialog::CryptFile, std::string("crypt.txt"));
+			return;
+		case Key::F11:
+			traceCryptLine();
+			return;
+		default:
+			return;
+		}
+	}
+	if (dialog_ == Dialog::MacroManager) {
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter: {
+			int idx = static_cast<int>(macroIndex_);
+			closeDialog();
+			playMacro(idx);
+			return;
+		}
+		case Key::Up:
+			macroIndex_ = (macroIndex_ + 8) % 9;
+			return;
+		case Key::Down:
+			macroIndex_ = (macroIndex_ + 1) % 9;
+			return;
+		case Key::Home:
+			macroIndex_ = 0;
+			return;
+		case Key::End:
+			macroIndex_ = 8;
+			return;
+		case Key::PageUp:
+			macroIndex_ = macroIndex_ >= 9 - 1 ? macroIndex_ - 8 : 0;
+			if (macroIndex_ > 8)
+				macroIndex_ = 8;
+			return;
+		case Key::PageDown:
+			macroIndex_ = std::min<size_t>(macroIndex_ + 8, 8);
+			return;
+		case Key::F1:
+			if (event.alt) {
+				macros_[macroIndex_].loop = !macros_[macroIndex_].loop;
+			} else {
+				openDialog(Dialog::Help);
+			}
+			return;
+		case Key::F2:
+			if (event.alt) {
+				macros_[macroIndex_].failSr =
+					!macros_[macroIndex_].failSr;
+			} else {
+				macros_[macroIndex_] = macros_[0];
+			}
+			return;
+		case Key::F4:
+			macroPromptKind_ = 1;
+			openDialog(Dialog::MacroPrompt,
+				std::to_string(macros_[macroIndex_].delayMs));
+			return;
+		case Key::F5:
+			macroPromptKind_ = 0;
+			openDialog(Dialog::MacroPrompt, macros_[macroIndex_].name);
+			return;
+		case Key::F8: {
+			Macro fresh;
+			fresh.name = "Macro" + std::to_string(macroIndex_);
+			macros_[macroIndex_] = fresh;
+			return;
+		}
+		case Key::F9:
+			macroFileStore_ = true;
+			macroFileIndex_ = static_cast<int>(macroIndex_);
+			openDialog(Dialog::MacroFile,
+				"macro" + std::to_string(macroIndex_) + ".txt");
+			return;
+		case Key::F10:
+			macroFileStore_ = false;
+			macroFileIndex_ = static_cast<int>(macroIndex_);
+			openDialog(Dialog::MacroFile,
+				"macro" + std::to_string(macroIndex_) + ".txt");
+			return;
+		case Key::F11:
+			if (macroIndex_ > 0) {
+				std::swap(macros_[macroIndex_], macros_[macroIndex_ - 1]);
+				--macroIndex_;
+			}
+			return;
+		case Key::F12:
+			if (macroIndex_ + 1 < 9) {
+				std::swap(macros_[macroIndex_], macros_[macroIndex_ + 1]);
+				++macroIndex_;
+			}
+			return;
+		default:
+			return;
+		}
+	}
 	if (dialog_ == Dialog::Goto && event.key == Key::PageDown
 		&& !gotoHistory_.empty()) {
 		// PgDn in the goto dialog shows entry history (newest first,
@@ -4991,6 +6729,30 @@ void Editor::handleKey(const KeyEvent& event) {
 	}
 	if (!event.pressed || event.key == Key::None)
 		return;
+	// Macro recording toggle (Ctrl+.) precedes even dialog handling
+	// so recording can be stopped from inside a dialog.
+	if (event.ctrl && event.key == Key::Char && event.ch == U'.') {
+		if (!playing_) {
+			recording_ = !recording_;
+			if (recording_) {
+				macros_[0].events.clear();
+				macros_[0].name = "Macro0";
+				message_ = "Recording macro0";
+			} else {
+				message_ = "Macro recorded";
+			}
+		}
+		return;
+	}
+	if (recording_ && !playing_ && !event.repeat) {
+		KeyEvent rec = event;
+		rec.repeat = false;
+		macros_[0].events.push_back(rec);
+		if (macros_[0].events.size() > 100000) {
+			recording_ = false;
+			message_ = "Macro recording stopped (limit)";
+		}
+	}
 	if (event.key == Key::Char && event.ctrl &&
 		(event.ch == U'c' || event.ch == U'C')) {
 		copySelection();
@@ -5002,6 +6764,19 @@ void Editor::handleKey(const KeyEvent& event) {
 		return;
 	}
 	message_.clear();
+
+	// Macro playback (Ctrl+0..8) and manager (Ctrl+-).
+	if (event.ctrl && event.key == Key::Char
+		&& event.ch >= U'0' && event.ch <= U'8') {
+		if (!playing_)
+			playMacro(static_cast<int>(event.ch - U'0'));
+		return;
+	}
+	if (event.ctrl && event.key == Key::Char && event.ch == U'-') {
+		macroIndex_ = 0;
+		openDialog(Dialog::MacroManager);
+		return;
+	}
 
 	// Hiew command keys. Read mode is the default; F3 enters edit mode,
 	// F9 saves (and leaves edit mode), Esc discards an edit session.
@@ -5095,8 +6870,8 @@ void Editor::handleKey(const KeyEvent& event) {
 		switch (event.key) {
 		case Key::F2:
 			if (mode_ == Mode::Disasm) {
-				asciiFocus_ = true;
-				message_ = "Assembler input (not supported)";
+				asmContext_ = 0;
+				openDialog(Dialog::Assembler, currentDisasmText());
 			}
 			return;
 		case Key::F3:
@@ -5121,7 +6896,7 @@ void Editor::handleKey(const KeyEvent& event) {
 			}
 			return;
 		case Key::F7:
-			showMessage("Crypt is not supported yet");
+			openDialog(Dialog::Crypt);
 			return;
 		case Key::F8:
 			openDialog(Dialog::XorValue);
@@ -5201,7 +6976,9 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F3:
-		if (event.shift) {
+		if (event.alt) {
+			openDialog(Dialog::Crypt); // Alt+F3 CryBlk
+		} else if (event.shift) {
 			openDialog(Dialog::InsertBytes);
 		} else if (event.ctrl) {
 			openDialog(Dialog::Replace, replacePatternText_);
@@ -5254,7 +7031,7 @@ void Editor::handleKey(const KeyEvent& event) {
 		} else if (event.shift) {
 			repeatSearch();
 		} else if (event.ctrl) {
-			showMessage("Crypt is not supported yet");
+			openDialog(Dialog::Crypt);
 		} else {
 			openDialog(Dialog::Search, lastSearchText_);
 		}
@@ -5324,9 +7101,14 @@ void Editor::handleKey(const KeyEvent& event) {
 			requestQuit();
 		return;
 	case Key::Enter:
-		// Hiew: Enter in read mode cycles Hex/Code/Text.
-		if (!editMode_)
+		// Hiew: Enter in read mode cycles Hex/Code/Text; in code
+		// edit mode Enter calls the assembler.
+		if (editMode_ && mode_ == Mode::Disasm) {
+			asmContext_ = 0;
+			openDialog(Dialog::Assembler, currentDisasmText());
+		} else if (!editMode_) {
 			toggleMode();
+		}
 		return;
 	default:
 		break;
@@ -5762,9 +7544,13 @@ void Editor::handleCharInput(const KeyEvent& event) {
 
 	if (event.ch < 0x20 || event.ch > 0x7e)
 		return;
-	// Assembler text pane in code view: no inline assembler yet.
-	if (mode_ == Mode::Disasm && asciiFocus_)
+	// Assembler text pane in code view: typing opens the assembler line.
+	if (mode_ == Mode::Disasm && asciiFocus_) {
+		asmContext_ = 0;
+		openDialog(Dialog::Assembler,
+			std::string(1, static_cast<char>(event.ch)));
 		return;
+	}
 	uint8_t value = static_cast<uint8_t>(event.ch);
 	if (insertMode_) {
 		UndoEdit undo;
