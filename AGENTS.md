@@ -1,317 +1,163 @@
 # xiew — agent notes
 
 xiew is a Hiew clone (hex editor / disassembler) built as a native
-Wayland GUI on top of the bundled `wlgui/` library. The long-term
-target is a Windows port, so the codebase is split:
+Wayland GUI on `wlgui/`. A Windows frontend is planned, so the editor
+core is split from the frontend and must stay reusable unchanged.
 
-- `backend/` — platform-independent editor core. **No GUI/OS-window
-  types.** Reused unchanged by any frontend (current: Wayland).
-- `gui/wayland/main.cpp` — the only Wayland-specific file besides
-  `wlgui/`. Translates wlgui events → backend `KeyEvent`s, derives
-  viewport geometry, draws with Cairo.
+## Build & verify
 
-This file records what we learned about **Hiew's behaviour** (from web
-research) and how xiew maps it, plus project conventions for agents.
-Hiew specifics below are sourced from the Hiew Documentation Project
-(taviso/hiewdocs), Yuri Slobodyanyuk's tutorial series, and Tavis
-Ormandy's hiew article — see "Sources" at the end.
+```sh
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/xiew_backend_test build/xiew_backend_test_sample.bin  # single test binary; no per-case filter
+./build/xiew path/to/binary   # GUI smoke test; needs a Wayland display
+```
 
----
+- Deps: CMake ≥ 3.16, C++17, pkg-config `cairo`, `wayland-client`,
+  `xkbcommon`, plus `wayland-scanner` and `wayland-protocols` XMLs.
+  There is no CI, linter, or formatter config — `-Wall -Wextra` on the
+  backend/frontend/test targets is the whole gate besides the test.
+- Capstone is **not** a build dependency: `backend/src/disassembler.cpp`
+  dlopens `libcapstone.so.5`/`libcapstone.so` at runtime and falls back
+  to one `.byte` row per byte when unavailable. Don't add a link-time
+  Capstone dependency.
+- CMake generates Wayland protocol code into
+  `build/generated/wlgui-protocols/` (xdg-shell, xdg-decoration, and
+  `wlgui/protocols/plasma-window-management.xml`). Never edit generated
+  files; change the XML or the CMake generation instead.
+- `tests/backend_test.cpp` is the headless gate (no display needed).
+  It builds synthetic ELF64/PE32+ fixtures **in code** — extend it
+  there, never add binary fixtures. Run it after every backend change.
+  Its PE fixture deliberately uses the real `4D 5A 90 00` MZ stub bytes
+  (regression guard: zero bytes 2–3 wrongly rejected real PEs) — keep
+  them. The test writes its sample plus `.elf`/`.exe`/`.blk`
+  sidecars next to the path it is given.
+- Trust code and tests over `README.md`: its key table is stale on
+  F9/F10 (see below) and its "disassembly starts at the entry point"
+  claim is outdated.
 
-## Hiew behaviour (researched)
+## Architecture: the backend/frontend seam
 
-### Overall model
-
-- Hiew has **three views**: Hex (data), Code (disassembly/decode), and
-  Text. You flip between them constantly without losing your place.
-- **Read mode is the default.** Nothing edits until you enter edit
-  mode. This is the single most important behavioural trait to copy:
-  a hex editor must not silently corrupt bytes on stray keystrokes.
-- Keyboard-first, DOS era design (since 1991), but actively
-  maintained (8.x). Hiewix is the WinAPI variant; same appearance and
-  functionality.
-- Supports viewing/editing files of any length in text/hex/code
-  modes; x86-64 disassembler/assembler (incl. AVX); physical/logical
-  drive editing; formats NE, LE, LX, PE/PE32+, little-endian
-  ELF/ELF64, NLM/DSK/LAN, Mach-O etc.
-
-### View switching
-
-- `Enter` in read mode cycles Hex → Code → Text → Hex…
-- `F4` opens a mode menu to jump directly to Hex/Code/Text.
-- Each view keeps its **own bookmark stack**; switching views does
-  not discard bookmarks or lose context.
-
-### Edit mode (core lifecycle)
-
-- `F3` — enter edit mode. Cursor changes from block to caret;
-  bookmark indicator shows `EDITMODE`.
-- Exit edit mode:
-  - `Esc` — exit and **discard** changes (restores pre-edit bytes).
-  - `F9` — exit and **save** changes (also updates the file
-    timestamp).
-- In edit mode, `Tab` switches the input focus:
-  - Hex mode: hex digits ↔ character (ASCII) pane.
-  - Code mode: hex opcodes ↔ assembler text entry.
-- `F7` inside the Crypt dialog / editing can open Crypt while
-  editing (`Ctrl+F7` reopens Crypt mid-edit).
-
-### Quitting / saving semantics
-
-- `Esc` in hex/code/text mode exits Hiew **without updating the
-  file timestamp**. (If you want the timestamp bumped, use `F10`.)
-- `Esc` generally cancels the current mode/dialog first; it only
-  exits Hiew when there is nothing left to cancel.
-- `F9` — save the changes made so far. In edit mode this is also the
-  "commit and leave edit mode" key (see above).
-- `F10` — related save-with-timestamp-update action (see Esc note).
-
-### Search
-
-- `F7` — open the search dialog: search for a string, an instruction,
-  or a byte sequence. `Tab` inside the dialog toggles string ↔ hex
-  entry. `Esc` cancels the search.
-- `Ctrl+Enter` — repeat the last search (next match). If no previous
-  search exists, Hiew prompts for one.
-- `Shift+F7` — same as `Ctrl+Enter` (next match).
-- `Alt+F7` — change search direction (forwards/backwards); the
-  direction is shown in the status line.
-- In the search dialog:
-  - `F2` — toggle search direction.
-  - `F4` — search scope (whole file vs active block).
-  - `F6` — toggle UTF-16 even/odd offset.
-  - `F7` — call the assembler to search for an instruction mnemonic.
-- Typing >3 non-hex characters in the hex entry auto-switches to
-  ASCII entry and remembers what was typed.
-- `Alt+?` — type a single-char wildcard in the search pattern.
-- Unicode vs ASCII search encoding is set **outside** the dialog
-  with `Alt+F8` (translation table / charset).
-
-### Goto (`F5`)
-
-- `F5` — goto. Default input base is **hexadecimal**.
-- Number syntax:
-  - `offset` — absolute file offset.
-  - `+offset` / `-offset` — relative to the current position.
-  - `.address` — virtual address.
-  - Suffixes: `h` = hex, `t` = decimal, `o` = octal, `i` = binary;
-    prefixes: `0x` = hex, `0…` (leading zero) = octal.
-  - Example: `F5` then `-123t` + Enter moves back 123 decimal bytes.
-- `PgDn` inside the goto dialog shows entry history.
-- `Ctrl+F5` — set the offset calculation origin to something other
-  than the default start.
-
-### Headers / formats (`F8`)
-
-- `F8` — view and edit PE/ELF/Mach-O etc. headers. When applicable,
-  many tables can be browsed and edited with `F3`; common tables:
-  imports `F7`, exports `F9`, sections `F6` (relative to the header
-  view: `F8+F7` imports, `F8+F6` sections, …).
-- Quickest way to the entry point: **`F8` then `F5`**.
-- For a non-executable file, `F8` shows a minimal COM header.
-
-### Code view / disassembly
-
-- `F6` — find code references (xrefs) to the cursor location: finds
-  the next `call`/`jmp` to the current address (IDA-style xrefs,
-  best-effort). `Ctrl+F6` = next match; `BkSp` returns.
-- Branch keys: Hiew auto-assigns a shortcut key (digits `1`–`9`, `A`…)
-  to every branch in code view; the key is displayed next to the
-  instruction with ↑/↓ direction. Press it to follow the branch;
-  `BkSp` returns.
-- `Ctrl+F1` — cycle opcode size 16/32/64-bit (current mode shown
-  next to the bookmark indicator). `Shift+F1` — change architecture
-  (e.g. ARM instead of x86-64).
-- `/` — resynchronize disassembly from the current offset. Useful
-  when mixed code/data desynced the decoder: move to the first
-  instruction byte, press `/`.
-- Alt+F2 in code view NOPs the current instruction (without an
-  active block, it `nop`s the instruction under the cursor).
-
-### Blocks (selection)
-
-- `*` — mark/unmark a block (like Vim visual mode). Press `*` to
-  start a block at the cursor, move (all navigation keys work,
-  including `CtrlEnd`, `CtrlHome`, `F7` search, `CtrlEnter`, `F5`
-  goto) to extend it, press `*` again at the end position to close.
-  Only one block at a time.
-- `Ctrl+*` — extend the block to the whole file.
-- `Alt+*` — resize block: move the block start to the cursor.
-- `[` / `]` — jump to block start / block end.
-- `Ins` — toggle insert/overwrite block mode (shown in status).
-- Block operations:
-  - `F2` — write block to a file.
-  - `Ctrl+F2` — read block (insert/overwrite from a file; honours
-    Ins mode). Dialog prompts for filename/parameters.
-  - `Alt+F2` — fill block with a repeating pattern (usually 1 byte,
-    e.g. `nop`; any length allowed). In code view without a block it
-    NOPs the current instruction.
-  - `Shift+F2` — delete marked block (file truncated).
-  - `Shift+F5` — copy marked block at the cursor (Ins-aware).
-  - `Shift+F6` — move marked block (copy + delete; Ins-aware).
-  - `Shift+F4` — print/save block as text screenshot (+clipboard).
-
-### Bookmarks / history
-
-- `+` — save the current location to the bookmark stack (max 8).
-- `-` — restore the last bookmark state (diamond ◆ in the bookmark
-  indicator marks the current bookmark).
-- `Alt+-` — delete the current bookmark.
-- `Alt+0` — clear all bookmarks.
-- `Alt+1` … `Alt+8` — restore bookmark by number.
-- `BkSp` (Backspace) — return to the previous location (the
-  back-jump stack). E.g. after `F5`-jumping or following a
-  `call`/`jmp`, `BkSp` takes you back.
-- Shift+`+` adds a bookmark at the cursor (same family).
-
-### Navigation
-
-- `CtrlHome` / `CtrlEnd` — start / end of file. (Work inside block
-  marking too: `*` then `CtrlEnd` marks to EOF.)
-- Arrows, `PgUp`/`PgDn`, `Home`/`End` — ordinary cursor movement
-  (`Home`/`End` are line-relative in hex/text views).
-
-### Names, comments, marks
-
-- `;` — enter a comment for the current instruction/location.
-  Comments show as floating tips at the location and are added to
-  the disassembly in code view.
-- `Shift+F12` — name the current location (a location may have both
-  a name and a comment). `F12` — open the Names window to browse
-  symbols/comments and jump to one.
-- Names/comments persist between sessions (binary format by
-  default); import/export is plain text: `offset *comment`
-  (`*` required), offsets in any Hiew `F5` format. ELF exports via
-  e.g. `nm a.out | awk '{print "."$1,$3}'`.
-- `Alt+M` — assign a colour to the active block (arrow keys in the
-  dialog; colours persist per-block, saved to `.cmarkers`, reloaded
-  automatically; Hiew asks to save colours on exit).
-  `Shift+Alt+M` — random colour. `Alt+N` — jump to next marked
-  block (`Shift` = previous).
-
-### Strings
-
-- `Alt+F6` — strings search dialog (lists ASCII/Unicode strings):
-  - `+` / `-` — increase/decrease minimum string length.
-  - `F6` — cycle string type (ASCII, odd/even Unicode).
-  - `F2` — show/hide offsets in front of strings.
-  - `F9` — filter option.
-
-### Calculator (`Alt+=`)
-
-- 64-bit programming calculator; C-style logical/bitwise/comparison
-  operators (`+ - * / % ~ & ^ | ! && || < > <= >= == != << >>`).
-- `@code` reads data under the cursor: `@b/@B` char, `@w/@W` short,
-  `@d/@D` long, `@q/@Q` long long, `@o` local offset, `@O` global
-  offset. E.g. `@Q*2`, or `@D`+Enter to see the DWORD in
-  bin/hex/dec. Little-endian only (shift for big-endian).
-- Number bases: default hex; `0x…` hex, `0…` octal, `…h` hex,
-  `…t` decimal, `…o` octal, `…i` binary.
-- Stateful (closing/reopening keeps the value); `Up`/`Down` moves
-  the calculator window.
-
-### Macros
-
-- `Alt+.` (`Ctrl+.` in some docs) — start/stop recording a macro
-  (`R` appears in the title bar). `Alt+=` — macro manager
-  (name, loop `L` and abort-on-search-failure `S` flags, speed).
-- `Ctrl+0` … `Ctrl+8` — play a saved macro by number.
-- `Esc` aborts a running macro ("aborted by hacker").
-
-### Misc keys
-
-- `F1` — context-sensitive help.
-- `Alt+F1` — change location addressing mode (offset ↔ VA display).
-- `Tab` (read mode) — next file from file history (multiple open
-  files; open new with `F9`… note: in current Hiew `F9` is save —
-  older docs differ; see mapping notes below). `Ctrl+BkSp` —
-  file history manager (switch/close open files).
-  `Ctrl+F11` / `Ctrl+F12` — previous/next file on the command line
-  (wildcards supported; `/oc=oep` opens code view at the entry
-  point).
-- `Alt+B` — toggle beeps. `Alt+P` — save a text screenshot of the
-  screen (file or clipboard).
-- `Alt+F3` — Crypt dialog: tiny x86-like interpreter over the block
-  (`AL/AX/EAX/RAX` in/out per iteration, auto-loops; `F2` selects
-  data size). Classic example fills a block `00 01 02 03 04…` with
-  `mov al, cl` / `add cl, 1`.
-- `F11` — HEM (plugin) menu; `F6` shows module info, `F5` unhide,
-  `F9` unload.
-- `Ctrl+Alt` — file/Hiew/system info (full path, size, free memory,
-  last error).
-- `Shift+F3` — insert N zero bytes at the cursor (file extended);
-  fill afterwards with `Alt+F2` or insert a file with `Ctrl+F2`/Ins.
-
-### xiew mapping decisions (where Hiew has no analogue / conflicts)
-
-xiew implements the Hiew keymap as completely as the platform allows.
-Deviations and rationale:
-
-- **F-keys follow modern Hiew (8.x)**, not the older tutorial order:
-  `Enter` = cycle views, `F3` = edit mode, `F5` = goto, `F6` = xrefs,
-  `F7` = search, `F8` = headers, `F9` = save. (Some old tutorials
-  list `F4` goto / `F5` edit — those are pre-8.x assignments.)
-- **Backspace = previous location** in read mode (Hiew's `BkSp`).
-  Inside edit mode it keeps the familiar "step back / cancel
-  half-typed nibble" behaviour.
-- **Tab** only switches hex/ascii focus **in edit mode** (Hiew
-  semantics); in read mode there is no file history to cycle yet, so
-  Tab is a no-op there. Code-view Tab (opcode hex ↔ assembler text)
-  is a no-op — xiew has no inline assembler; `Alt+F2` NOP is not
-  implemented either.
-- **F6 xrefs** is approximated: it jumps to the executable entry
-  point as a stand-in target in code view. A real xref scanner
-  (find `call`/`jmp` to the cursor VA) is a TODO.
-- **F10** = Save As in xiew (Hiew's timestamp-save); xiew's `F9`
-  already updates the timestamp via the normal save path.
-- **Search accepts both hex patterns (`DE AD`) and plain text**
-  (`xiew`) in one field — Hiew splits hex/text with `Tab` inside the
-  dialog; the outcome is the same.
-- **Goto (`F5`)**: hex default, `t` decimal, `+`/`-` relative, `.VA`
-  virtual address — matching Hiew (subset: `0x` prefix and `h`
-  suffix also parse as hex via the hex parser).
-- **Blocks**: `*` toggles the selection anchor (same anchor buffer
-  as Shift-selection, so rendering/Ctrl+C are shared); `[`/`]`
-  jump to block ends.
-- **Bookmarks**: `+` pushes, `-` pops, `Alt+1..8` indexed jump,
-  `Alt+0`/`Alt+-` not wired.
-- **Not yet implemented** (documented Hiew features xiew lacks):
-  inline assembler, real xrefs, names/comments persistence, block
-  colours (`.cmarkers`), calculator, macros, Crypt, HEM plugins,
-  strings dialog (`Alt+F6`), multi-file buffers/`Tab` cycling,
-  insert-mode byte insertion (`Shift+F3`, `Ins` block ops beyond
-  overwrite), branch-key following (`1`–`9`/`A` in code view),
-  `Alt+F1` addressing toggle, `/` resync **is** implemented.
-
----
-
-## Project conventions
-
-- **Backend/frontend seam is sacred.** `backend/` must stay free of
-  Wayland/X11/Win32 types and calls. Frontends only translate native
-  events → `xiew::KeyEvent` and render the backend view-model
-  (`visibleLines()`, `statusLine()`, `titleText()`, dialog state).
-  Layout geometry (cells) is a frontend concern; the backend takes
-  `setViewport(bytesPerRow, visibleRows)`.
-- **Layout units:** frontend `Layout` column positions are in
+- `backend/` is platform-independent: C++ standard library plus
+  dlopen only. **No Wayland/X11/Win32/GUI types or calls** — this is
+  the part a future Windows frontend reuses unchanged.
+- `backend/include/xiew/editor.h` is the seam. `Editor`
+  (`backend/src/editor.cpp`) owns modes (Hex/Disasm/Text), cursor,
+  selection, dialogs, search/goto, the edit-mode snapshot, and all
+  keyboard handling. A frontend feeds it neutral `KeyEvent`s
+  (`xiew/key.h`) and mouse offsets, reports geometry via
+  `setViewport(bytesPerRow, visibleRows)`, and renders the view-model:
+  `visibleLines()`, `statusLine()`, `titleText()`, `topBarLeft/Right()`,
+  dialog state, `mainKeyBar()` / `dialogKeyBar()`.
+- `gui/wayland/main.cpp` is the only Wayland-specific file besides
+  `wlgui/`. Frontend duties beyond drawing/key translation: call
+  `setViewport()` on resize, drain `takeClipboardRequest()` and
+  `quitRequested()` after every event, and service held-key repeat —
+  set a short poll timeout (~16 ms), call `tickRepeat(nowMs)` in the
+  dispatch loop, forward key releases to `keyReleased()`, and pass
+  compositor repeats through flagged `repeat=true` (the backend then
+  disables its own 400 ms/55 ms timer).
+- `Document` is fixed-size and overwrite-only: no insert/delete/resize
+  exists anywhere. `snapshot()`/`restoreSnapshot()` implement
+  Esc-discards-edit. Byte edits invalidate the disassembly cache from
+  the edited offset; successful saves re-parse executable metadata.
+- `Executable` (`backend/src/executable.cpp`) is a bounds-checked,
+  byte-by-byte ELF/PE-COFF parser detected by content, not extension.
+  Truncated/hostile input must yield "not an executable", never UB.
+  It supplies VA↔offset mapping, sections, PE imports, and the F8
+  header fields.
+- **Layout units (frontend):** `Layout` column positions are in
   *cells*; multiply by `cellW` at draw time only. Pixel constants
-  (`kMarginX`) must be converted to cells exactly once — mixing the
-  two caused the original left-gap/clipped-ASCII bugs.
-- **Tests:** `tests/backend_test.cpp` is the headless gate
-  (`ctest --test-dir build`). It builds synthetic ELF64/PE32+
-  fixtures in code — extend it there rather than adding binary
-  fixtures. Run it after every backend change, plus a GUI launch
-  smoke test.
-- **Commits:** periodic commits during ongoing work (user taste),
-  with the `Co-authored-by: CommandCodeBot` trailer.
-- **Preferences (taste):** periodic git commits; Hiew keyboard
-  shortcuts for all editor controls — research Hiew's keymap rather
-  than inventing bindings.
+  (`kMarginX`) must be converted to cells exactly once in
+  `computeLayout` — mixing the two caused the original left-gap and
+  clipped-ASCII-pane bugs.
 
-## Sources
+## Keymap: what is actually implemented (Hiew 8.x)
+
+Follow modern Hiew (8.x), not older tutorials (pre-8.x F4/F5 meanings
+are swapped). Research Hiew's keymap before inventing bindings — see
+Sources. The core trait: **read mode is the default**; nothing edits
+until F3. Stray keystrokes must never corrupt bytes.
+
+- `F3` enters edit mode (snapshot taken; disabled in Disasm view).
+  `Esc` in edit mode discards back to the snapshot; `F9` saves and
+  leaves edit mode. `Tab` in edit mode switches hex↔ASCII focus
+  (Hex/Text views only; no-op in Disasm — there is no inline
+  assembler). `Backspace` in edit mode steps back a byte / cancels a
+  half-typed nibble; in read mode it pops the back-jump history.
+- `Enter` in read mode cycles Hex → Disasm → Text. `F4` opens a mode
+  menu to jump directly. `Esc` cancels the current dialog first, then
+  edit mode, and only quits when nothing is left to cancel (prompting
+  if modified; in the Quit dialog `Enter` means *No*).
+- F9/F10 are **context-dependent** (this is where README is stale):
+  read mode `F9` = Files/Open, `F10` = Quit; edit mode `F9` = Save,
+  `F10` = Save As. `mainKeyBar()` already encodes the labels — keep
+  code, bar, and tests in sync.
+- Implemented main-screen keys: `F1` Help, `F2` PutBlk (write `*`
+  block), `F3` Edit, `F4` Mode menu, `F5` Goto, `F6` Refer (stand-in,
+  below), `F7` Search, `F8` Headers (only for ELF/PE), `Ctrl+Enter`
+  repeat search, `Ctrl+C` copy block as hex to clipboard.
+- `F5` goto syntax (implemented subset): hex by default, `…t` =
+  decimal, `+n`/`-n` relative, `.VA` = virtual address; a plain
+  number that maps as a VA in an executable also jumps by VA. `0x`,
+  `h`/`o`/`i` suffixes and leading-zero octal are **not** parsed.
+- `F7` search accepts a hex pattern (`DE AD`) *or* plain text
+  (`xiew`) in the single field — hex is tried first, other input is
+  searched as raw bytes; `Tab` inside the dialog is a consumed no-op.
+- Blocks: `*` sets the shared selection anchor (same anchor as
+  Shift-selection, so rendering/`Ctrl+C` are shared); plain
+  navigation preserves a `*` block (only `*`, mode/search jumps, etc.
+  clear it); `[`/`]` jump to block start/end.
+- `+`/`-`/`Alt+1..8` bookmarks and the F5/search back-jump stack all
+  share **one** `history_` vector in the backend (capped at 256, not
+  Hiew's 8-per-view bookmark stacks). Don't assume per-view stacks.
+- F8 header dialog pages: fields (0), sections (F6 → page 1), PE
+  imports (F7 → page 2, sort F3/F4/F5, DLLs-only toggle F7). Inside
+  F8: `F5` = entry point jump (the `F8`+`F5` idiom), `F3` = edit
+  header bytes, `Enter` jumps to the selected section/import name,
+  `F10` = Quit. Many bottom-bar labels are placeholders that only
+  show a message — wire `handleDialogKey`, `dialogKeyBar()`, and
+  tests together when implementing one.
+
+## Disassembly quirks
+
+- Code view anchors decoding at the **first offset visible in the
+  current viewport** when entered (`setMode`), *not* at the entry
+  point. Only an explicit `gotoEntryPoint()` (`F8`+`F5`) pre-anchors
+  at the entry point. Up/PageUp at that anchor re-anchors at the
+  containing executable section start so earlier code is reachable.
+- The disassembly cache decodes linearly from `disasmStartOffset_`
+  on demand — fine for typical binaries, not a streaming decoder.
+  `/` in code view resyncs decoding at the cursor.
+- Navigation in code view is by instruction, not byte (arrows =
+  ±1 instruction, PgUp/PgDn = a page, Home/End first/last) — byte
+  movement lands mid-instruction.
+- Arch (x86 vs x86-64) comes from the parsed executable; raw files
+  keep the previous mode. Editing is disabled in disasm view.
+
+## Not implemented (don't assume; several keys are placeholders)
+
+Inline assembler, real xrefs (`F6` in code view merely jumps to the
+entry point as a stand-in), branch-key following, names/comments
+persistence (`F12` shows "not supported yet"), calculator, macros,
+Crypt, strings dialog (`Alt+F6`), HEM plugins (`F11` message only),
+multi-file buffers / `Tab` cycling in read mode, insert mode
+(`Shift+F3`, `Ins` block operations), block fill/delete/copy/move,
+block colours, `Alt+F1` addressing toggle, `/oc=oep`-style switches,
+and Shift+F7 repeat-search. The disasm-view F-key bar labels are
+informational — most are not wired to the same actions as Hex view.
+
+## Conventions
+
+- Periodic git commits during ongoing work.
+- Match surrounding style (tabs, `xiew/` include paths, `-Wall
+  -Wextra`-clean). Keep backend changes tested headlessly first;
+  GUI-launch smoke test when a display is available.
+
+## Sources (Hiew behaviour research)
 
 - Hiew Documentation Project — https://taviso.github.io/hiewdocs/index.htm
 - Hiew Hex Editor (Tavis Ormandy) — https://lock.cmpxchg8b.com/hiew.html
-- HIEW tutorials part 2 (basics) — https://yurisk.info/2017/05/24/HIEW-hex-editor-tutorials-series-part-2-basics/
-- HIEW tutorials part 3 (navigation) — https://yurisk.info/2017/07/03/HIEW-hex-editor-tutorials-series-part-3-navigation/
-- HIEW cheat sheet (Azooz2014/it-gear-cheat-sheets) — https://github.com/Azooz2014/it-gear-cheat-sheets/blob/master/cheat-sheets/HIEW-hexadecimal-editor-cheat-sheet.adoc
+- HIEW tutorials — https://yurisk.info/2017/05/24/HIEW-hex-editor-tutorials-series-part-2-basics/
+- HIEW cheat sheet — https://github.com/Azooz2014/it-gear-cheat-sheets/blob/master/cheat-sheets/HIEW-hexadecimal-editor-cheat-sheet.adoc
