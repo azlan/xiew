@@ -201,6 +201,60 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   `computeLayout` — mixing the two caused the original left-gap and
   clipped-ASCII-pane bugs.
 
+## Terminal frontend plan (Linux, `gui/terminal/` → `xiew-term`)
+
+Third frontend alongside Wayland/Win32, POSIX-only, no new deps
+(termios/poll/ioctl/signals). Drives the same backend seam; built
+only `if(NOT WIN32)`, links `xiew_backend` only.
+
+- **Files**: `gui/terminal/main.cpp` (loop, termios, layout,
+  renderer), `gui/terminal/input.{h,cpp}` (escape-sequence parser
+  as a pure byte→event state machine so it is unit-testable
+  headless via a new `xiew_term_input_test` target).
+- **Loop** (mirrors Wayland): `poll(stdin, 16ms)` → parser events →
+  `handleKey`/`keyReleased` → drain clipboard (OSC 52) + quit check
+  → `tickRepeat(now)` → `syncViewport()` → render frame → `write()`.
+  `SIGWINCH` flag → `TIOCGWINSZ` → re-sync viewport. `SIGINT`/
+  `SIGTERM` set a quit flag; an RAII/signal cleanup always restores
+  termios, leaves the alternate screen, and shows the cursor.
+- **Renderer**: alternate screen, hide cursor while drawing, home +
+  per-row SGR runs (group by fg/bg), full frame per redraw to start.
+  ANSI 16 colors map DOS palette directly (blue bg, bright-cyan
+  text, magenta immediates, green memory, yellow names, teal
+  cursor/selection, black F-key boxes, checkerboard end-cap).
+  Layout is natively in cells (no pixel scaling layer): margin 1,
+  offset gutter, hex groups of 4 with `-` separators, ASCII pane
+  via `xlatGlyph()` (wcwidth-normalized to 1 cell), Code rows with
+  dest/branch annotations + segment colors, PercentBar arrows +
+  white position marker at the right edge, status bar identical in
+  structure to the GUI frontends, dialogs with Unicode box drawing.
+- **Input parser**: ground bytes (UTF-8 decode; control bytes →
+  Ctrl+char synthesis like Win32; `0x7F`/`0x08` Backspace);
+  `ESC` state with a poll-timeout flush (lone ESC vs Alt prefix vs
+  CSI/SS3); CSI/SS3 for arrows/Home/End/PgUp/PgDn/Ins/Del/F1–F12
+  incl. modifier params (`1;5A` etc.), Shift+Tab, Linux-console
+  `ESC[[A`–`E` F-keys, SGR mouse (phase 2), bracketed-paste markers
+  ignored in phase 1. Alt+char = ESC prefix + char with `alt=true`.
+- **Repeat**: terminals resend keys unfaced; each press re-arms the
+  backend timer so the terminal's rate effectively wins —
+  `tickRepeat` stays as fallback, track last-event modifiers only
+  for the bar variant (terminals cannot report a lone held
+  Alt/Ctrl/Shift, so modifier bars show transiently on combos).
+- **Phase 2 (mouse)**: enable SGR mouse (1006) + button tracking
+  (1002); click/drag selection, wheel (editor + list dialogs),
+  PercentBar click/wheel, bottom-bar clicks, dialog row
+  click/activate, right-click-to-close — same semantics as the GUI
+  frontends, hit-tested in cells.
+- **Phase 3 (polish)**: bracketed paste into prompts, focus
+  in/out redraw, Ctrl+Z suspend/resume (restore termios →
+  `SIGTSTP` → re-enter on `SIGCONT`), frame diffing if profiling
+  warrants it.
+- **Testing**: parser unit tests (byte strings → expected
+  `KeyEvent`/mouse sequences, incl. split feeds and ESC timeout);
+  PTY integration via a Python `pty` harness (spawn, send keys,
+  capture + strip ANSI, resize via ioctl, assert screen text /
+  top-bar mode / dialog state).
+
 ## Keymap: what is actually implemented (Hiew 8.x)
 
 Follow modern Hiew (8.x), not older tutorials (pre-8.x F4/F5 meanings
