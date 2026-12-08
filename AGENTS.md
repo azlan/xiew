@@ -466,7 +466,11 @@ until F3. Stray keystrokes must never corrupt bytes.
   `/` in code view resyncs decoding at the cursor. Consecutive
   single-byte NOPs (`0x90`) pack into one disassembly row whose
   length is the whole run (Hiew-style; multi-byte NOPs from Capstone
-  stay single rows).
+  stay single rows). Opcode hex is continuous (no inter-byte
+  spaces) in a fixed-width column (arch max instruction size:
+  x86 15 bytes, ARM/ARM64 4; plus the Ctrl+Left/Right pad), and
+  operands start in a fixed mnemonic column (12 cells) — both
+  columns stay put while scrolling, like Hiew.
 - Navigation in code view is by instruction, not byte (arrows =
   ±1 instruction, PgUp/PgDn = a page, Home/End first/last) — byte
   movement lands mid-instruction. Branch keys are assigned per
