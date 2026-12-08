@@ -4688,10 +4688,10 @@ std::vector<LineView> Editor::visibleLines() {
 				}
 			}
 			{
+				// Continuous hex, no inter-byte spaces (Hiew
+				// code view); frontends pad to a fixed column.
 				char buf[4];
 				for (size_t b = 0; b < instruction.size; ++b) {
-					if (b)
-						line.opcodes += ' ';
 					std::snprintf(buf, sizeof(buf), "%02X",
 						static_cast<unsigned int>(doc_.byteAt(
 							instruction.offset + b)));

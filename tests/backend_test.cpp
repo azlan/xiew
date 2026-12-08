@@ -943,9 +943,8 @@ int main(int argc, char** argv) {
 		check(lines[0].sectionName == ".text",
 			"PE disasm knows section");
 		check(!lines[0].opcodes.empty() &&
-			lines[0].opcodes.size() == 2 * lines[0].length +
-				(lines[0].length ? lines[0].length - 1 : 0),
-			"PE disasm rows carry opcode hex");
+			lines[0].opcodes.size() == 2 * lines[0].length,
+			"PE disasm rows carry continuous opcode hex");
 		// Up at the anchor (entry) re-anchors at the section start
 		// and steps to an earlier instruction (Hiew behaviour).
 		{
