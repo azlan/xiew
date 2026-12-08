@@ -75,7 +75,17 @@ timeout 8 wine64 build-win/xiew.exe build/xiew_backend_test_sample.bin         #
   Both `WinMain` and `wWinMain` wrappers call one implementation;
   `GetTextMetricsW` (plural), `MAKEINTRESOURCEW(32512)` for
   `IDC_ARROW`, and `<shellapi.h>` for `CommandLineToArgvW` are the
-  MinGW-correct spellings. Files-dialog root is `fs::absolute("/")`
+  MinGW-correct spellings. HiDPI (Win32 only): the process sets
+  Per-Monitor-V2 awareness at startup (dynamic
+  `SetProcessDpiAwarenessContext(-4)`, fallback `SetProcessDPIAware`),
+  `scaledPx(app, logicalPx)` converts every fixed pixel size from its
+  96-dpi value, `createFontForDpi()` rebuilds the font from
+  `MulDiv(16, dpi, 96)` and re-measures `cellW`/`rowH`, and
+  `WM_DPICHANGED` recreates the font then accepts the suggested rect
+  (WM_SIZE re-syncs the viewport). The initial window is sized
+  `MulDiv(1024/640, dpi, 96)` after creation. Dynamic FARPROC casts
+  there need the `-Wcast-function-type` GCC diagnostic pragma.
+  Files-dialog root is `fs::absolute("/")`
   (`C:\` on Windows) — backend guards `..`/Ctrl+PgUp at
   `root_path()` since `parent_path("C:\")` is `"C:"`, not empty.
 - `Document` starts fixed-size (typing overwrites) but also has

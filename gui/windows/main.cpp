@@ -6,6 +6,12 @@
 // GDI. All editing behavior lives in backend/ (the same backend the
 // Wayland frontend drives), so this file is the only Windows-specific
 // part besides the backend's Win32 Capstone loading.
+//
+// HiDPI: the process declares Per-Monitor DPI Awareness V2, the font
+// and all fixed pixel geometry are scaled from logical (96 dpi)
+// values via scaledPx(), and WM_DPICHANGED recreates the font and
+// resizes the window when moved between monitors or the display
+// scaling changes.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -13,11 +19,15 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00 // Windows 10: DPI APIs
+#endif
 #include <windows.h>
 #include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -37,6 +47,7 @@ using xiew::Mode;
 
 // --- geometry ------------------------------------------------------------
 
+// Logical (96 dpi) sizes; multiply by dpi/96 via scaledPx() at use.
 constexpr int kFontPx = -16;
 constexpr int kTopBarH = 22;
 constexpr int kRulerH = 22;
@@ -66,6 +77,7 @@ struct App {
 	std::string initialPath;
 	std::vector<std::string> argFiles;
 	HFONT font = nullptr;
+	int dpi = 96;
 	int fontHeight = 16;
 	float cellW = 11;
 	int rowH = 20;
@@ -80,6 +92,93 @@ struct App {
 };
 
 App g_app;
+
+// --- DPI awareness -------------------------------------------------------
+
+// Scale a logical (96 dpi) pixel size to the window's physical pixels.
+int scaledPx(const App& app, int logicalPx) {
+	int scaled = static_cast<int>(std::lround(
+		logicalPx * (app.dpi / 96.0)));
+	return std::max(1, scaled);
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-function-type"
+#endif
+int getWindowDpi(HWND hwnd) {
+	using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+	HMODULE user32 = GetModuleHandleW(L"user32.dll");
+	if (user32) {
+		auto fn = reinterpret_cast<GetDpiForWindowFn>(
+			GetProcAddress(user32, "GetDpiForWindow"));
+		if (fn) {
+			UINT dpi = fn(hwnd);
+			if (dpi > 0)
+				return static_cast<int>(dpi);
+		}
+	}
+	HDC dc = GetDC(hwnd);
+	int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 0;
+	if (dc)
+		ReleaseDC(hwnd, dc);
+	return dpi > 0 ? dpi : 96;
+}
+
+// Per-Monitor V2 awareness (Win10 1703+) so WM_DPICHANGED is delivered
+// and GDI text is rendered at native resolution instead of being
+// bitmap-stretched by Windows. Falls back to classic DPI awareness.
+// Resolved dynamically so the exe still loads on older Windows.
+void setDpiAwareness() {
+	HMODULE user32 = GetModuleHandleW(L"user32.dll");
+	if (!user32)
+		return;
+	using SetContextFn = BOOL(WINAPI*)(HANDLE);
+	auto setContext = reinterpret_cast<SetContextFn>(
+		GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (HANDLE)-4
+	if (setContext && setContext(
+			reinterpret_cast<HANDLE>(static_cast<intptr_t>(-4))))
+		return;
+	using SetAwareFn = BOOL(WINAPI*)();
+	auto setAware = reinterpret_cast<SetAwareFn>(
+		GetProcAddress(user32, "SetProcessDPIAware"));
+	if (setAware)
+		setAware();
+}
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
+// (Re)create the font at app.dpi and re-measure cell metrics from it.
+void createFontForDpi(App& app, HDC dc) {
+	int heightPx = -MulDiv(-kFontPx, app.dpi, 96);
+	HFONT newFont = CreateFontW(heightPx, 0, 0, 0, FW_NORMAL, FALSE,
+		FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+		CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FF_MODERN,
+		L"Consolas");
+	if (!newFont)
+		newFont = CreateFontW(heightPx, 0, 0, 0, FW_NORMAL, FALSE,
+			FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+			CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FF_MODERN,
+			L"Courier New");
+	HFONT oldFont = app.font;
+	if (newFont)
+		app.font = newFont;
+	HGDIOBJ prev = SelectObject(dc, app.font);
+	TEXTMETRICW tm{};
+	if (GetTextMetricsW(dc, &tm)) {
+		app.fontHeight = tm.tmHeight;
+		app.rowH = tm.tmHeight + tm.tmExternalLeading +
+			scaledPx(app, 2);
+	}
+	SIZE sz{};
+	if (GetTextExtentPoint32W(dc, L"MMMMMMMMMM", 10, &sz) && sz.cx > 10)
+		app.cellW = static_cast<float>(sz.cx) / 10.0f;
+	SelectObject(dc, prev);
+	if (oldFont && oldFont != app.font)
+		DeleteObject(oldFont);
+}
 
 char hexDigitChar(unsigned int nibble) {
 	return nibble < 10 ? static_cast<char>('0' + nibble)
@@ -164,19 +263,21 @@ int offsetColumnWidth(const App& app) {
 
 Layout computeLayout(const App& app) {
 	Layout layout;
-	int top = kTopBarH;
+	int marginX = scaledPx(app, kMarginX);
+	int top = scaledPx(app, kTopBarH);
 	layout.editTop = top;
 	layout.rulerY = top;
-	int rulerH = app.editor.mode() == Mode::Hex ? 0 : kRulerH;
+	int rulerH = app.editor.mode() == Mode::Hex
+		? 0 : scaledPx(app, kRulerH);
 	layout.firstRowY = top + rulerH;
-	int editBottom = app.height - kStatusH;
+	int editBottom = app.height - scaledPx(app, kStatusH);
 	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
 	float cellW = app.cellW > 0 ? app.cellW : 11.0f;
-	layout.offsetX = static_cast<float>(kMarginX) / cellW;
+	layout.offsetX = static_cast<float>(marginX) / cellW;
 	int offsetCells = offsetColumnWidth(app);
 	layout.hexX = layout.offsetX + offsetCells + 2;
 	float availableCells =
-		std::max(0.0f, (app.width - kMarginX) / cellW);
+		std::max(0.0f, (app.width - marginX) / cellW);
 	int best = 8;
 	for (int candidate = 8; candidate <= 48; candidate += 4) {
 		float needed = layout.hexX +
@@ -215,16 +316,17 @@ void drawTopBar(App& app, HDC dc, const Layout& layout) {
 	bool hasFile = app.editor.size() > 0;
 	COLORREF bg = hasFile ? RGB(191, 191, 191) : kBar;
 	COLORREF fg = hasFile ? RGB(0, 0, 0) : kFg;
-	fillRect(dc, 0, y, app.width, kTopBarH, bg);
+	int topBarH = scaledPx(app, kTopBarH);
+	fillRect(dc, 0, y, app.width, topBarH, bg);
 	std::string left = app.editor.topBarLeft();
 	std::string right = app.editor.topBarRight();
 	if (app.editor.mode() == Mode::Disasm && !app.editor.hasExecutable())
 		right += std::string(" (") + app.editor.archName() + ")";
 	right += " ";
-	drawText(dc, 0, y + kTopBarH - 6, left, fg);
+	drawText(dc, 0, y + topBarH - scaledPx(app, 6), left, fg);
 	float rw = textWidth(dc, right);
-	drawText(dc, static_cast<int>(app.width - rw - 8), y + kTopBarH - 6,
-		right, fg);
+	drawText(dc, static_cast<int>(app.width - rw - scaledPx(app, 8)),
+		y + topBarH - scaledPx(app, 6), right, fg);
 	(void)layout;
 }
 
@@ -232,14 +334,15 @@ void drawRuler(App& app, HDC dc, const Layout& layout) {
 	if (app.editor.mode() == Mode::Hex)
 		return;
 	int y = layout.rulerY;
-	fillRect(dc, 0, y, app.width, kRulerH, RGB(0, 115, 140));
+	int rulerH = scaledPx(app, kRulerH);
+	fillRect(dc, 0, y, app.width, rulerH, RGB(0, 115, 140));
 	if (app.editor.mode() == Mode::Disasm) {
 		drawText(dc, static_cast<int>(layout.disasmX * app.cellW),
-			y + kRulerH - 6, "Disassembly", kOff);
+			y + rulerH - scaledPx(app, 6), "Disassembly", kOff);
 		return;
 	}
 	drawText(dc, static_cast<int>(layout.textX * app.cellW),
-		y + kRulerH - 6, "Text", kOff);
+		y + rulerH - scaledPx(app, 6), "Text", kOff);
 }
 
 void drawRows(App& app, HDC dc, const Layout& layout) {
@@ -247,6 +350,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 	size_t cursor = app.editor.cursorOffset();
 	Mode mode = app.editor.mode();
 	int rowH = app.rowH;
+	int baseGap = scaledPx(app, 5); // baseline distance above row bottom
 	size_t hexColCells = 0;
 	if (mode == Mode::Disasm) {
 		for (const auto& l : lines)
@@ -279,7 +383,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 		}
 		if (mode != Mode::Disasm) {
 			drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
-				rowBottom - 5, offsetText, kOff);
+				rowBottom - baseGap, offsetText, kOff);
 		}
 
 		if (mode == Mode::Disasm) {
@@ -303,16 +407,16 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			if (padded.size() < hexColCells)
 				padded += std::string(hexColCells - padded.size(), ' ');
 			drawText(dc, static_cast<int>(layout.disasmX * app.cellW),
-				rowBottom - 5, padded, kOff);
+				rowBottom - baseGap, padded, kOff);
 			float mnemX = (layout.disasmX + hexW) * app.cellW;
 			if (line.destKey) {
 				char kbd[2] = { line.destKey, '\0' };
 				drawText(dc, static_cast<int>(mnemX - app.cellW),
-					rowBottom - 5, kbd, RGB(191, 191, 0));
+					rowBottom - baseGap, kbd, RGB(191, 191, 0));
 			}
 			float tx = mnemX;
 			if (!line.mnemonic.empty()) {
-				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
 					line.mnemonic, kOff);
 				tx += textWidth(dc, line.mnemonic);
 				if (!line.operands.empty())
@@ -326,25 +430,25 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 					col = RGB(0, 255, 0);
 				else if (seg.kind == 3)
 					col = RGB(255, 255, 0);
-				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
 					seg.text, col);
 				tx += textWidth(dc, seg.text);
 			}
 			if (line.branchKey) {
-				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
 					" --", kOff);
 				tx += textWidth(dc, " --");
 				std::string arrow = line.branchUp ? u8"\u2191" : u8"\u2193";
-				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
 					arrow, kOff);
 				tx += textWidth(dc, arrow);
 				char kbd[2] = { line.branchKey, '\0' };
-				drawText(dc, static_cast<int>(tx), rowBottom - 5, kbd,
+				drawText(dc, static_cast<int>(tx), rowBottom - baseGap, kbd,
 					RGB(191, 191, 0));
 				tx += textWidth(dc, kbd);
 			}
 			if (!line.comment.empty()) {
-				drawText(dc, static_cast<int>(tx), rowBottom - 5,
+				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
 					" ;" + line.comment, kOff);
 			}
 			{
@@ -354,7 +458,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				COLORREF gc = RGB(static_cast<int>(gr * 255),
 					static_cast<int>(gg * 255), static_cast<int>(gb * 255));
 				drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
-					rowBottom - 5, offsetText, gc);
+					rowBottom - baseGap, offsetText, gc);
 			}
 			continue;
 		}
@@ -381,7 +485,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				}
 			}
 			drawText(dc, static_cast<int>(layout.textX * app.cellW),
-				rowBottom - 5, rowText, kFg);
+				rowBottom - baseGap, rowText, kFg);
 			continue;
 		}
 
@@ -405,10 +509,10 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			char text[3] = { hexDigitChar(byte >> 4),
 				hexDigitChar(byte & 0xF), '\0' };
 			drawText(dc, static_cast<int>(cellX * app.cellW),
-				rowBottom - 5, text, kFg);
+				rowBottom - baseGap, text, kFg);
 			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
 				float dashX = (cellX + 2) * app.cellW;
-				drawText(dc, static_cast<int>(dashX), rowBottom - 5,
+				drawText(dc, static_cast<int>(dashX), rowBottom - baseGap,
 					"-", kFg);
 			}
 		}
@@ -432,7 +536,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			std::string glyph = app.editor.xlatGlyph(
 				app.editor.byteAt(offset));
 			drawText(dc, static_cast<int>(cellX * app.cellW),
-				rowBottom - 5, glyph, kFg);
+				rowBottom - baseGap, glyph, kFg);
 		}
 	}
 
@@ -441,19 +545,21 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			? "[no file loaded - pass a path: xiew <file>]"
 			: "[empty file]";
 		drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
-			layout.firstRowY + rowH - 5, message, kFg);
+			layout.firstRowY + rowH - baseGap, message, kFg);
 	}
 
 	{
-		int x0 = app.width - 14;
-		int yTop = layout.firstRowY + 2;
-		int yBot = layout.firstRowY + layout.visibleRows * rowH - 10;
+		int x0 = app.width - scaledPx(app, 14);
+		int arrowR = scaledPx(app, 5);
+		int yTop = layout.firstRowY + scaledPx(app, 2);
+		int yBot = layout.firstRowY + layout.visibleRows * rowH -
+			scaledPx(app, 10);
 		if (yBot > yTop) {
 			auto arrow = [&](int cx, int cy, bool up) {
 				POINT pts[3] = {
-					{ cx - 5, up ? cy + 5 : cy - 5 },
-					{ cx + 5, up ? cy + 5 : cy - 5 },
-					{ cx, up ? cy - 5 : cy + 5 },
+					{ cx - arrowR, up ? cy + arrowR : cy - arrowR },
+					{ cx + arrowR, up ? cy + arrowR : cy - arrowR },
+					{ cx, up ? cy - arrowR : cy + arrowR },
 				};
 				HBRUSH brush = CreateSolidBrush(kOff);
 				HRGN reg = CreatePolygonRgn(pts, 3, WINDING);
@@ -461,20 +567,21 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				DeleteObject(reg);
 				DeleteObject(brush);
 			};
-			arrow(x0 + 5, yTop, true);
-			arrow(x0 + 5, yBot, false);
+			arrow(x0 + arrowR, yTop, true);
+			arrow(x0 + arrowR, yBot, false);
 		}
 	}
 }
 
 void drawStatus(App& app, HDC dc) {
-	int y = app.height - kStatusH;
-	fillRect(dc, 0, y, app.width, kStatusH, kStatusBg);
+	int statusH = scaledPx(app, kStatusH);
+	int y = app.height - statusH;
+	fillRect(dc, 0, y, app.width, statusH, kStatusBg);
 	auto bar = app.editor.dialogKeyBar();
 	if (bar.empty() && app.editor.message().empty())
 		bar = app.editor.mainKeyBar();
 	if (!bar.empty()) {
-		float x = 2;
+		float x = static_cast<float>(scaledPx(app, 2));
 		for (const auto& item : bar) {
 			std::string num = std::to_string(item.number);
 			std::string label = item.label;
@@ -482,16 +589,20 @@ void drawStatus(App& app, HDC dc) {
 			double nw = app.cellW * static_cast<double>(num.size());
 			double lw = app.cellW * static_cast<double>(label.size());
 			if (item.active) {
-				fillRect(dc, static_cast<int>(x), y + 2,
-					static_cast<int>(nw + lw + 6), kStatusH - 4,
-					kKeyActive);
+				fillRect(dc, static_cast<int>(x),
+					y + scaledPx(app, 2),
+					static_cast<int>(nw + lw + scaledPx(app, 6)),
+					statusH - scaledPx(app, 4), kKeyActive);
 			}
-			drawText(dc, static_cast<int>(x + 3), y + kStatusH - 7, num,
-				RGB(0, 0, 0));
-			drawText(dc, static_cast<int>(x + 3 + nw + 2),
-				y + kStatusH - 7, label, kOff);
-			x += static_cast<float>(nw + lw + 10);
-			if (x > app.width - 40)
+			drawText(dc,
+				static_cast<int>(x + scaledPx(app, 3)),
+				y + statusH - scaledPx(app, 7), num, RGB(0, 0, 0));
+			drawText(dc,
+				static_cast<int>(x + scaledPx(app, 3) + nw +
+					scaledPx(app, 2)),
+				y + statusH - scaledPx(app, 7), label, kOff);
+			x += static_cast<float>(nw + lw + scaledPx(app, 10));
+			if (x > app.width - scaledPx(app, 40))
 				break;
 		}
 		return;
@@ -499,7 +610,8 @@ void drawStatus(App& app, HDC dc) {
 	std::string text = app.editor.message().empty()
 		? app.editor.statusLine()
 		: app.editor.message();
-	drawText(dc, 6, y + kStatusH - 7, text, RGB(255, 255, 0));
+	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 7), text,
+		RGB(255, 255, 0));
 }
 
 void drawDialog(App& app, HDC dc) {
@@ -519,19 +631,20 @@ void drawDialog(App& app, HDC dc) {
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
 	int rowH = app.rowH;
+	auto spx = [&](int logicalPx) { return scaledPx(app, logicalPx); };
 	int boxW, boxH;
 	if (isImport || isFiles) {
-		boxW = std::min(app.width - 40, 980);
-		boxH = std::min(app.height - 90, 620);
+		boxW = std::min(app.width - spx(40), spx(980));
+		boxH = std::min(app.height - spx(90), spx(620));
 	} else if (isHeader) {
-		boxW = std::min(app.width - 40, 860);
-		boxH = std::min(app.height - 110, 520);
+		boxW = std::min(app.width - spx(40), spx(860));
+		boxH = std::min(app.height - spx(110), spx(520));
 	} else if (isTextDialog) {
-		boxW = std::min(app.width - 40, 640);
-		boxH = std::min(app.height - 80, 420);
+		boxW = std::min(app.width - spx(40), spx(640));
+		boxH = std::min(app.height - spx(80), spx(420));
 	} else {
-		boxW = std::min(app.width - 40, 520);
-		boxH = dialog == Dialog::Quit ? 110 : 120;
+		boxW = std::min(app.width - spx(40), spx(520));
+		boxH = dialog == Dialog::Quit ? spx(110) : spx(120);
 	}
 	int boxX = std::max(0, (app.width - boxW) / 2);
 	int boxY = std::max(0, (app.height - boxH) / 2);
@@ -550,31 +663,38 @@ void drawDialog(App& app, HDC dc) {
 	};
 	if (isImport || isFiles) {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(0, 140, 140));
-		frameRect(boxX, boxY + 3, boxW - 1, boxH - 6, RGB(0, 0, 0));
-		frameRect(boxX + 6, boxY + 9, boxW - 13, boxH - 18, RGB(0, 0, 0));
+		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
+			RGB(0, 0, 0));
+		frameRect(boxX + spx(6), boxY + spx(9), boxW - spx(13),
+			boxH - spx(18), RGB(0, 0, 0));
 		if (isFiles) {
 			std::string shown = title;
-			while (shown.size() > 4 && textWidth(dc, shown) > boxW - 48)
+			while (shown.size() > 4 &&
+				textWidth(dc, shown) > boxW - spx(48))
 				shown = shown.substr(1);
 			float tw = textWidth(dc, shown);
-			fillRect(dc, boxX + 12, boxY - 3,
-				static_cast<int>(tw + 8), 20, RGB(0, 140, 140));
-			drawText(dc, boxX + 16, boxY + 12, shown, RGB(0, 0, 89));
+			fillRect(dc, boxX + spx(12), boxY - spx(3),
+				static_cast<int>(tw + spx(8)), spx(20),
+				RGB(0, 140, 140));
+			drawText(dc, boxX + spx(16), boxY + spx(12), shown,
+				RGB(0, 0, 89));
 		}
 	} else if (isHeader) {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(191, 191, 191));
 		frameRect(boxX, boxY, boxW - 1, boxH - 1, RGB(0, 0, 0));
-		frameRect(boxX + 6, boxY + 6, boxW - 13, boxH - 13, RGB(0, 0, 0));
+		frameRect(boxX + spx(6), boxY + spx(6), boxW - spx(13),
+			boxH - spx(13), RGB(0, 0, 0));
 	} else {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(0, 0, 184));
 		frameRect(boxX, boxY, boxW - 1, boxH - 1, kFg);
-		fillRect(dc, boxX + 1, boxY + 1, boxW - 2, 24, kBar);
-		drawText(dc, boxX + 8, boxY + 19, title, kFg);
+		fillRect(dc, boxX + 1, boxY + 1, boxW - 2, spx(24), kBar);
+		drawText(dc, boxX + spx(8), boxY + spx(19), title, kFg);
 	}
 
-	int textY = (isHeader || isImport || isFiles) ? boxY + 34 : boxY + 48;
+	int textY = (isHeader || isImport || isFiles)
+		? boxY + spx(34) : boxY + spx(48);
 	if (dialog == Dialog::Quit) {
-		drawText(dc, boxX + 10, textY,
+		drawText(dc, boxX + spx(10), textY,
 			"Save changes before quitting? (Y/N)", kFg);
 		return;
 	}
@@ -593,7 +713,8 @@ void drawDialog(App& app, HDC dc) {
 			}
 		}
 		int maxRows = std::max(1,
-			(boxY + boxH - (isHeader || isImport || isFiles ? 16 : 24)
+			(boxY + boxH -
+				(isHeader || isImport || isFiles ? spx(16) : spx(24))
 				- textY) / rowH);
 		size_t selLine = 0;
 		for (size_t i = 0; i < allLines.size(); ++i) {
@@ -614,11 +735,11 @@ void drawDialog(App& app, HDC dc) {
 			bool selected = !lineText.empty() && lineText[0] == '>';
 			std::string shown = selected ? lineText.substr(1) : lineText;
 			if (selected && isImport) {
-				fillRect(dc, boxX + 8, lineY - 14, boxW - 16, rowH - 2,
-					kFg);
+				fillRect(dc, boxX + spx(8), lineY - spx(14),
+					boxW - spx(16), rowH - spx(2), kFg);
 			} else if (selected && isFiles) {
-				fillRect(dc, boxX + 8, lineY - 14, boxW - 16, rowH - 2,
-					RGB(0, 0, 0));
+				fillRect(dc, boxX + spx(8), lineY - spx(14),
+					boxW - spx(16), rowH - spx(2), RGB(0, 0, 0));
 			}
 			COLORREF col = (isHeader || isImport || isFiles)
 				? RGB(0, 0, 0) : kFg;
@@ -626,24 +747,25 @@ void drawDialog(App& app, HDC dc) {
 				col = kFg;
 			else if (selected && !isImport)
 				col = RGB(255, 255, 0);
-			drawText(dc, boxX + 14, lineY, shown, col);
+			drawText(dc, boxX + spx(14), lineY, shown, col);
 			lineY += rowH;
 		}
 		if (!isHeader && !isImport && !isFiles) {
-			drawText(dc, boxX + 10, boxY + boxH - 10,
+			drawText(dc, boxX + spx(10), boxY + boxH - spx(10),
 				"Press any key to close", kOff);
 		}
 		return;
 	}
 
 	std::string prompt = app.editor.dialogPrompt();
-	drawText(dc, boxX + 10, textY, prompt, kFg);
+	drawText(dc, boxX + spx(10), textY, prompt, kFg);
 	std::string input = app.editor.dialogInput();
-	int inputY = textY + rowH + 4;
-	drawText(dc, boxX + 10, inputY, input, RGB(255, 255, 0));
-	float cursorX = boxX + 10 + textWidth(dc, input);
-	fillRect(dc, static_cast<int>(cursorX), inputY - g_app.fontHeight + 2,
-		static_cast<int>(app.cellW), rowH - 4, RGB(255, 255, 0));
+	int inputY = textY + rowH + spx(4);
+	drawText(dc, boxX + spx(10), inputY, input, RGB(255, 255, 0));
+	float cursorX = boxX + spx(10) + textWidth(dc, input);
+	fillRect(dc, static_cast<int>(cursorX),
+		inputY - g_app.fontHeight + spx(2),
+		static_cast<int>(app.cellW), rowH - spx(4), RGB(255, 255, 0));
 }
 
 void onPaint(App& app, HDC dc) {
@@ -845,24 +967,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 	switch (msg) {
 	case WM_CREATE: {
 		app.hwnd = hwnd;
-		app.font = CreateFontW(kFontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE,
-			FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-			CLEARTYPE_QUALITY, FF_MODERN, L"Consolas");
-		if (!app.font)
-			app.font = CreateFontW(kFontPx, 0, 0, 0, FW_NORMAL, FALSE,
-				FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-				CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FF_MODERN,
-				L"Courier New");
+		app.dpi = getWindowDpi(hwnd);
 		HDC dc = GetDC(hwnd);
-		HGDIOBJ old = SelectObject(dc, app.font);
-		TEXTMETRICW tm{};
-		GetTextMetricsW(dc, &tm);
-		app.fontHeight = tm.tmHeight;
-		app.rowH = tm.tmHeight + tm.tmExternalLeading + 2;
-		SIZE sz{};
-		if (GetTextExtentPoint32W(dc, L"MMMMMMMMMM", 10, &sz) && sz.cx > 10)
-			app.cellW = static_cast<float>(sz.cx) / 10.0f;
-		SelectObject(dc, old);
+		createFontForDpi(app, dc);
 		ReleaseDC(hwnd, dc);
 		RECT client{};
 		GetClientRect(hwnd, &client);
@@ -870,6 +977,30 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		app.height = client.bottom;
 		syncViewport(app);
 		SetTimer(hwnd, 1, 16, nullptr);
+		return 0;
+	}
+	case WM_DPICHANGED: {
+		// Moved to a monitor with a different scaling (or the
+		// scaling changed): recreate the font at the new DPI and
+		// accept the suggested rect (triggers WM_SIZE, which
+		// re-syncs the editor viewport with the new cell size).
+		app.dpi = HIWORD(wParam);
+		if (app.dpi <= 0)
+			app.dpi = getWindowDpi(hwnd);
+		HDC dc = GetDC(hwnd);
+		createFontForDpi(app, dc);
+		ReleaseDC(hwnd, dc);
+		RECT* suggested = reinterpret_cast<RECT*>(lParam);
+		if (suggested) {
+			SetWindowPos(hwnd, nullptr, suggested->left,
+				suggested->top,
+				suggested->right - suggested->left,
+				suggested->bottom - suggested->top,
+				SWP_NOZORDER | SWP_NOACTIVATE);
+		} else {
+			syncViewport(app);
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
 		return 0;
 	}
 	case WM_SIZE:
@@ -919,7 +1050,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 			static_cast<short>(HIWORD(lParam)) };
 		ScreenToClient(hwnd, &pt);
 		Layout layout = computeLayout(app);
-		bool onPercentBar = pt.x >= app.width - 18
+		bool onPercentBar = pt.x >= app.width - scaledPx(app, 18)
 			&& pt.y >= layout.firstRowY
 			&& pt.y < layout.firstRowY + layout.visibleRows * app.rowH;
 		if (onPercentBar) {
@@ -945,7 +1076,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		int x = static_cast<short>(LOWORD(lParam));
 		int y = static_cast<short>(HIWORD(lParam));
 		Layout layout = computeLayout(app);
-		if (x >= app.width - 18 && y >= layout.firstRowY
+		if (x >= app.width - scaledPx(app, 18) && y >= layout.firstRowY
 			&& y < layout.firstRowY + layout.visibleRows * app.rowH) {
 			double frac = static_cast<double>(y - layout.firstRowY)
 				/ std::max(1, layout.visibleRows * app.rowH);
@@ -1038,6 +1169,7 @@ std::string wideToUtf8(const wchar_t* s) {
 
 namespace {
 int xiewWinMain(HINSTANCE hInstance) {
+	setDpiAwareness();
 	App& app = g_app;
 	int argc = 0;
 	LPWSTR* argvW = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -1070,6 +1202,14 @@ int xiewWinMain(HINSTANCE hInstance) {
 	if (!hwnd)
 		return 1;
 	app.hwnd = hwnd;
+	// Scale the initial 1024x640 (at 96 dpi) window to the monitor's
+	// DPI so it opens at the same logical size on HiDPI displays.
+	app.dpi = getWindowDpi(hwnd);
+	if (app.dpi != 96) {
+		SetWindowPos(hwnd, nullptr, 0, 0,
+			MulDiv(1024, app.dpi, 96), MulDiv(640, app.dpi, 96),
+			SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+	}
 	app.lastTitle = app.editor.titleText();
 	SetWindowTextW(hwnd, utf8ToWide(app.lastTitle).c_str());
 	ShowWindow(hwnd, SW_SHOWDEFAULT);

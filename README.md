@@ -56,7 +56,11 @@ wine64 build-win/xiew_backend_test.exe build-win/xiew_backend_test_sample.bin
 ```
 
 The resulting `xiew.exe` is statically linked (no MinGW runtime DLLs
-needed). Drop a Capstone 5 `capstone.dll` next to it for real
+needed). It is Per-Monitor DPI aware (V2): on HiDPI displays the font
+and all geometry scale crisply, and dragging the window between
+monitors with different scaling (or changing display scaling) resizes
+and re-lays-out via `WM_DPICHANGED` instead of Windows stretching a
+bitmap. Drop a Capstone 5 `capstone.dll` next to it for real
 disassembly; without it the Code view falls back to `.byte` rows, same
 as on Linux without `libcapstone.so.5`. (The few backend checks that
 assert on decoded instructions need that DLL to pass under Wine.)
