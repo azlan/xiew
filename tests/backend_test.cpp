@@ -468,6 +468,40 @@ int main(int argc, char** argv) {
 		check(editor.cursorOffset() == 48, "release stops repeat");
 	}
 
+	// Compositor-configured repeat timing (e.g. KDE Plasma keyboard
+	// settings 300 ms delay / 40 repeats/s -> 300 ms / 25 ms), and
+	// rate 0 disabling repeat entirely.
+	{
+		editor.setRepeatTiming(300, 25);
+		check(editor.repeatDelayMs() == 300 &&
+			editor.repeatIntervalMs() == 25,
+			"repeat timing configurable");
+		editor.setCursorOffset(0);
+		editor.handleKey(key(xiew::Key::Down));
+		editor.tickRepeat(1000); // arm clock
+		editor.tickRepeat(1299);
+		check(editor.cursorOffset() == 16,
+			"custom delay: no repeat at 299ms");
+		editor.tickRepeat(1300);
+		check(editor.cursorOffset() == 32,
+			"custom delay: repeat fires at 300ms");
+		editor.tickRepeat(1325);
+		check(editor.cursorOffset() == 48,
+			"custom interval: next repeat 25ms later");
+		xiew::KeyEvent rel = key(xiew::Key::Down);
+		rel.pressed = false;
+		editor.keyReleased(rel);
+		editor.setRepeatTiming(300, 0); // rate 0: repeat disabled
+		editor.setCursorOffset(0);
+		editor.handleKey(key(xiew::Key::Down));
+		editor.tickRepeat(1000);
+		editor.tickRepeat(100000);
+		check(editor.cursorOffset() == 16,
+			"rate 0 disables repeat");
+		editor.keyReleased(rel);
+		editor.setRepeatTiming(400, 55); // restore defaults
+	}
+
 	// Selection + copy.
 	editor.setCursorOffset(0);
 	{

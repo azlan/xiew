@@ -7369,10 +7369,12 @@ bool isRepeatableNavKey(Key k) {
 	}
 }
 
-constexpr uint64_t kRepeatDelayMs = 400;
-constexpr uint64_t kRepeatIntervalMs = 55;
-
 } // namespace
+
+void Editor::setRepeatTiming(uint64_t delayMs, uint64_t intervalMs) {
+	repeatDelayMs_ = delayMs;
+	repeatIntervalMs_ = intervalMs;
+}
 
 void Editor::keyReleased(const KeyEvent& event) {
 	if (event.key == repeatKey_)
@@ -7380,13 +7382,14 @@ void Editor::keyReleased(const KeyEvent& event) {
 }
 
 bool Editor::tickRepeat(uint64_t nowMs) {
-	if (repeatKey_ == Key::None || repeatCompositor_)
+	if (repeatKey_ == Key::None || repeatCompositor_ ||
+		repeatIntervalMs_ == 0)
 		return false;
 	if (repeatNextMs_ == UINT64_MAX) {
 		// First tick after the press: start the delay clock here so
-		// frontends without a press timestamp still get 400ms.
+		// frontends without a press timestamp still get the delay.
 		repeatStartMs_ = nowMs;
-		repeatNextMs_ = nowMs + kRepeatDelayMs;
+		repeatNextMs_ = nowMs + repeatDelayMs_;
 		return false;
 	}
 	bool fired = false;
@@ -7398,7 +7401,7 @@ bool Editor::tickRepeat(uint64_t nowMs) {
 		handleKey(ev);
 		// Our own replay must not trip the compositor-repeat flag.
 		repeatCompositor_ = false;
-		repeatNextMs_ += kRepeatIntervalMs;
+		repeatNextMs_ += repeatIntervalMs_;
 		fired = true;
 		// A dialog opening mid-hold (e.g. F5 goto) ends the repeat;
 		// list dialogs (Sections/ModeMenu/Files) keep repeating.

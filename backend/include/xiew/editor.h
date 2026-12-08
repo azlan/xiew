@@ -255,6 +255,15 @@ public:
 	// the held state when the physical key goes up.
 	bool tickRepeat(uint64_t nowMs);
 	void keyReleased(const KeyEvent& event);
+	// Repeat timing for tickRepeat(): delayMs until the first repeat,
+	// intervalMs between repeats. intervalMs == 0 disables repeat
+	// (e.g. a Wayland repeat_info rate of 0 / KDE repeat off). Defaults
+	// are 400/55; the Wayland frontend overrides these from the
+	// compositor's wl_keyboard.repeat_info (the KDE Plasma keyboard
+	// settings), so the user's OS delay/rate apply.
+	void setRepeatTiming(uint64_t delayMs, uint64_t intervalMs);
+	uint64_t repeatDelayMs() const { return repeatDelayMs_; }
+	uint64_t repeatIntervalMs() const { return repeatIntervalMs_; }
 	bool repeatActive() const { return repeatKey_ != Key::None; }
 
 	// Mouse support: the frontend maps pixels to a document offset (or,
@@ -605,6 +614,8 @@ private:
 	KeyEvent repeatEvent_;
 	uint64_t repeatStartMs_ = 0;
 	uint64_t repeatNextMs_ = 0;
+	uint64_t repeatDelayMs_ = 400;
+	uint64_t repeatIntervalMs_ = 55; // 0 = repeat disabled
 	bool repeatCompositor_ = false; // compositor is repeating for us
 };
 
