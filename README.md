@@ -123,7 +123,10 @@ virtual address right), offset gutter, hex bytes grouped in fours with
 an ASCII pane — or, in Code view, opcode hex plus syntax-colored
 disassembly with branch annotations (`--↓3`), destination markers
 (the number at the left of a mnemonic), and resolved import names —
-and a bottom F-key bar.
+and a bottom F-key bar. Holding `Alt`, `Ctrl`, or `Shift` swaps the
+bottom bar to that modifier's F-key labels (e.g. Alt: Global/FilBlk/
+CryBlk/ReLoad/String/Direct/Table…), exactly as in Hiew; releasing
+the modifier restores the plain bar.
 
 You start in **read mode** (stray keystrokes never edit the file).
 Press `F3` to enter edit mode: `Esc` discards the edit session,

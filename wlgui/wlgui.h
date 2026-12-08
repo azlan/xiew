@@ -144,6 +144,13 @@ void wgui_window_set_poll_timeout(wgui_window* window, int timeout_ms);
 // be NULL.
 bool wgui_window_key_repeat(wgui_window* window, int* ratePerSec,
 	int* delayMs);
+// Current modifier state (Alt/Ctrl/Shift/Super) as last sent by the
+// compositor via wl_keyboard.modifiers. Poll this from the event
+// loop: modifier-only presses may not produce a key callback with
+// the flag set (the modifiers event arrives after the key event),
+// so held-modifier state cannot be tracked from key events alone.
+void wgui_window_modifiers(wgui_window* window, bool* alt, bool* ctrl,
+	bool* shift, bool* super);
 void wgui_window_request_redraw(wgui_window* window);
 
 void wgui_window_set_title(wgui_window* window, const char* title);

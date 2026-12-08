@@ -97,6 +97,9 @@ struct App {
 	bool dragPending = false; // left button down, awaiting motion
 	bool dragging = false; // selection-extending drag in progress
 	size_t dragStart = 0;
+	bool altHeld = false; // held modifiers select the F-key bar variant
+	bool ctrlHeld = false;
+	bool shiftHeld = false;
 	std::string lastTitle;
 };
 
@@ -635,8 +638,14 @@ void drawStatus(App& app, HDC dc) {
 			}
 	};
 	auto bar = app.editor.dialogKeyBar();
-	if (bar.empty() && app.editor.message().empty())
-		bar = app.editor.mainKeyBar();
+	if (bar.empty() && app.editor.message().empty()) {
+		Editor::BarModifier mod = app.altHeld
+			? Editor::BarModifier::Alt
+			: app.ctrlHeld ? Editor::BarModifier::Ctrl
+			: app.shiftHeld ? Editor::BarModifier::Shift
+			: Editor::BarModifier::None;
+		bar = app.editor.mainKeyBar(mod);
+	}
 	if (!bar.empty()) {
 		// Hiew exact style: black full-height number box (white
 		// digit), bright-cyan label tight against it, one cell
@@ -1021,6 +1030,29 @@ bool pointerToOffset(App& app, int x, int y, size_t* offset, bool* ascii,
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 	LPARAM lParam) {
 	App& app = g_app;
+	// Track held modifiers so drawStatus can swap in the Alt/Ctrl/
+	// Shift F-key bar while the modifier is down (Hiew behaviour).
+	if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN ||
+		msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+		bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+		int vk = static_cast<int>(wParam);
+		bool changed = false;
+		auto setMod = [&](bool& flag) {
+			if (flag != down) {
+				flag = down;
+				changed = true;
+			}
+		};
+		if (vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU)
+			setMod(app.altHeld);
+		else if (vk == VK_CONTROL || vk == VK_LCONTROL ||
+			vk == VK_RCONTROL)
+			setMod(app.ctrlHeld);
+		else if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT)
+			setMod(app.shiftHeld);
+		if (changed)
+			InvalidateRect(hwnd, nullptr, FALSE);
+	}
 	switch (msg) {
 	case WM_CREATE: {
 		app.hwnd = hwnd;

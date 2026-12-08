@@ -112,6 +112,16 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   frontend applies changes via `Editor::setRepeatTiming(delay,
   1000/rate rounded)`, rate 0 → interval 0 = repeat disabled.
   Defaults stay 400/55 for frontends/compositors without repeat_info.
+  Modifier F-key bars: holding Alt/Ctrl/Shift swaps the bottom bar
+  to that modifier's labels (`Editor::mainKeyBar(BarModifier::Alt/
+  Ctrl/Shift)`, sets from hiew.txt [Hex]/[Code] + 8.44 screenshots;
+  dialogs keep their plain bars). Wayland frontends must **poll**
+  `wgui_window_modifiers()` each loop for held state — tracking
+  from key events fails because the compositor's `modifiers` event
+  arrives after the key event, so modifier-key (and repeat) event
+  snapshots carry alt/shift=false and fight any key-event tracker
+  frame-by-frame. Win32 tracks from the modifier key down/up
+  messages themselves (`WM_SYSKEYDOWN/UP` etc.).
   Mouse drag selection (both frontends): button-down in the editor
   area arms a *pending* drag (no selection yet, so plain clicks and
   double-click block-marking are unchanged); motion to a different

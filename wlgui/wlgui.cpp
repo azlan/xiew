@@ -611,6 +611,20 @@ bool wgui_window_key_repeat(wgui_window* window, int* ratePerSec,
 	return true;
 }
 
+void wgui_window_modifiers(wgui_window* window, bool* alt, bool* ctrl,
+	bool* shift, bool* super) {
+	if (!window)
+		return;
+	if (alt)
+		*alt = window->alt;
+	if (ctrl)
+		*ctrl = window->ctrl;
+	if (shift)
+		*shift = window->shift;
+	if (super)
+		*super = window->super;
+}
+
 void wgui_window_request_redraw(wgui_window* window) {
 	if (window)
 		requestRedraw(window);

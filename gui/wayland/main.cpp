@@ -83,6 +83,9 @@ struct App {
 	bool dragPending = false; // left button down, awaiting motion
 	bool dragging = false; // selection-extending drag in progress
 	size_t dragStart = 0;
+	bool altHeld = false; // held modifiers select the F-key bar variant
+	bool ctrlHeld = false;
+	bool shiftHeld = false;
 };
 
 char hexDigitChar(unsigned int nibble) {
@@ -550,8 +553,14 @@ void drawStatus(App& app, cairo_t* cr) {
 	// keypress; otherwise show the main bar. The F8 header dialog
 	// swaps in its own bar via dialogKeyBar().
 	auto bar = app.editor.dialogKeyBar();
-	if (bar.empty() && app.editor.message().empty())
-		bar = app.editor.mainKeyBar();
+	if (bar.empty() && app.editor.message().empty()) {
+		Editor::BarModifier mod = app.altHeld
+			? Editor::BarModifier::Alt
+			: app.ctrlHeld ? Editor::BarModifier::Ctrl
+			: app.shiftHeld ? Editor::BarModifier::Shift
+			: Editor::BarModifier::None;
+		bar = app.editor.mainKeyBar(mod);
+	}
 	if (!bar.empty()) {
 		// Hiew exact style: each F-key number sits in a black box
 		// spanning the full bar height (white digit), with the
@@ -876,6 +885,12 @@ void onKey(const wgui_key_event* event, void* userdata) {
 		translated.ch = static_cast<char32_t>('a' + translated.ch - 1);
 		translated.ctrl = true;
 	}
+	// NOTE: held-modifier state for the F-key bar is tracked by
+	// polling wgui_window_modifiers() in main(), not from key
+	// events: the compositor's modifiers event arrives *after* the
+	// key event, so a modifier key's own (and its repeats') events
+	// carry alt/shift=false in their snapshots and would fight the
+	// poller frame-by-frame.
 	if (!event->pressed) {
 		// wlgui drops releases; we only get here if a future wlgui
 		// delivers them. Keep backend repeat state honest either way.
@@ -1162,6 +1177,22 @@ int main(int argc, char** argv) {
 		if (!wgui_window_dispatch(app.window)) {
 			result = 1;
 			break;
+		}
+		// Poll held modifiers (the compositor sends them via a
+		// separate modifiers event after the key event, so key
+		// callbacks alone miss Alt/Shift-only presses) and swap
+		// the F-key bar variant when they change.
+		{
+			bool alt = false, ctrl = false, shift = false;
+			wgui_window_modifiers(app.window, &alt, &ctrl, &shift,
+				nullptr);
+			if (alt != app.altHeld || ctrl != app.ctrlHeld ||
+				shift != app.shiftHeld) {
+				app.altHeld = alt;
+				app.ctrlHeld = ctrl;
+				app.shiftHeld = shift;
+				wgui_window_request_redraw(app.window);
+			}
 		}
 		// Adopt the compositor's repeat_info (sent once at keyboard
 		// creation, guaranteed before any key event, and again if
