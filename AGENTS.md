@@ -222,8 +222,8 @@ until F3. Stray keystrokes must never corrupt bytes.
   substring; dirs always pass). Selection is preserved across
   sort/hidden/reverse changes by entry name.
 - Implemented main-screen keys (read): `F1` Help (+ `Ctrl+F1` opcode
-  size 16/32/64, `Alt+F1` VA/offset display, `Shift+F1` arch — x86
-  only message), `F2` PutBlk (`Ctrl+F2` ReadBlock, `Alt+F2` Fill/NOP,
+  size 16/32/64 / Thumb toggle in ARM, `Alt+F1` VA/offset display,
+  `Shift+F1` cycles disassembler machine x86 → ARM → ARM64), `F2` PutBlk (`Ctrl+F2` ReadBlock, `Alt+F2` Fill/NOP,
   `Shift+F2` Delete block), `F3` Edit (`Shift+F3` Insert zero bytes),
   `F4` Mode menu, `F5` Goto (`Shift+F5` Copy block), `F6` DatRef/Refer
   (`Ctrl+F6` next, `Shift+F6` Move block), `F7` Search (`Shift+F7` /
@@ -337,6 +337,18 @@ until F3. Stray keystrokes must never corrupt bytes.
   keep the previous mode, overridable with Ctrl+F1 (16/32/64). F3
   edit works in disasm view for opcode-hex bytes (assembler text
   entry does not exist yet).
+- Disassembler machines (Shift+F1 cycles, Ctrl+F1 = Thumb toggle in
+  ARM): x86 (16/32/64), ARM (A32/Thumb), ARM64, all via the same
+  Capstone handle cache (`Disassembler::decodeArch`). Auto-selected
+  from the executable machine on open (ELF EM_ARM/EM_AARCH64, PE
+  ARM/ARM64, Mach-O CPU types) in `refreshExecutableMetadata()`.
+  Detail: (1) the 0x90 NOP-pack in `decodeNext` is x86-only;
+  (2) invalid ARM/ARM64 words decode as full-width `#UD` rows
+  (4 bytes, 2 for Thumb) so alignment survives — also the fallback
+  when a Capstone build lacks the arch (the documented Windows
+  `capstone.dll` recipe must enable ARM+ARM64); (3) branch keys
+  accept ARM forms (`b`, `bl`, `b.<cond>`, `cbz/cbnz`, `#0x…`
+  operands); (4) the assembler/search decode paths stay x86-only.
 - Disassembly operands resolve names like Hiew: direct jmp/call to
   an IAT slot, to a thunk (`jmp [rip+..]` through the IAT), or RIP-
   relative references to named slots display the import/export/
@@ -348,8 +360,7 @@ until F3. Stray keystrokes must never corrupt bytes.
 
 PE resources view, NE/LE/LX/NLM headers, Xlat chart dialog,
 HEM plugins (`F11` message only),
-`/oc=oep`-style switches, Ctrl+F5 goto origin, and Shift+F1
-architecture selection (x86 family only). Assembler/Crypt/Macro
+`/oc=oep`-style switches and Ctrl+F5 goto origin. Assembler/Crypt/Macro
 simplifications: assembler is a subset (see below), Crypt Trace
 steps one command on the first unit, macro loop caps at 100
 iterations and playback delay is stored but not timed.

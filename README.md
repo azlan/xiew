@@ -74,8 +74,8 @@ git clone --depth 1 --branch 5.0.6 \
 cmake -S /tmp/capstone-5.0.6 -B /tmp/capstone-build \
   -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/mingw-w64-x86_64.cmake \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-  -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=OFF \
-  -DCAPSTONE_ARM64_SUPPORT=OFF -DCAPSTONE_BPF_SUPPORT=OFF \
+  -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
+  -DCAPSTONE_ARM64_SUPPORT=ON -DCAPSTONE_BPF_SUPPORT=OFF \
   -DCAPSTONE_EVM_SUPPORT=OFF -DCAPSTONE_M680X_SUPPORT=OFF \
   -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
   -DCAPSTONE_MOS65XX_SUPPORT=OFF -DCAPSTONE_PPC_SUPPORT=OFF \
@@ -162,7 +162,8 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | `F9` | Files dialog (see *Files and buffers* below) |
 | `F10` | Quit (asks to save first when modified: `Y` saves+quits, `N` quits discarding, `Esc` cancels) |
 | `Shift+F9` / `Shift+F10` | Offsets-under-cursor table / follow the offset under the cursor |
-| `Ctrl+F1` | Cycle opcode size 16/32/64 |
+| `Ctrl+F1` | Cycle opcode size 16/32/64 (in ARM mode: toggle Thumb) |
+| `Shift+F1` | Cycle disassembler machine: x86 → ARM → ARM64 (auto-selected from the executable's machine type on open) |
 | `Alt+F1` | Toggle VA / file-offset display |
 | `Alt+F6` | Strings dialog (see below) |
 | `Tab` | Next open file buffer |
