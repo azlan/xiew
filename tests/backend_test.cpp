@@ -945,6 +945,16 @@ int main(int argc, char** argv) {
 		check(!lines[0].opcodes.empty() &&
 			lines[0].opcodes.size() == 2 * lines[0].length,
 			"PE disasm rows carry continuous opcode hex");
+		{
+			bool sawRetCaret = false;
+			for (const auto& l : lines) {
+				if (l.offset == 0x205 && l.mnemonic == "ret" &&
+					l.comment.rfind(" -^-^", 0) == 0)
+					sawRetCaret = true;
+			}
+			check(sawRetCaret,
+				"ret row gets caret separator comment");
+		}
 		// Up at the anchor (entry) re-anchors at the section start
 		// and steps to an earlier instruction (Hiew behaviour).
 		{

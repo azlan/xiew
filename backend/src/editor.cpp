@@ -4701,6 +4701,17 @@ std::vector<LineView> Editor::visibleLines() {
 			if (!commentAt(instruction.offset).empty()) {
 				line.comment = commentAt(instruction.offset);
 				line.disasm += " ;" + line.comment;
+			} else if (instruction.mnemonic == "ret" ||
+				instruction.mnemonic == "retn" ||
+				instruction.mnemonic == "retf" ||
+				instruction.mnemonic == "iret") {
+				// Hiew function-end marker: a caret/dash
+				// separator comment filling to the right edge
+				// (frontends clip at the window width).
+				line.comment = " ";
+				for (int i = 0; i < 80; ++i)
+					line.comment += "-^";
+				line.disasm += " ;" + line.comment;
 			}
 			if (const SectionInfo* sec =
 				executable_.sectionForOffset(instruction.offset))
