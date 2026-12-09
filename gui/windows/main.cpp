@@ -793,6 +793,14 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 void drawStatus(App& app, HDC dc) {
 	int statusH = scaledPx(app, kStatusH);
 	int y = app.height - statusH;
+	// Vertically center the font line box in the bar.
+	// drawText's baseline parameter is offset by the descent
+	// (TextOut's top is baseline - tmHeight, so glyphs land
+	// `descent` above the nominal baseline); anchoring a fixed
+	// 6px above the bar bottom pushed the whole line box above
+	// the bar top at high DPI, hugging the text to the top with
+	// a deep empty strip below the baseline.
+	int barBaseline = y + (statusH + app.fontHeight) / 2;
 	// Hiew F-bar background is black; label cells are steel
 	// blue (sampled from hiew32.exe: RGB(58,150,221)).
 	fillRect(dc, 0, y, app.width, statusH, RGB(0, 0, 0));
@@ -898,15 +906,19 @@ void drawStatus(App& app, HDC dc) {
 			(void)item.active; // Hiew's bar has no per-item highlight
 			fillRect(dc, static_cast<int>(x), y,
 				static_cast<int>(nw), statusH, RGB(0, 0, 0));
+			// Raised 1 logical px: digit ink tops (mostly
+			// curved/pointed) render ~1px below the flat cap
+			// tops of the adjacent label despite equal glyph
+			// outline heights, which reads as misaligned.
 			drawText(dc, static_cast<int>(x),
-				y + statusH - scaledPx(app, 6), num, kFg);
+				barBaseline - scaledPx(app, 1), num, kFg);
 			// Steel-blue label segment (Hiew) filling the
 			// rest of this item's slot, black label text.
 			fillRect(dc, static_cast<int>(x + nw), y,
 				static_cast<int>(step - nw), statusH,
 				RGB(58, 150, 221));
 			drawText(dc, static_cast<int>(x + nw),
-				y + statusH - scaledPx(app, 6), label, RGB(0, 0, 0));
+				barBaseline, label, RGB(0, 0, 0));
 			app.statusHits.push_back({
 				x, x + static_cast<float>(step),
 				item.number,
@@ -922,7 +934,7 @@ void drawStatus(App& app, HDC dc) {
 		app.messageExpired)
 		? app.editor.statusLine()
 		: app.editor.message();
-	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 6), text,
+	drawText(dc, scaledPx(app, 6), barBaseline, text,
 		RGB(255, 255, 0));
 	checkerboard(app.width - app.cellW * 3);
 }
