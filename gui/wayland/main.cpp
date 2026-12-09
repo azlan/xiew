@@ -731,6 +731,8 @@ void drawDialog(App& app, cairo_t* cr) {
 	std::string body = app.editor.dialogText();
 	bool isFiles = dialog == Dialog::Files;
 	bool isTextDialog = dialog == Dialog::Message ||
+		dialog == Dialog::SaveConfirm ||
+		dialog == Dialog::Flags || dialog == Dialog::HeaderEntryEdit ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
 		dialog == Dialog::Names || dialog == Dialog::Strings ||
@@ -741,8 +743,12 @@ void drawDialog(App& app, cairo_t* cr) {
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
+	bool isBluePanel = dialog == Dialog::Sections &&
+		app.editor.headerPage() != 0 && app.editor.headerPage() != 10;
 	bool isHelp = dialog == Dialog::Help;
-	bool isMessage = dialog == Dialog::Message;
+	bool isMessage = dialog == Dialog::Message ||
+		dialog == Dialog::SaveConfirm;
+	bool isEntryEdit = dialog == Dialog::HeaderEntryEdit;
 	bool isSearch = dialog == Dialog::Search;
 	bool isStrings = dialog == Dialog::Strings;
 	bool isGrey = !isTextDialog && dialog != Dialog::Quit &&
@@ -778,7 +784,7 @@ void drawDialog(App& app, cairo_t* cr) {
 		boxW = std::min(app.width - 40, 980);
 		boxH = std::min(app.height - 90, 620);
 	} else if (isHeader || isHelp) {
-		boxW = std::min(app.width - 40, 860);
+		boxW = std::min(app.width - 40, 1080);
 		boxH = std::min(app.height - 110, 520);
 	} else if (isMessage) {
 		double tw = 0;
@@ -799,7 +805,13 @@ void drawDialog(App& app, cairo_t* cr) {
 		}
 		boxW = std::min(app.width - 40,
 			std::max(320, static_cast<int>(tw) + 60));
-		boxH = 100;
+		{
+			int lines = 1;
+			for (char c : body)
+				if (c == '\n')
+					++lines;
+			boxH = std::min(app.height - 80, 36 + lines * kRowH);
+		}
 	} else if (isSearch) {
 		boxW = std::min(app.width - 40, 760);
 		boxH = 210;
@@ -824,7 +836,8 @@ void drawDialog(App& app, cairo_t* cr) {
 	app.dialogHit.boxH = boxH;
 
 	bool isPanel = isHeader || isImport || isFiles || isStrings ||
-		isHelp || isMessage || isSearch || isGrey;
+		isHelp || isMessage || isSearch || isGrey ||
+		dialog == Dialog::Flags || isEntryEdit;
 	if (!isPanel) {
 		// Dim the editor behind ordinary dialogs.
 		fillRect(cr, 0, 0, app.width, app.height, 0, 0, 0);
@@ -833,7 +846,7 @@ void drawDialog(App& app, cairo_t* cr) {
 		fillRect(cr, boxX + 10, boxY + 10, boxW, boxH, 0, 0, 0);
 	}
 
-	if (isImport || isFiles || isStrings) {
+	if (isImport || isFiles || isStrings || isBluePanel) {
 		// Import table (Hiew F8 -> F7) and Files/Strings panels:
 		// light-blue panel, double border, dark-blue text;
 		// selected row black-on-white (handled in the text loop
@@ -877,7 +890,13 @@ void drawDialog(App& app, cairo_t* cr) {
 		cairo_set_line_width(cr, 1);
 		cairo_rectangle(cr, boxX + 0.5, boxY + 3.5, boxW - 1, boxH - 6);
 		cairo_stroke(cr);
-	} else if (isSearch || isGrey) {
+	} else if (isEntryEdit) {
+		fillRect(cr, boxX, boxY, boxW, boxH, 0.63, 0.13, 0.56);
+		cairo_set_source_rgb(cr, 0, 0, 0);
+		cairo_set_line_width(cr, 1);
+		cairo_rectangle(cr, boxX + 0.5, boxY + 3.5, boxW - 1, boxH - 6);
+		cairo_stroke(cr);
+	} else if (isSearch || isGrey || dialog == Dialog::Flags) {
 		fillRect(cr, boxX, boxY, boxW, boxH, 0.75, 0.75, 0.75);
 		cairo_set_source_rgb(cr, 0, 0, 0);
 		cairo_set_line_width(cr, 1);
@@ -974,31 +993,39 @@ void drawDialog(App& app, cairo_t* cr) {
 		int lineY = textY;
 		for (size_t li = first;
 			li < allLines.size() &&
-			static_cast<int>(li - first) < maxRows; ++li) {
+			(isMessage ||
+			 static_cast<int>(li - first) < maxRows); ++li) {
 			const std::string& lineText = allLines[li];
 			bool selected = !lineText.empty() && lineText[0] == '>';
 			std::string shown = selected
 				? lineText.substr(1) : lineText;
-			if (selected && isImport) {
+			if (selected && (isImport || isHeader)) {
+				// Hiew header/import tables: selected row
+				// is black with white text.
 				fillRect(cr, boxX + 8, lineY - 14,
-					boxW - 16, kRowH - 2, 1.0, 1.0, 1.0);
-			} else if (selected && (isFiles || isStrings || isHelp)) {
+					boxW - 16, kRowH - 2, 0.0, 0.0, 0.0);
+			} else if (selected && (isFiles || isStrings || isHelp ||
+					isEntryEdit)) {
 				// Hiew Files/Help: selected row is black
 				// with white text.
 				fillRect(cr, boxX + 8, lineY - 14,
 					boxW - 16, kRowH - 2, 0.0, 0.0, 0.0);
 			}
 			double r = (isHeader || isImport || isFiles ||
-					isStrings || isSearch) ? 0.0 : kFgR;
+					isStrings || isSearch ||
+					dialog == Dialog::Flags) ? 0.0 : kFgR;
 			double g = (isHeader || isImport || isFiles ||
-					isStrings || isSearch) ? 0.0 : kFgG;
+					isStrings || isSearch ||
+					dialog == Dialog::Flags) ? 0.0 : kFgG;
 			double b = (isHeader || isImport || isFiles ||
-					isStrings || isSearch) ? 0.0 : kFgB;
+					isStrings || isSearch ||
+					dialog == Dialog::Flags) ? 0.0 : kFgB;
 			if (isHelp)
 				r = 0.75, g = 1.0, b = 0.75;
 			if (isMessage)
 				r = 1.0, g = 1.0, b = 0.78;
-			if (selected && isHelp)
+			if (selected && (isHelp || isImport || isHeader ||
+					isEntryEdit))
 				r = 1.0, g = 1.0, b = 1.0;
 			else if (selected && (isFiles || isStrings))
 				r = 1.0, g = 1.0, b = 1.0;

@@ -64,6 +64,45 @@ std::string hexU(uint64_t value, int width) {
 	return buf;
 }
 
+std::string machineName(uint16_t machine) {
+	switch (machine) {
+	case 0x8664: return "AMD64";
+	case 0xaa64: return "ARM64";
+	case 0x014c: return "Intel386";
+	case 0x01c0:
+	case 0x01c4: return "ARM";
+	default: return hexU(machine, 4);
+	}
+}
+
+// PE TimeDateStamp formatted like Hiew's fields page:
+// "Sun Jun 28 10:26:04 2015" (UTC, space-padded day).
+std::string formatTimestamp(uint32_t t) {
+	static const char* kDays[] = { "Sun", "Mon", "Tue", "Wed",
+		"Thu", "Fri", "Sat" };
+	static const char* kMonths[] = { "Jan", "Feb", "Mar", "Apr",
+		"May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+	long long days = t / 86400;
+	long long secs = t % 86400;
+	int weekday = static_cast<int>((days + 4) % 7); // 1970-01-01 = Thu
+	// Civil-from-days (Howard Hinnant's algorithm).
+	long long z = days + 719468;
+	long long era = (z >= 0 ? z : z - 146096) / 146097;
+	long long doe = z - era * 146097;
+	long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	long long y = yoe + era * 400;
+	long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	long long mp = (5 * doy + 2) / 153;
+	long long day = doy - (153 * mp + 2) / 5 + 1;
+	long long month = mp < 10 ? mp + 3 : mp - 9;
+	y += (month <= 2);
+	char buf[64];
+	std::snprintf(buf, sizeof(buf), "%s %s %2lld %02lld:%02lld:%02lld %04lld",
+		kDays[weekday], kMonths[month - 1], day,
+		secs / 3600, (secs % 3600) / 60, secs % 60, y);
+	return buf;
+}
+
 std::string subsystemName(uint16_t subsystem) {
 	switch (subsystem) {
 	case 1: return "Native";
@@ -669,6 +708,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 	auto o64 = [&](size_t rel) -> uint64_t {
 		return rel + 8 <= optAvail ? read64(d, optOff + rel, true) : 0;
 	};
+	info.coffCharacteristics = characteristics;
 	// Alignment/image-size values hoisted for the section pass.
 	uint32_t sectAlignAll = 0, fileAlignAll = 0, sizeImageAll = 0;
 	std::vector<uint32_t> dirSizes(16, 0);
@@ -676,18 +716,14 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		info.description = "COFF object";
 		info.entryPoint = 0;
 		info.headerLeft = {
-			{ "Machine", machine == 0x8664 ? "AMD64"
-				: machine == 0xaa64 ? "ARM64"
-				: machine == 0x014c ? "I386"
-				: (machine == 0x01c0 || machine == 0x01c4) ? "ARM"
-				: hexU(machine, 4) },
+			{ "Machine", machineName(machine) },
 			{ "Count of sections", std::to_string(numSections) },
 			{ "Symbol table", hexU(symTab, 8) + "[" + hexU(numSym, 8) + "]" },
 			{ "Size of optional header", hexU(optSize, 4) },
 			{ "Characteristics", hexU(characteristics, 4) },
 		};
 		info.headerRight = {
-			{ "Time/Date stamp", hexU(timeDate, 8) },
+			{ "Time/Date stamp", formatTimestamp(timeDate) },
 		};
 	} else {
 		uint16_t magic = o16(0);
@@ -703,6 +739,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		uint16_t subsystem = 0, dllChars = 0;
 		uint64_t stackReserve = 0, stackCommit = 0, heapReserve = 0, heapCommit = 0;
 		uint32_t numRva = 0;
+		uint32_t loaderFlags = 0;
 		uint32_t sizeCode = 0, sizeInit = 0, sizeUninit = 0, baseData = 0;
 		if (plus) {
 			imageBase = o64(24);
@@ -725,6 +762,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			heapReserve = o64(88);
 			heapCommit = o64(96);
 			numRva = o32(108);
+			loaderFlags = o32(104);
 			sizeCode = o32(4);
 			sizeInit = o32(8);
 			sizeUninit = o32(12);
@@ -749,12 +787,15 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			heapReserve = o32(80);
 			heapCommit = o32(84);
 			numRva = o32(92);
+			loaderFlags = o32(88);
 			sizeCode = o32(4);
 			sizeInit = o32(8);
 			sizeUninit = o32(12);
 			baseData = o32(24);
 		}
 		info.imageBase = imageBase;
+		info.dllCharacteristics = dllChars;
+		info.loaderFlags = loaderFlags;
 		info.entryPoint = entryRva ? entryRva + imageBase : 0;
 		sectAlignAll = sectAlign;
 		fileAlignAll = fileAlign;
@@ -764,6 +805,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		// more entries than NumberOfRvaAndSizes claims (by at most
 		// the missing count to 16), trust the header size.
 		size_t fixedOpt = plus ? 112 : 96;
+		info.dataDirOffset = optOff + fixedOpt;
 		uint32_t dirCnt = numRva & 0x7FFFFFFFu;
 		if (optSize > fixedOpt && dirCnt < 16) {
 			uint32_t present = static_cast<uint32_t>((optSize - fixedOpt) / 8);
@@ -780,6 +822,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		}
 		while (info.dataDirectories.size() < 16)
 			info.dataDirectories.push_back(0);
+		info.dataDirSizes = dirSizes;
 		auto ver = [](uint16_t maj, uint16_t min) {
 			return std::to_string(maj) + "." +
 				(min < 10 ? "0" : "") + std::to_string(min);
@@ -790,8 +833,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			{ "Symbol table", hexU(symTab, 8) + "[" + hexU(numSym, 8) + "]" },
 			{ "Size of optional header", hexU(optSize, 4) },
 			{ "Linker version",
-				hexU(o16(2) & 0xFF, 2) + "." +
-				hexU((o16(2) >> 8) & 0xFF, 2) },
+				ver(o16(2) & 0xFF, (o16(2) >> 8) & 0xFF) },
 			{ "Image version", ver(imgMaj, imgMin) },
 			{ "Entry point", hexU(entryRva, 8) },
 			{ "Size of init data", hexU(sizeInit, 8) },
@@ -803,12 +845,8 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			{ "Checksum", hexU(checksum, 8) },
 		};
 		info.headerRight = {
-			{ "Machine", machine == 0x8664 ? "AMD64"
-				: machine == 0xaa64 ? "ARM64"
-				: machine == 0x014c ? "I386"
-				: (machine == 0x01c0 || machine == 0x01c4) ? "ARM"
-				: hexU(machine, 4) },
-			{ "Time/Date stamp", hexU(timeDate, 8) },
+			{ "Machine", machineName(machine) },
+			{ "", formatTimestamp(timeDate) },
 			{ "Magic optional header", hexU(magic, 4) },
 			{ "OS version", ver(osMaj, osMin) },
 			{ "Subsystem version", ver(subMaj, subMin) },
@@ -833,6 +871,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 	// Import table (directory 1 = imports, 13 = delay-load). Parsed
 	// after sections below; needs RVA -> file-offset mapping.
 	size_t secOff = optOff + (hasOptional ? optSize : 0);
+	info.sectionTableOffset = secOff;
 	// pefile adjustments: PointerToRawData rounds down to the
 	// 0x200 sector when SectionAlignment >= page size (when SA is
 	// smaller, the loader uses the pointer as-is); section VA
@@ -1682,8 +1721,22 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 		}
 	}
 	if (info.overlayOffset) {
-		info.headerRight.push_back({ "Overlay offset",
-			hexU(info.overlayOffset, 8) });
+		// Hiew format: "0009B000[00003BB0/15280/14,921 Kb]"
+		// (offset[size-hex/size-dec/Kb with decimal comma]).
+		uint64_t ovSize = d.size() > info.overlayOffset
+			? d.size() - info.overlayOffset : 0;
+		std::string value = hexU(info.overlayOffset, 8) + "["
+			+ hexU(ovSize, 8) + "/"
+			+ std::to_string(ovSize) + "/"
+			+ std::to_string(ovSize / 1024) + ","
+			+ [&]() {
+				char fb[8];
+				std::snprintf(fb, sizeof(fb), "%03llu",
+					static_cast<unsigned long long>(
+						(ovSize % 1024) * 1000 / 1024));
+				return std::string(fb);
+			}() + " Kb]";
+		info.headerRight.push_back({ "Overlay", value });
 		info.description += " (overlay)";
 	}
 	if (!info.pdbPath.empty())

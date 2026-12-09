@@ -177,6 +177,12 @@ struct ExecutableInfo {
 	std::vector<HeaderField> headerRight;
 	size_t headerOffset = 0; // file offset of the header structure (F3 edit target)
 	size_t overlayOffset = 0; // MZ: offset past the load image; 0 = none
+	uint16_t coffCharacteristics = 0; // PE COFF Characteristics (F8 Flags page)
+	uint16_t dllCharacteristics = 0; // PE optional-header DllCharacteristics
+	uint32_t loaderFlags = 0; // PE optional-header LoaderFlags
+	size_t sectionTableOffset = 0; // PE: file offset of section headers
+	size_t dataDirOffset = 0; // PE: file offset of data directory entries
+	std::vector<uint32_t> dataDirSizes; // PE directory sizes (parallel to dataDirectories)
 	// Data directories (PE): [export, import, resource, exception, cert,
 	// reloc, debug, arch, globalptr, TLS, loadcfg, boundimp, IAT, delay,
 	// CLR, reserved]; ELF leaves these empty.

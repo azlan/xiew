@@ -549,6 +549,25 @@ until F3. Stray keystrokes must never corrupt bytes.
   Panels have per-kind colors, `[x]` hints and drop shadows, no
   background dimming. F2 PutBlk without a block is a silent
   no-op; Ctrl+F6 in Text toggles tab expansion.
+- F8 pages vs hiew32.exe (live): fields page uses decimal versions,
+  a formatted ctime timestamp (no label), `Intel386` machine name
+  and the `Overlay <off>[<size-hex>/<size-dec>/<Kb>]` row. New
+  pages: Dir (9, F10 from fields; Name/RVA/Size, F5 RVA/Offset
+  toggle, F7 Clear zeroes the doc entry, F3 entry editor) and
+  OldHdr (10, F8 from fields; MZ stub fields + GoOvr/Image/Entry/
+  NewExe/NewHdr/GoHdr keys). F2 on fields/sections opens the Flags
+  inset (decoded characteristics/DLL/loader flags; Esc returns to
+  fields). Sections page shows Number/Name/VirtSize/RVA/PhysSize/
+  Offset/Flags from raw headers with an `Offset out`/`RVA out`
+  footer (F6/F5 toggles jump mode) and is editable (PE only):
+  F3/F4 entry editor (magenta field list, hex typing, Gl/Loc F5),
+  F7 Clear, F8 Delete, F9 Update with a red SaveConfirm popup
+  writing headers + section count back. Esc pops one panel level
+  (sub-page -> fields -> close). Imports/exports formats match
+  the original (hint col + right-aligned DLL; `ord[=] .VA Name
+  [= forwarder]`); selected rows are black-on-white in header
+  panels. Note the original misparses PE32+ headers as PE32 —
+  ours parses them correctly (deliberate divergence).
 
 ## Not implemented (don't assume; several keys are placeholders)
 

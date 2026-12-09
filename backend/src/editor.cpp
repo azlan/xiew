@@ -2184,6 +2184,16 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 12, "Down", true },
 		};
 	}
+	if (dialog_ == Dialog::HeaderEntryEdit) {
+		return {
+			{ 1, "Help", true }, { 2, "", false },
+			{ 3, "", false }, { 4, "", false },
+			{ 5, "Gl/Loc", entryEditGl_ }, { 6, "", false },
+			{ 7, "", false }, { 8, "", false },
+			{ 9, "", false }, { 10, "", false },
+			{ 11, "", false }, { 12, "", false },
+		};
+	}
 	if (dialog_ == Dialog::Crypt) {
 		return {
 			{ 1, "Help", true },
@@ -2244,6 +2254,28 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 8, "", false }, { 9, "", false },
 			{ 10, "", false }, { 11, "", false },
 			{ 12, "", false },
+		};
+	}
+	if (dialog_ == Dialog::Sections && headerPage_ == 10) {
+		// OldHdr (MZ header) page bar, like the MZ-format page.
+		return {
+			{ 1, "Help", true }, { 2, "GoOvr", true },
+			{ 3, "Edit", true }, { 4, "Image", true },
+			{ 5, "Entry", true }, { 6, "NewExe", true },
+			{ 7, "", false }, { 8, "NewHdr", true },
+			{ 9, "", false }, { 10, "GoHdr", true },
+			{ 11, "Prev", true }, { 12, "Next", true },
+		};
+	}
+	if (dialog_ == Dialog::Sections && headerPage_ == 9) {
+		// Data directories page (Hiew F8 -> F10 Dir).
+		return {
+			{ 1, "Help", true }, { 2, "", false },
+			{ 3, "Edit", true }, { 4, "", false },
+			{ 5, "RVA", dirShowRva_ }, { 6, "", false },
+			{ 7, "Clear", true }, { 8, "", false },
+			{ 9, "", false }, { 10, "", false },
+			{ 11, "", false }, { 12, "", false },
 		};
 	}
 	if (dialog_ != Dialog::Sections) {
@@ -2350,20 +2382,22 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 		};
 	}
 	if (headerPage_ == 1) {
-		// Section/object table page (Hiew F6 inside F8).
+		// Section table page (Hiew F6 inside F8): editable
+		// section entries (Add/Clear/Delete/Update, F5/F6
+		// RVA/Offset display mode).
 		return {
-			{ 1, "Help", pe },
-			{ 2, "Flags", false },
-			{ 3, "Edit", true },
-			{ 4, "GoHdr", false },
-			{ 5, "Entry", true },
-			{ 6, "ObjTbl", true },
-			{ 7, "Import", pe || legacyFmt },
-			{ 8, "OldHdr", pe || legacyFmt },
-			{ 9, "Export", pe },
-			{ 10, "Dir", true },
-			{ 11, "Tls", pe },
-			{ 12, "Resour", pe },
+			{ 1, "Help", true },
+			{ 2, "Flags", pe },
+			{ 3, "Edit", pe },
+			{ 4, "Add", pe },
+			{ 5, "RVA", pe && !sectionsShowOffset_ },
+			{ 6, "Offset", pe && sectionsShowOffset_ },
+			{ 7, "Clear", pe },
+			{ 8, "Delete", pe },
+			{ 9, "Update", pe && sectionsDirty_ },
+			{ 10, "", false },
+			{ 11, "Up", true },
+			{ 12, "Down", true },
 		};
 	}
 	if (executable_.format == ExecutableFormat::Mz) {
@@ -2400,8 +2434,8 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 7, f7Label, pe || legacy },
 			{ 8, "OldHdr", pe || legacy },
 			{ 9, "Export", pe },
-			{ 10, "Quit", true },
-			{ 11, "Hem", false },
+			{ 10, "Dir", pe },
+			{ 11, "Tls", pe },
 			{ 12, "Resour", pe },
 		};
 	}
@@ -2416,6 +2450,161 @@ void Editor::openHeaderDialog() {
 			current - executable_.sections.data());
 	}
 	openDialog(Dialog::Sections);
+}
+
+std::vector<std::array<uint8_t, 40>> Editor::peSectionEntries() const {
+	std::vector<std::array<uint8_t, 40>> out;
+	if (sectionsDirty_)
+		return sectionsRaw_;
+	size_t base = executable_.sectionTableOffset;
+	for (size_t i = 0; i < executable_.sections.size(); ++i) {
+		size_t off = base + i * 40;
+		if (off + 40 > doc_.size())
+			break;
+		std::array<uint8_t, 40> e{};
+		for (size_t k = 0; k < 40; ++k)
+			e[k] = doc_.byteAt(off + k);
+		out.push_back(e);
+	}
+	return out;
+}
+
+void Editor::ensureSectionsRaw() {
+	if (!sectionsRaw_.empty() || sectionsDirty_)
+		return;
+	if (executable_.format != ExecutableFormat::Pecoff)
+		return;
+	sectionsRaw_ = peSectionEntries();
+}
+
+std::vector<Editor::EntryField> Editor::entryFields() const {
+	std::vector<EntryField> f;
+	if (entryEditKind_ == 0) {
+		size_t base = executable_.sectionTableOffset + entryEditIndex_ * 40;
+		f = {
+			{ "Name", base + 0, 8, true, false },
+			{ "Virtual size", base + 8, 4, false, false },
+			{ "Virtual address", base + 12, 4, false, true },
+			{ "Physical size", base + 16, 4, false, false },
+			{ "Physical offset", base + 20, 4, false, false },
+			{ "Relocations", base + 24, 4, false, false },
+			{ "Linenumbers", base + 28, 4, false, false },
+			{ "Relocations count", base + 32, 2, false, false },
+			{ "Linenumbers count", base + 34, 2, false, false },
+			{ "Attributes", base + 36, 4, false, false },
+		};
+	} else {
+		size_t base = executable_.dataDirOffset + entryEditIndex_ * 8;
+		f = {
+			{ "RVA", base + 0, 4, false, true },
+			{ "Size", base + 4, 4, false, false },
+		};
+	}
+	return f;
+}
+
+void Editor::openEntryEditor(int kind, size_t index, bool isNew) {
+	entryEditKind_ = kind;
+	entryEditIndex_ = index;
+	entryEditField_ = 0;
+	entryEditBuffer_.clear();
+	entryEditIsNew_ = isNew;
+	openDialog(Dialog::HeaderEntryEdit);
+}
+
+void Editor::commitEntryBuffer() {
+	if (entryEditBuffer_.empty())
+		return;
+	auto fields = entryFields();
+	if (entryEditField_ >= fields.size()) {
+		entryEditBuffer_.clear();
+		return;
+	}
+	const EntryField& f = fields[entryEditField_];
+	if (entryEditKind_ == 0) {
+		if (entryEditIndex_ >= sectionsRaw_.size()) {
+			entryEditBuffer_.clear();
+			return;
+		}
+		auto& e = sectionsRaw_[entryEditIndex_];
+		size_t rel = f.fileOffset -
+			(executable_.sectionTableOffset + entryEditIndex_ * 40);
+		if (f.isName) {
+			for (size_t i = 0; i < 8; ++i)
+				e[i] = i < entryEditBuffer_.size()
+					? static_cast<uint8_t>(entryEditBuffer_[i]) : 0;
+		} else {
+			uint64_t v = std::strtoull(
+				entryEditBuffer_.c_str(), nullptr, 16);
+			if (f.isAddr && entryEditGl_ &&
+				v >= executable_.imageBase)
+				v -= executable_.imageBase;
+			for (size_t i = 0; i < f.byteWidth && rel + i < 40; ++i)
+				e[rel + i] = static_cast<uint8_t>((v >> (8 * i)) & 0xFF);
+		}
+		sectionsDirty_ = true;
+	} else {
+		if (f.isName) {
+			entryEditBuffer_.clear();
+			return;
+		}
+		uint64_t v = std::strtoull(entryEditBuffer_.c_str(), nullptr, 16);
+		if (f.isAddr && entryEditGl_ &&
+			v >= executable_.imageBase)
+			v -= executable_.imageBase;
+		std::vector<uint8_t> bytes;
+		for (size_t i = 0; i < f.byteWidth; ++i)
+			bytes.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+		if (f.fileOffset + bytes.size() <= doc_.size()) {
+			doc_.replaceAt(f.fileOffset, bytes);
+			refreshExecutableMetadata();
+		}
+	}
+	entryEditBuffer_.clear();
+}
+
+void Editor::closeEntryEditor(bool removeNew) {
+	if (removeNew && entryEditIsNew_ && entryEditKind_ == 0 &&
+		entryEditIndex_ < sectionsRaw_.size()) {
+		sectionsRaw_.erase(sectionsRaw_.begin() +
+			static_cast<long>(entryEditIndex_));
+		sectionsDirty_ = true;
+		if (sectionsDialogIndex_ > entryEditIndex_)
+			--sectionsDialogIndex_;
+	}
+	entryEditIsNew_ = false;
+	entryEditBuffer_.clear();
+	openDialog(Dialog::Sections);
+}
+
+void Editor::applySectionsUpdate() {
+	if (executable_.format != ExecutableFormat::Pecoff)
+		return;
+	size_t base = executable_.sectionTableOffset;
+	for (size_t i = 0; i < sectionsRaw_.size(); ++i) {
+		size_t off = base + i * 40;
+		if (off + 40 > doc_.size())
+			break;
+		doc_.replaceAt(off, std::vector<uint8_t>(
+			sectionsRaw_[i].begin(), sectionsRaw_[i].end()));
+	}
+	if (doc_.size() >= 0x40) {
+		uint32_t neo = static_cast<uint32_t>(doc_.byteAt(0x3C))
+			| (static_cast<uint32_t>(doc_.byteAt(0x3D)) << 8)
+			| (static_cast<uint32_t>(doc_.byteAt(0x3E)) << 16)
+			| (static_cast<uint32_t>(doc_.byteAt(0x3F)) << 24);
+		size_t coff = static_cast<size_t>(neo) + 4;
+		if (coff + 4 <= doc_.size()) {
+			uint16_t n = static_cast<uint16_t>(
+				std::min<size_t>(sectionsRaw_.size(), 0xFFFF));
+			doc_.replaceAt(coff + 2, std::vector<uint8_t>{
+				static_cast<uint8_t>(n & 0xFF),
+				static_cast<uint8_t>((n >> 8) & 0xFF) });
+		}
+	}
+	sectionsRaw_.clear();
+	sectionsDirty_ = false;
+	refreshExecutableMetadata();
 }
 
 void Editor::loadFilesDir(const std::string& dir) {
@@ -2958,6 +3147,83 @@ std::string Editor::dialogText() const {
 			out += row(list[i], i == filesIndex_);
 		return out;
 	}
+	if (dialog_ == Dialog::Sections && headerPage_ == 10) {
+		// OldHdr: MZ (DOS header) fields page for PE files,
+		// computed from the stub bytes at offset 0.
+		auto f16 = [&](size_t o) -> uint16_t {
+			return doc_.size() > o + 1
+				? static_cast<uint16_t>(doc_.byteAt(o) |
+					(doc_.byteAt(o + 1) << 8)) : 0;
+		};
+		auto f32 = [&](size_t o) -> uint32_t {
+			return static_cast<uint32_t>(f16(o)) |
+				(static_cast<uint32_t>(f16(o + 2)) << 16);
+		};
+		auto hx = [](uint32_t v, int w) {
+			char b[24];
+			std::snprintf(b, sizeof(b), "%0*X", w, v);
+			return std::string(b);
+		};
+		std::string out = "MZ header at " + hexOffset(0) + "\n";
+		char buf[128];
+		auto line = [&](const char* label, const std::string& v) {
+			std::snprintf(buf, sizeof(buf), "%-26s %s\n", label,
+				v.c_str());
+			out += buf;
+		};
+		line("Signature", hx(f16(0), 4));
+		line("Bytes on last page", hx(f16(2), 4));
+		line("Pages in file", hx(f16(4), 4));
+		line("Relocations count", hx(f16(6), 4));
+		line("Paragraphs in header", hx(f16(8), 4));
+		line("Minimum memory", hx(f16(10), 4));
+		line("Maximum memory", hx(f16(12), 4));
+		line("SS:SP setting", hx(f16(14), 4) + ":" + hx(f16(16), 4));
+		line("Checksum", hx(f16(18), 4));
+		line("CS:IP setting", hx(f16(22), 4) + ":" + hx(f16(20), 4));
+		line("Relocations table address", hx(f16(24), 4));
+		line("Overlay number", hx(f16(26), 4));
+		line("Overlay length", hx(f32(28), 8));
+		line("NewExe offset", hx(f32(60), 8));
+		line("Entry point",
+			hx(static_cast<uint32_t>(f16(8)) * 16 +
+				static_cast<uint32_t>(f16(22)) * 16 + f16(20), 8));
+		return out;
+	}
+	if (dialog_ == Dialog::Sections && headerPage_ == 9) {
+		// Data directories page (Hiew F8 -> F10 Dir):
+		// "Name RVA Size" rows (F5 toggles RVA/Offset display).
+		static const char* kDirNames[16] = {
+			"Export", "Import", "Resource", "Exception",
+			"Security", "Fixups", "Debug", "Description",
+			"MIPS GP", "TLS", "Load config", "Bound Import",
+			"Import Table", "Delay Import", "COM Runtime",
+			"(reserved)",
+		};
+		std::string out = "Name             RVA      Size\n";
+		char buf[128];
+		for (size_t i = 0; i < 16; ++i) {
+			uint64_t rva = i < executable_.dataDirectories.size()
+				? executable_.dataDirectories[i] : 0;
+			uint32_t sz = i < executable_.dataDirSizes.size()
+				? executable_.dataDirSizes[i] : 0;
+			uint64_t shown = rva;
+			if (!dirShowRva_) {
+				shown = 0;
+				if (rva) {
+					if (auto off = addressToFileOffset(
+						executable_, executable_.imageBase + rva))
+						shown = *off;
+				}
+			}
+			std::snprintf(buf, sizeof(buf), "%c %-14s %08llX %08X\n",
+				i == sectionsDialogIndex_ ? '>' : ' ',
+				kDirNames[i], static_cast<unsigned long long>(shown),
+				sz);
+			out += buf;
+		}
+		return out;
+	}
 	if (dialog_ == Dialog::Sections && headerPage_ >= 3) {
 		char buf[384];
 		if (headerPage_ == 6) {
@@ -3110,16 +3376,19 @@ std::string Editor::dialogText() const {
 		auto exs = visibleExports();
 		if (exs.empty())
 			return "No exports\n";
+		// Hiew export rows: "ordinal[=] .VA Name[ = DLL.Func]"
+		// ('=' after the ordinal marks a forwarder).
 		std::string out = "Exports\n\n";
 		for (size_t i = 0; i < exs.size(); ++i) {
-			std::string label = exs[i].name.empty()
-				? std::string("<ordinal>") : exs[i].name;
-			std::snprintf(buf, sizeof(buf), "%c %5llu %-32s %016llX %08zX\n",
+			std::string suffix;
+			if (!exs[i].forwarder.empty())
+				suffix = " = " + exs[i].forwarder;
+			std::snprintf(buf, sizeof(buf), "%c %llu%s .%08llX %s%s\n",
 				i == sectionsDialogIndex_ ? '>' : ' ',
 				static_cast<unsigned long long>(exs[i].ordinal),
-				label.c_str(),
+				exs[i].forwarder.empty() ? "" : "=",
 				static_cast<unsigned long long>(exs[i].address),
-				exs[i].fileOffset);
+				exs[i].name.c_str(), suffix.c_str());
 			out += buf;
 		}
 		out += "\nEnter jump, F2/F3/F4 sort, F9 filter, Esc close";
@@ -3158,7 +3427,7 @@ std::string Editor::dialogText() const {
 			std::string label = imp.byOrdinal
 				? "#" + std::to_string(imp.ordinal)
 				: imp.name;
-			std::snprintf(buf, sizeof(buf), "%c %4llu %-34s | %s\n",
+			std::snprintf(buf, sizeof(buf), "%c %5llu %-64s %s\n",
 				marker,
 				static_cast<unsigned long long>(imp.ordinal),
 				label.c_str(), imp.dll.c_str());
@@ -3171,9 +3440,41 @@ std::string Editor::dialogText() const {
 	if (dialog_ == Dialog::Sections && headerPage_ == 1) {
 		if (!executable_.valid())
 			return "Not an ELF or PE file.";
-		// Section/object table page (Hiew F8 then F6): one row per
-		// section, selected row marked '>'. Full list (frontend
-		// scrolls/clips); fields mirror section headers / segments.
+		if (executable_.format == ExecutableFormat::Pecoff) {
+			// Hiew section table: Number Name VirtSize RVA
+			// PhysSize Offset Flags (raw header values).
+			auto rows = peSectionEntries();
+			auto rd32 = [](const std::array<uint8_t, 40>& e,
+				size_t o) -> uint32_t {
+				return static_cast<uint32_t>(e[o])
+					| (static_cast<uint32_t>(e[o + 1]) << 8)
+					| (static_cast<uint32_t>(e[o + 2]) << 16)
+					| (static_cast<uint32_t>(e[o + 3]) << 24);
+			};
+			std::string out;
+			char buf[256];
+			std::snprintf(buf, sizeof(buf),
+				"%c %2s %-12s %8s %8s %8s %8s %8s\n",
+				' ', "Number", "Name", "VirtSize", "RVA",
+				"PhysSize", "Offset", "Flags");
+			out += buf;
+			for (size_t i = 0; i < rows.size(); ++i) {
+				const auto& e = rows[i];
+				std::string name;
+				for (size_t k = 0; k < 8 && e[k]; ++k)
+					name += cp437Glyph(e[k]);
+				std::snprintf(buf, sizeof(buf),
+					"%c %2zu %-12s %08X %08X %08X %08X %08X\n",
+					i == sectionsDialogIndex_ ? '>' : ' ',
+					i + 1, name.c_str(),
+					rd32(e, 8), rd32(e, 12), rd32(e, 16),
+					rd32(e, 20), rd32(e, 36));
+				out += buf;
+			}
+			out += sectionsShowOffset_ ? "Offset out\n" : "RVA out\n";
+			return out;
+		}
+		// ELF/other formats: section list from parsed segments.
 		std::string out = executable_.description + "\n\n";
 		out += "Name         VA           VirtSize     FileOff      FileSize   Attrs\n";
 		char buf[256];
@@ -3282,6 +3583,107 @@ std::string Editor::dialogText() const {
 		return "[" + dir + "] [" + area + "] [" + cse + "] ["
 			+ par + "]\nASCII: " + asciiText
 			+ "\n  Hex: " + hexText + "\n";
+	}
+	if (dialog_ == Dialog::Flags) {
+		// F8 -> F2 Flags inset: decoded COFF/DLL characteristics
+		// and loader flags (hiew32 style).
+		if (executable_.format != ExecutableFormat::Pecoff)
+			return "No PE flags\n";
+		static const struct { uint16_t bit; const char* name; } kBits[] = {
+			{ 0x8000, "Bytes reversed (hi)" },
+			{ 0x4000, "Up only" },
+			{ 0x2000, "DLL" },
+			{ 0x1000, "System file" },
+			{ 0x0800, "Net run from swap" },
+			{ 0x0400, "Removable run from swap" },
+			{ 0x0200, "Debug stripped" },
+			{ 0x0100, "32 bit machine" },
+			{ 0x0080, "Bytes reversed (lo)" },
+			{ 0x0040, "Reserved" },
+			{ 0x0020, "Large address aware" },
+			{ 0x0010, "Aggressively trimmed" },
+			{ 0x0008, "Symbols stripped" },
+			{ 0x0004, "Line numbers stripped" },
+			{ 0x0002, "Executable" },
+			{ 0x0001, "Relocations stripped" },
+		};
+		std::string out;
+		char buf[128];
+		std::snprintf(buf, sizeof(buf), "%04X =Characteristics\n",
+			executable_.coffCharacteristics);
+		out += buf;
+		for (const auto& b : kBits) {
+			if (executable_.coffCharacteristics & b.bit) {
+				std::snprintf(buf, sizeof(buf), "%04X:%s\n",
+					b.bit, b.name);
+				out += buf;
+			}
+		}
+		std::snprintf(buf, sizeof(buf), "%04X =DLL flag\n",
+			executable_.dllCharacteristics);
+		out += buf;
+		std::snprintf(buf, sizeof(buf), "%08X =Loader flag\n",
+			executable_.loaderFlags);
+		out += buf;
+		if (!out.empty() && out.back() == '\n')
+			out.pop_back();
+		return out;
+	}
+	if (dialog_ == Dialog::SaveConfirm)
+		return "Save changes to disk ?\n(Y)es or (N)o ?";
+	if (dialog_ == Dialog::HeaderEntryEdit) {
+		auto fields = entryFields();
+		std::string out;
+		char buf[256];
+		for (size_t i = 0; i < fields.size(); ++i) {
+			const EntryField& f = fields[i];
+			bool selected = i == entryEditField_;
+			std::string value;
+			if (selected && !entryEditBuffer_.empty()) {
+				value = entryEditBuffer_;
+			} else if (f.isName) {
+				if (entryEditKind_ == 0 &&
+					entryEditIndex_ < sectionsRaw_.size()) {
+					for (size_t k = 0; k < 8 &&
+						sectionsRaw_[entryEditIndex_][k]; ++k)
+						value += cp437Glyph(
+							sectionsRaw_[entryEditIndex_][k]);
+				}
+			} else {
+				uint64_t v = 0;
+				if (entryEditKind_ == 0) {
+					if (entryEditIndex_ < sectionsRaw_.size()) {
+						size_t rel = f.fileOffset -
+							(executable_.sectionTableOffset +
+								entryEditIndex_ * 40);
+						for (size_t k = 0; k < f.byteWidth &&
+							rel + k < 40; ++k)
+							v |= static_cast<uint64_t>(
+								sectionsRaw_[entryEditIndex_][rel + k])
+								<< (8 * k);
+					}
+				} else {
+					for (size_t k = 0; k < f.byteWidth &&
+						f.fileOffset + k < doc_.size(); ++k)
+						v |= static_cast<uint64_t>(
+							doc_.byteAt(f.fileOffset + k)) << (8 * k);
+				}
+				if (f.isAddr && entryEditGl_)
+					v += executable_.imageBase;
+				std::snprintf(buf, sizeof(buf), "%0*llX/%llu",
+					static_cast<int>(f.byteWidth * 2),
+					static_cast<unsigned long long>(v),
+					static_cast<unsigned long long>(v));
+				value = buf;
+			}
+			std::snprintf(buf, sizeof(buf), "%c %08zX: %-24s %s\n",
+				selected ? '>' : ' ', f.fileOffset,
+				f.label.c_str(), value.c_str());
+			out += buf;
+		}
+		if (!out.empty() && out.back() == '\n')
+			out.pop_back();
+		return out;
 	}
 	if (dialog_ == Dialog::Message)
 		return messageText_;
@@ -7282,6 +7684,62 @@ void Editor::submitDialog() {
 					message_ = "Import has no file bytes";
 				}
 			}
+		} else if (headerPage_ == 9) {
+			size_t idx = sectionsDialogIndex_;
+			std::optional<size_t> target;
+			if (idx < executable_.dataDirectories.size()) {
+				uint64_t rva = executable_.dataDirectories[idx];
+				if (rva)
+					target = addressToFileOffset(executable_,
+						executable_.imageBase + rva);
+				if (!target)
+					target = executable_.dataDirOffset + idx * 8;
+			}
+			if (target && *target < doc_.size()) {
+				pushHistory(cursor_);
+				cursor_ = *target;
+				topOffset_ = cursor_;
+				colShift_ = 0;
+				clearSelection();
+				ensureVisible();
+				message_ = "Jumped to " + hexOffset(cursor_);
+			} else {
+				message_ = "Directory has no file bytes";
+			}
+		} else if (headerPage_ == 1 &&
+			executable_.format == ExecutableFormat::Pecoff) {
+			// Jump by the F5/F6 display mode (RVA vs file offset).
+			auto rows = peSectionEntries();
+			size_t idx = sectionsDialogIndex_;
+			std::optional<size_t> target;
+			if (idx < rows.size()) {
+				auto rd32 = [](const std::array<uint8_t, 40>& e,
+					size_t o) -> uint32_t {
+					return static_cast<uint32_t>(e[o])
+						| (static_cast<uint32_t>(e[o + 1]) << 8)
+						| (static_cast<uint32_t>(e[o + 2]) << 16)
+						| (static_cast<uint32_t>(e[o + 3]) << 24);
+				};
+				if (sectionsShowOffset_) {
+					target = rd32(rows[idx], 20);
+				} else {
+					target = addressToFileOffset(executable_,
+						executable_.imageBase + rd32(rows[idx], 12));
+					if (!target)
+						target = rd32(rows[idx], 20);
+				}
+			}
+			if (target && *target < doc_.size()) {
+				pushHistory(cursor_);
+				cursor_ = *target;
+				topOffset_ = cursor_;
+				colShift_ = 0;
+				clearSelection();
+				ensureVisible();
+				message_ = "Jumped to " + hexOffset(cursor_);
+			} else {
+				message_ = "Section has no file bytes";
+			}
 		} else if (!gotoSection(sectionsDialogIndex_))
 			message_ = "Section has no file bytes";
 		break;
@@ -7360,7 +7818,8 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 		}
 	}
-	if (dialog_ == Dialog::Sections && headerPage_ >= 3) {
+	if (dialog_ == Dialog::Sections && headerPage_ >= 3 &&
+		headerPage_ != 9 && headerPage_ != 10) {
 		// Export/symbol (3), TLS (4), and needed-library (5) pages:
 		// plain list navigation; Enter jumps via submitDialog().
 		size_t n = 0;
@@ -7520,6 +7979,96 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
+	if (dialog_ == Dialog::HeaderEntryEdit) {
+		// Section/directory entry editor (Hiew's magenta field
+		// editor): Up/Down/Tab move between fields (committing
+		// the typed value), hex digits edit the value, F5 Gl/Loc
+		// toggles VA display, Enter commits + closes, Esc
+		// commits + closes (discards a just-added section).
+		auto fields = entryFields();
+		if (fields.empty())
+			return;
+		auto moveField = [&](int dir) {
+			commitEntryBuffer();
+			if (dir > 0)
+				entryEditField_ = std::min(
+					entryEditField_ + 1, fields.size() - 1);
+			else
+				entryEditField_ = entryEditField_ > 0
+					? entryEditField_ - 1 : 0;
+		};
+		switch (event.key) {
+		case Key::Escape:
+			commitEntryBuffer();
+			closeEntryEditor(entryEditIsNew_);
+			return;
+		case Key::Enter:
+			commitEntryBuffer();
+			closeEntryEditor(false);
+			return;
+		case Key::Tab:
+		case Key::Down:
+			moveField(1);
+			return;
+		case Key::Up:
+			moveField(-1);
+			return;
+		case Key::F5:
+			entryEditGl_ = !entryEditGl_;
+			entryEditBuffer_.clear();
+			return;
+		case Key::Backspace:
+			if (!entryEditBuffer_.empty()) {
+				size_t i = entryEditBuffer_.size() - 1;
+				while (i > 0 && (static_cast<uint8_t>(
+					entryEditBuffer_[i]) & 0xC0) == 0x80)
+					--i;
+				entryEditBuffer_.resize(i);
+			}
+			return;
+		case Key::Char: {
+			uint32_t cp = static_cast<uint32_t>(event.ch);
+			if (cp < 0x20 || cp == 0x7F)
+				return;
+			const EntryField& f = fields[std::min(
+				entryEditField_, fields.size() - 1)];
+			if (f.isName) {
+				if (cp >= 0x20 && cp < 0x7F &&
+					entryEditBuffer_.size() < 8)
+					entryEditBuffer_.push_back(
+						static_cast<char>(cp));
+			} else if (cp < 0x80 && std::isxdigit(
+				static_cast<unsigned char>(cp))) {
+				char c = static_cast<char>(cp);
+				if (c >= 'a' && c <= 'f')
+					c = static_cast<char>(c - 'a' + 'A');
+				entryEditBuffer_.push_back(c);
+				size_t maxd = f.byteWidth * 2;
+				if (entryEditBuffer_.size() > maxd)
+					entryEditBuffer_.erase(
+						entryEditBuffer_.begin());
+			}
+			return;
+		}
+		default:
+			return;
+		}
+	}
+	if (dialog_ == Dialog::SaveConfirm) {
+		if (event.key == Key::Char &&
+			(event.ch == U'y' || event.ch == U'Y')) {
+			applySectionsUpdate();
+			openDialog(Dialog::Sections);
+		} else if (event.key == Key::Char &&
+			(event.ch == U'n' || event.ch == U'N')) {
+			sectionsRaw_.clear();
+			sectionsDirty_ = false;
+			openDialog(Dialog::Sections);
+		} else if (event.key == Key::Escape) {
+			openDialog(Dialog::Sections);
+		}
+		return;
+	}
 	if (dialog_ == Dialog::Sections) {
 		// Hiew F8 dialog keys (bottom bar): F1 Help, F3 Edit header,
 		// F5 Entry, F6 Sections, F7 Import, F8 OldHdr, F9 Export,
@@ -7553,9 +8102,17 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		};
 		switch (event.key) {
 		case Key::Escape:
+			// Sub-pages pop back to the fields page (Hiew's
+			// nested panels); Esc on the fields page closes F8.
+			if (headerPage_ != 0) {
+				headerPage_ = 0;
+				return;
+			}
 			closeDialog();
 			return;
 		case Key::Enter:
+			if (headerPage_ == 10)
+				return; // OldHdr page: no Enter action
 			submitDialog();
 			return;
 		case Key::F1:
@@ -7565,6 +8122,19 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			if (headerPage_ == 2) {
 				importSort_ = 0;
 				importDialogIndex_ = 0;
+				return;
+			}
+			if (headerPage_ == 1 &&
+				executable_.format == ExecutableFormat::Pecoff) {
+				ensureSectionsRaw();
+				if (!sectionsRaw_.empty())
+					openEntryEditor(0, std::min(
+						sectionsDialogIndex_,
+						sectionsRaw_.size() - 1), false);
+				return;
+			}
+			if (headerPage_ == 9) {
+				openEntryEditor(1, sectionsDialogIndex_, false);
 				return;
 			}
 			closeDialog();
@@ -7582,10 +8152,37 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				importDialogIndex_ = 0;
 				return;
 			}
+			if (headerPage_ == 9) {
+				dirShowRva_ = !dirShowRva_;
+				return;
+			}
+			if (headerPage_ == 10) {
+				// Entry: DOS-header entry point (file offset).
+				auto f16 = [&](size_t o) -> uint16_t {
+					return doc_.size() > o + 1
+						? static_cast<uint16_t>(doc_.byteAt(o) |
+							(doc_.byteAt(o + 1) << 8)) : 0;
+				};
+				mzJump(static_cast<size_t>(f16(8)) * 16 +
+					static_cast<size_t>(f16(22)) * 16 + f16(20));
+				return;
+			}
+			if (headerPage_ == 1) {
+				sectionsShowOffset_ = false; // RVA mode
+				displayVa_ = true;
+				return;
+			}
 			closeDialog();
 			gotoEntryPoint();
 			return;
 		case Key::F2:
+			if (headerPage_ == 10) {
+				if (executable_.overlayOffset)
+					mzJump(executable_.overlayOffset);
+				else
+					message_ = "No overlay";
+				return;
+			}
 			if (isMz && headerPage_ == 0) {
 				if (executable_.overlayOffset)
 					mzJump(executable_.overlayOffset);
@@ -7606,7 +8203,15 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				ensureVisible();
 				return;
 			}
-			if (headerPage_ == 1 || headerPage_ == 2) {
+			if (headerPage_ == 2) {
+				return; // imports: F2 unused in Hiew
+			}
+			if (executable_.format == ExecutableFormat::Pecoff) {
+				// F2 Flags inset (fields/sections pages).
+				openDialog(Dialog::Flags);
+				return;
+			}
+			if (headerPage_ == 1) {
 				headerPage_ = 0;
 				return;
 			}
@@ -7626,6 +8231,30 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			if (headerPage_ == 2) {
 				importSort_ = 1;
 				importDialogIndex_ = 0;
+				return;
+			}
+			if (headerPage_ == 10) {
+				mzJump(0); // Image: top of the EXE image
+				return;
+			}
+			if (headerPage_ == 1 &&
+				executable_.format == ExecutableFormat::Pecoff) {
+				// Add: insert a copy of the selected entry
+				// after it and open the entry editor on it.
+				ensureSectionsRaw();
+				std::array<uint8_t, 40> copy{};
+				if (!sectionsRaw_.empty())
+					copy = sectionsRaw_[std::min(
+						sectionsDialogIndex_,
+						sectionsRaw_.size() - 1)];
+				size_t at = sectionsRaw_.empty() ? 0
+					: std::min(sectionsDialogIndex_ + 1,
+						sectionsRaw_.size());
+				sectionsRaw_.insert(sectionsRaw_.begin() +
+					static_cast<long>(at), copy);
+				sectionsDirty_ = true;
+				sectionsDialogIndex_ = at;
+				openEntryEditor(0, at, true);
 				return;
 			}
 			break;
@@ -7661,17 +8290,52 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 					message_ = "No new executable header";
 				return;
 			}
+			if (headerPage_ == 10) {
+				if (auto neo = mzNewExeOff())
+					mzJump(*neo);
+				else
+					message_ = "No new executable header";
+				return;
+			}
 			if (headerPage_ == 0)
 				headerPage_ = 1;
-			else if (headerPage_ == 1)
-				message_ = "Section table";
-			else
+			else if (headerPage_ == 1) {
+				sectionsShowOffset_ = true; // Offset mode
+				displayVa_ = false;
+			} else
 				message_ = "Import table";
 			return;
 		case Key::F7:
 			if (headerPage_ == 2) {
 				importDllsOnly_ = !importDllsOnly_;
 				importDialogIndex_ = 0;
+				return;
+			}
+			if (headerPage_ == 1) {
+				// Clear: zero the selected section entry
+				// (in memory until Update).
+				if (executable_.format == ExecutableFormat::Pecoff) {
+					ensureSectionsRaw();
+					if (sectionsDialogIndex_ <
+						sectionsRaw_.size()) {
+						sectionsRaw_[sectionsDialogIndex_].fill(0);
+						sectionsDirty_ = true;
+					}
+				} else {
+					message_ = "Section editing is PE only";
+				}
+				return;
+			}
+			if (headerPage_ == 9) {
+				// Dir Clear: zero the selected directory entry
+				// in the document buffer (immediate, like Hiew).
+				size_t idx = sectionsDialogIndex_;
+				size_t off = executable_.dataDirOffset + idx * 8;
+				if (idx < 16 && off + 8 <= doc_.size()) {
+					doc_.replaceAt(off,
+						std::vector<uint8_t>(8, 0));
+					refreshExecutableMetadata();
+				}
 				return;
 			}
 			if (executable_.format == ExecutableFormat::Elf ||
@@ -7687,13 +8351,36 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			return;
 		case Key::F8:
+			if (headerPage_ == 10) {
+				headerPage_ = 0; // NewHdr: back to PE fields
+				return;
+			}
 			if (headerPage_ == 2) {
 				importDelayOnly_ = !importDelayOnly_;
 				importDialogIndex_ = 0;
 				return;
 			}
 			if (headerPage_ == 1) {
-				headerPage_ = 0;
+				// Delete the selected section entry (in
+				// memory until Update).
+				if (executable_.format == ExecutableFormat::Pecoff) {
+					ensureSectionsRaw();
+					if (sectionsDialogIndex_ <
+						sectionsRaw_.size()) {
+						sectionsRaw_.erase(
+							sectionsRaw_.begin() +
+							static_cast<long>(
+								sectionsDialogIndex_));
+						sectionsDirty_ = true;
+						if (!sectionsRaw_.empty() &&
+							sectionsDialogIndex_ >=
+								sectionsRaw_.size())
+							sectionsDialogIndex_ =
+								sectionsRaw_.size() - 1;
+					}
+				} else {
+					headerPage_ = 0;
+				}
 				return;
 			}
 			if (executable_.format == ExecutableFormat::Elf) {
@@ -7720,12 +8407,31 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				ensureVisible();
 				return;
 			}
+			if (headerPage_ == 0 &&
+				executable_.format == ExecutableFormat::Pecoff) {
+				headerPage_ = 10; // OldHdr: MZ header page
+				sectionsDialogIndex_ = 0;
+				return;
+			}
 			showMessage("Original header view");
 			return;
 		case Key::F9:
 			if (headerPage_ == 2) {
 				importFilterDll_ = false; // FlName
 				openDialog(Dialog::ImportFilter, importFilter_);
+				return;
+			}
+			if (headerPage_ == 1) {
+				// Update: write edited section headers back
+				// after confirmation.
+				if (executable_.format == ExecutableFormat::Pecoff &&
+					sectionsDirty_)
+					openDialog(Dialog::SaveConfirm);
+				else
+					message_ = executable_.format ==
+						ExecutableFormat::Pecoff
+						? "No section changes"
+						: "Section editing is PE only";
 				return;
 			}
 			if (executable_.format == ExecutableFormat::Pecoff) {
@@ -7743,6 +8449,16 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			if (isMz && headerPage_ == 0) {
 				mzJump(0); // GoHdr
+				return;
+			}
+			if (headerPage_ == 10) {
+				mzJump(0); // GoHdr
+				return;
+			}
+			if (headerPage_ == 0 &&
+				executable_.format == ExecutableFormat::Pecoff) {
+				headerPage_ = 9; // Dir: data directories page
+				sectionsDialogIndex_ = 0;
 				return;
 			}
 			closeDialog();
@@ -7765,6 +8481,23 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				} else {
 					message_ = "Import has no IAT address";
 				}
+				return;
+			}
+			if (headerPage_ == 10) {
+				message_ = "No previous MZ header";
+				return;
+			}
+			if (headerPage_ == 1) {
+				// Up: page up in the section table.
+				size_t n = executable_.format ==
+					ExecutableFormat::Pecoff
+					? peSectionEntries().size()
+					: executable_.sections.size();
+				size_t page = std::max<size_t>(
+					1, static_cast<size_t>(visibleRows_));
+				(void)n;
+				sectionsDialogIndex_ = sectionsDialogIndex_ > page
+					? sectionsDialogIndex_ - page : 0;
 				return;
 			}
 			if (executable_.format == ExecutableFormat::Pecoff) {
@@ -7799,6 +8532,23 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				}
 				if (!done && dialog_ == Dialog::Sections)
 					message_ = "No matching import reference";
+				return;
+			}
+			if (headerPage_ == 10) {
+				message_ = "No next MZ header";
+				return;
+			}
+			if (headerPage_ == 1) {
+				// Down: page down in the section table.
+				size_t n = executable_.format ==
+					ExecutableFormat::Pecoff
+					? peSectionEntries().size()
+					: executable_.sections.size();
+				size_t page = std::max<size_t>(
+					1, static_cast<size_t>(visibleRows_));
+				if (n)
+					sectionsDialogIndex_ = std::min(
+						sectionsDialogIndex_ + page, n - 1);
 				return;
 			}
 			if (isMz)
@@ -8236,10 +8986,16 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
-	if (dialog_ == Dialog::Message) {
+	if (dialog_ == Dialog::Message || dialog_ == Dialog::Flags) {
 		if (event.key == Key::Enter || event.key == Key::Escape ||
-			event.key == Key::Char)
-			closeDialog();
+			event.key == Key::Char) {
+			if (dialog_ == Dialog::Flags)
+				// Flags is an inset over the F8 fields
+				// panel: closing it returns there.
+				openDialog(Dialog::Sections);
+			else
+				closeDialog();
+		}
 		return;
 	}
 	if (dialog_ == Dialog::Quit) {

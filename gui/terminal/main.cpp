@@ -766,6 +766,8 @@ void drawDialog(App& app, Frame& fr) {
 	std::string body = app.editor.dialogText();
 	bool isFiles = dialog == Dialog::Files;
 	bool isTextDialog = dialog == Dialog::Message ||
+		dialog == Dialog::SaveConfirm ||
+		dialog == Dialog::Flags || dialog == Dialog::HeaderEntryEdit ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
 		dialog == Dialog::Names || dialog == Dialog::Strings ||
@@ -776,7 +778,9 @@ void drawDialog(App& app, Frame& fr) {
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
 	bool isHelp = dialog == Dialog::Help;
-	bool isMessage = dialog == Dialog::Message;
+	bool isMessage = dialog == Dialog::Message ||
+		dialog == Dialog::SaveConfirm;
+	bool isEntryEdit = dialog == Dialog::HeaderEntryEdit;
 	bool isSearch = dialog == Dialog::Search;
 	bool isStrings = dialog == Dialog::Strings;
 	bool isGrey = !isTextDialog && dialog != Dialog::Quit &&
@@ -826,6 +830,9 @@ void drawDialog(App& app, Frame& fr) {
 		}
 		boxW = std::min(app.width - 4, std::max(24, tw + 6));
 		boxH = 5;
+		for (char c : body)
+			if (c == '\n')
+				++boxH;
 	} else if (isSearch) {
 		boxW = std::min(app.width - 4, 96);
 		boxH = 8;
@@ -851,14 +858,20 @@ void drawDialog(App& app, Frame& fr) {
 	app.dialogHit.boxW = boxW;
 	app.dialogHit.boxH = boxH;
 
-	Style panelStyle = isHeader ? Style{ 30, 47 }
+	bool isBluePanel = dialog == Dialog::Sections &&
+		app.editor.headerPage() != 0 && app.editor.headerPage() != 10;
+	Style panelStyle = isEntryEdit ? Style{ 97, 45 }
+		: isBluePanel ? Style{ 30, 46 }
+		: isHeader ? Style{ 30, 47 }
 		: (isImport || isFiles || isStrings) ? Style{ 30, 46 }
 		: isHelp ? Style{ 92, 42 }
 		: isMessage ? Style{ 97, 41 }
-		: (isSearch || isGrey) ? Style{ 30, 47 }
+		: (isSearch || isGrey || dialog == Dialog::Flags)
+			? Style{ 30, 47 }
 		: Style{ 97, 44 };
 	bool isPanel = isHeader || isImport || isFiles || isStrings ||
-		isHelp || isMessage || isSearch || isGrey;
+		isHelp || isMessage || isSearch || isGrey ||
+		dialog == Dialog::Flags || isEntryEdit;
 	if (!isPanel) {
 		for (int ry = 0; ry < app.height; ++ry)
 			fr.fillRow(ry, Style{ 30, 40 });
@@ -870,7 +883,7 @@ void drawDialog(App& app, Frame& fr) {
 	drawBoxBorder(fr, boxX, boxY, boxW, boxH,
 		Style{ panelStyle.fg, panelStyle.bg });
 	if (isImport || isFiles || isHeader || isStrings || isSearch ||
-		isGrey) {
+		isGrey || dialog == Dialog::Flags) {
 		// Inner double border, as in the GUI frontends.
 		if (boxW > 8 && boxH > 6)
 			drawBoxBorder(fr, boxX + 1, boxY + 1, boxW - 2,
@@ -963,7 +976,8 @@ void drawDialog(App& app, Frame& fr) {
 		app.dialogHit.lineCount = static_cast<int>(allLines.size());
 		for (size_t li = first;
 			li < allLines.size() &&
-			static_cast<int>(li - first) < maxRows; ++li) {
+			(isMessage ||
+			 static_cast<int>(li - first) < maxRows); ++li) {
 			int ry = textRow + static_cast<int>(li - first);
 			const std::string& lineText = allLines[li];
 			bool selected = !lineText.empty() && lineText[0] == '>';
@@ -971,13 +985,14 @@ void drawDialog(App& app, Frame& fr) {
 				? lineText.substr(1) : lineText;
 			Style st = panelStyle;
 			if (selected && isImport)
-				st = Style{ 30, 47 };
-			else if (selected && (isFiles || isStrings || isHelp))
+				st = Style{ 97, 40 };
+			else if (selected && (isFiles || isStrings || isHelp ||
+					isHeader || isEntryEdit))
 				st = Style{ 97, 40 };
 			else if (selected)
 				st = Style{ 93, panelStyle.bg };
 			if (selected && (isImport || isFiles || isStrings ||
-					isHelp)) {
+					isHelp || isHeader || isEntryEdit)) {
 				fr.moveTo(ry, boxX + 2);
 				fr.style(st);
 				fr.text(std::string(

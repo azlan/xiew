@@ -9,6 +9,7 @@
 #ifndef XIEW_EDITOR_H
 #define XIEW_EDITOR_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -70,6 +71,9 @@ enum class Dialog {
 	NewFile,
 	Message,
 	Help,
+	Flags,
+	HeaderEntryEdit,
+	SaveConfirm,
 	Quit
 };
 
@@ -380,7 +384,22 @@ private:
 	bool doSave();
 	void enterEditMode();
 	void exitEditMode(bool save);
+	// One editable field of a section/directory header entry.
+	struct EntryField {
+		std::string label;
+		size_t fileOffset = 0; // doc offset (dir) or raw-relative (section)
+		size_t byteWidth = 4;
+		bool isName = false;
+		bool isAddr = false; // Gl/Loc display applies
+	};
 	void openHeaderDialog();
+	std::vector<EntryField> entryFields() const;
+	void ensureSectionsRaw();
+	std::vector<std::array<uint8_t, 40>> peSectionEntries() const;
+	void commitEntryBuffer();
+	void closeEntryEditor(bool removeNew);
+	void applySectionsUpdate();
+	void openEntryEditor(int kind, size_t index, bool isNew);
 	// F9 Files dialog: (re)load a directory into fileEntries_, and
 	// later re-apply the current view options, restoring the
 	// selection onto the named entry when it survives.
@@ -624,6 +643,21 @@ private:
 	std::string dialogInput_;
 	size_t sectionsDialogIndex_ = 0; // selection in the Sections dialog
 	int headerPage_ = 0; // F8 dialog: 0 fields, 1 sections (F6), 2 imports (F7)
+	bool dirShowRva_ = true; // F8 Dir page (9): show RVA vs file offset (F5)
+	bool sectionsShowOffset_ = true; // sections page: jump/display by file offset (F6) vs RVA (F5)
+	// Sections editing session (PE): raw 40-byte header copies,
+	// mutated by Add/Clear/Delete/entry-editor, written back on
+	// Update (SaveConfirm). Empty = not editing.
+	std::vector<std::array<uint8_t, 40>> sectionsRaw_;
+	bool sectionsDirty_ = false;
+	// Header entry editor (sections F3/F4, Dir F3) state is
+	// declared with the EntryField struct near openHeaderDialog().
+	int entryEditKind_ = 0; // 0 = section, 1 = directory
+	size_t entryEditIndex_ = 0;
+	size_t entryEditField_ = 0;
+	std::string entryEditBuffer_;
+	bool entryEditGl_ = false; // global (VA) vs local (RVA) display
+	bool entryEditIsNew_ = false; // section added via F4 (Esc removes it)
 	size_t importDialogIndex_ = 0;
 	bool importDllsOnly_ = false;
 	int importSort_ = 0;

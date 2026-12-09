@@ -984,16 +984,21 @@ int main(int argc, char** argv) {
 		auto bar = pe.dialogKeyBar();
 		check(bar.size() == 12 && bar[4].label == "Entry" &&
 			bar[4].active, "F-key bar has active Entry");
-		check(bar[0].label == "Help" && bar[9].label == "Quit",
-			"F-key bar Help/Quit labels");
+		check(bar[0].label == "Help" && bar[9].label == "Dir",
+			"F-key bar Help/Dir labels");
 		pe.handleKey(key(xiew::Key::F5)); // F8 -> F5 idiom: entry point
 		check(pe.dialog() == xiew::Dialog::None, "F5 closes header");
 		check(pe.cursorOffset() == 0x200, "F8+F5 jumps to PE entry");
 		pe.handleKey(key(xiew::Key::F8));
-		pe.handleKey(key(xiew::Key::F10)); // Quit from header dialog
-		check(pe.dialog() == xiew::Dialog::Quit ||
-			pe.quitRequested(), "F10 in header requests quit");
-		pe.handleKey(key(xiew::Key::Escape)); // cancel quit
+		pe.handleKey(key(xiew::Key::F10)); // Dir page from header dialog
+		check(pe.dialog() == xiew::Dialog::Sections &&
+			pe.dialogText().find("Bound Import") != std::string::npos,
+			"F10 opens Dir page");
+		pe.handleKey(key(xiew::Key::Escape)); // pop back to fields
+		check(pe.dialog() == xiew::Dialog::Sections &&
+			pe.dialogText().find("Entry point") != std::string::npos,
+			"Esc pops Dir to fields");
+		pe.handleKey(key(xiew::Key::Escape)); // close header dialog
 		// F6 inside F8: section/object table page (Hiew).
 		pe.handleKey(key(xiew::Key::F8));
 		check(pe.dialog() == xiew::Dialog::Sections && !pe.inSectionTable(),
@@ -1003,8 +1008,8 @@ int main(int argc, char** argv) {
 		check(pe.dialogText().find(".text") != std::string::npos,
 			"section table lists .text");
 		auto tableBar = pe.dialogKeyBar();
-		check(tableBar.size() == 12 && tableBar[9].label == "Dir" &&
-			tableBar[5].label == "ObjTbl",
+		check(tableBar.size() == 12 && tableBar[3].label == "Add" &&
+			tableBar[5].label == "Offset" && tableBar[8].label == "Update",
 			"section table key bar");
 		pe.setViewport(20, 24);
 		pe.handleKey(key(xiew::Key::Enter)); // jump to selected section
@@ -1014,6 +1019,88 @@ int main(int argc, char** argv) {
 		check(!pe.visibleLines().empty() &&
 			pe.visibleLines()[0].offset == 0x200,
 			"section jump lands aligned (section start at top-left)");
+		// F8 extras: Flags inset, Dir page, section editing,
+		// entry editor, OldHdr (live-verified against hiew32.exe).
+		pe.handleKey(key(xiew::Key::F8)); // fields
+		check(pe.dialogText().find("AMD64") != std::string::npos,
+			"fields show machine name");
+		pe.handleKey(key(xiew::Key::F2)); // Flags inset
+		check(pe.dialog() == xiew::Dialog::Flags &&
+			pe.dialogText().find("=Characteristics")
+				!= std::string::npos,
+			"F2 opens Flags inset");
+		pe.handleKey(key(xiew::Key::Escape)); // back to fields
+		check(pe.dialog() == xiew::Dialog::Sections &&
+			pe.dialogText().find("Entry point") != std::string::npos,
+			"Flags Esc returns to fields");
+		pe.handleKey(key(xiew::Key::F10)); // Dir page
+		check(pe.dialogText().find("Bound Import")
+				!= std::string::npos,
+			"F10 opens Dir page");
+		{
+			std::string dirRva = pe.dialogText();
+			pe.handleKey(key(xiew::Key::F5)); // Offset display
+			check(pe.dialogText() != dirRva,
+				"Dir F5 toggles RVA/Offset");
+			pe.handleKey(key(xiew::Key::F5)); // back to RVA
+		}
+		pe.handleKey(key(xiew::Key::Down)); // -> Import row
+		pe.handleKey(key(xiew::Key::F7)); // Clear directory entry
+		{
+			std::string dirText = pe.dialogText();
+			size_t at = dirText.find("Import");
+			check(at != std::string::npos &&
+				dirText.find("00000000 00000000", at) != std::string::npos,
+				"Dir F7 clears entry");
+		}
+		pe.handleKey(key(xiew::Key::Escape)); // pop to fields
+		pe.handleKey(key(xiew::Key::F6)); // sections page
+		pe.handleKey(key(xiew::Key::F7)); // Clear first section
+		check(pe.dialogText().find(".text") == std::string::npos,
+			"section Clear zeroes entry");
+		pe.handleKey(key(xiew::Key::F9)); // Update -> confirm
+		check(pe.dialog() == xiew::Dialog::SaveConfirm,
+			"section Update asks to save");
+		pe.handleKey(ch(U'n')); // discard (keep the section)
+		check(pe.dialog() == xiew::Dialog::Sections &&
+			pe.dialogText().find(".text") != std::string::npos,
+			"SaveConfirm N discards edits");
+		// Entry editor: edit Virtual size of the first section.
+		pe.handleKey(key(xiew::Key::F3)); // entry editor
+		check(pe.dialog() == xiew::Dialog::HeaderEntryEdit,
+			"section F3 opens entry editor");
+		pe.handleKey(key(xiew::Key::Down)); // -> Virtual size field
+		for (char c : std::string("1234"))
+			pe.handleKey(ch(static_cast<char32_t>(c)));
+		pe.handleKey(key(xiew::Key::Enter)); // commit + close
+		check(pe.dialog() == xiew::Dialog::Sections &&
+			pe.dialogText().find("00001234") != std::string::npos,
+			"entry editor commits Virtual size");
+		pe.handleKey(key(xiew::Key::F9)); // Update writes it back
+		pe.handleKey(ch(U'y'));
+		check(pe.dialog() == xiew::Dialog::Sections && pe.inSectionTable() &&
+			pe.dialogText().find("00001234") != std::string::npos,
+			"section Update writes edited entry");
+		pe.handleKey(key(xiew::Key::Escape)); // pop to fields
+		// OldHdr: MZ header page for a PE file.
+		pe.handleKey(key(xiew::Key::F8));
+		check(pe.dialogText().find("MZ header at") != std::string::npos &&
+			pe.dialogText().find("Signature") != std::string::npos,
+			"F8 on fields opens OldHdr MZ page");
+		{
+			uint32_t paras = static_cast<uint32_t>(pe.byteAt(8)) |
+				(static_cast<uint32_t>(pe.byteAt(9)) << 8);
+			uint32_t ip = static_cast<uint32_t>(pe.byteAt(20)) |
+				(static_cast<uint32_t>(pe.byteAt(21)) << 8);
+			uint32_t cs = static_cast<uint32_t>(pe.byteAt(22)) |
+				(static_cast<uint32_t>(pe.byteAt(23)) << 8);
+			size_t entryPt = static_cast<size_t>(paras) * 16 +
+				static_cast<size_t>(cs) * 16 + ip;
+			pe.handleKey(key(xiew::Key::F5)); // Entry jump
+			check(pe.dialog() == xiew::Dialog::None &&
+				pe.cursorOffset() == entryPt,
+				"OldHdr F5 jumps to DOS entry point");
+		}
 		// F8 -> F7 import table page.
 		check(info.imports.size() == 2 &&
 			info.imports[0].name == "GetLastError" &&

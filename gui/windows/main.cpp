@@ -847,6 +847,8 @@ void drawDialog(App& app, HDC dc) {
 	std::string body = app.editor.dialogText();
 	bool isFiles = dialog == Dialog::Files;
 	bool isTextDialog = dialog == Dialog::Message ||
+		dialog == Dialog::SaveConfirm ||
+		dialog == Dialog::Flags || dialog == Dialog::HeaderEntryEdit ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
 		dialog == Dialog::Names || dialog == Dialog::Strings ||
@@ -856,8 +858,14 @@ void drawDialog(App& app, HDC dc) {
 		isFiles;
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
+	// F8 sub-pages (sections/imports/exports/dir/...) are nested
+	// light-blue panels over the grey fields page (hiew32 style).
+	bool isBluePanel = dialog == Dialog::Sections &&
+		app.editor.headerPage() != 0 && app.editor.headerPage() != 10;
 	bool isHelp = dialog == Dialog::Help;
-	bool isMessage = dialog == Dialog::Message;
+	bool isMessage = dialog == Dialog::Message ||
+		dialog == Dialog::SaveConfirm;
+	bool isEntryEdit = dialog == Dialog::HeaderEntryEdit;
 	bool isSearch = dialog == Dialog::Search;
 	bool isStrings = dialog == Dialog::Strings;
 	// Prompt dialogs drawn as grey panels (hiew32 style), except
@@ -896,7 +904,7 @@ void drawDialog(App& app, HDC dc) {
 		boxW = std::min(app.width - spx(40), spx(980));
 		boxH = std::min(app.height - spx(90), spx(620));
 	} else if (isHeader || isHelp) {
-		boxW = std::min(app.width - spx(40), spx(860));
+		boxW = std::min(app.width - spx(40), spx(1080));
 		boxH = std::min(app.height - spx(110), spx(520));
 	} else if (isMessage) {
 		float tw = 0;
@@ -915,7 +923,14 @@ void drawDialog(App& app, HDC dc) {
 		}
 		boxW = std::min(app.width - spx(40),
 			std::max(spx(320), static_cast<int>(tw) + spx(60)));
-		boxH = spx(100);
+		{
+			int lines = 1;
+			for (char c : body)
+				if (c == '\n')
+					++lines;
+			boxH = std::min(app.height - spx(80),
+				spx(36) + lines * rowH);
+		}
 	} else if (isSearch) {
 		boxW = std::min(app.width - spx(40), spx(760));
 		boxH = spx(210);
@@ -940,7 +955,8 @@ void drawDialog(App& app, HDC dc) {
 	app.dialogHit.boxH = boxH;
 
 	bool isPanel = isHeader || isImport || isFiles || isStrings ||
-		isHelp || isMessage || isSearch || isGrey;
+		isHelp || isMessage || isSearch || isGrey ||
+		dialog == Dialog::Flags || isEntryEdit;
 	if (!isPanel)
 		fillRect(dc, 0, 0, app.width, app.height, RGB(0, 0, 0));
 	if (isPanel) {
@@ -958,7 +974,7 @@ void drawDialog(App& app, HDC dc) {
 		SelectObject(dc, oldPen);
 		DeleteObject(pen);
 	};
-	if (isImport || isFiles || isStrings) {
+	if (isImport || isFiles || isStrings || isBluePanel) {
 		const COLORREF kPanelBlue = RGB(91, 140, 192);
 		fillRect(dc, boxX, boxY, boxW, boxH, kPanelBlue);
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
@@ -991,7 +1007,12 @@ void drawDialog(App& app, HDC dc) {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(168, 0, 0));
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
 			RGB(0, 0, 0));
-	} else if (isSearch || isGrey) {
+	} else if (isEntryEdit) {
+		// Hiew header-entry editor: magenta panel.
+		fillRect(dc, boxX, boxY, boxW, boxH, RGB(160, 32, 144));
+		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
+			RGB(0, 0, 0));
+	} else if (isSearch || isGrey || dialog == Dialog::Flags) {
 		const COLORREF kGrey = RGB(191, 191, 191);
 		fillRect(dc, boxX, boxY, boxW, boxH, kGrey);
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
@@ -1074,25 +1095,31 @@ void drawDialog(App& app, HDC dc) {
 		int lineY = textY;
 		for (size_t li = first;
 			li < allLines.size() &&
-			static_cast<int>(li - first) < maxRows; ++li) {
+			(isMessage ||
+			 static_cast<int>(li - first) < maxRows); ++li) {
 			const std::string& lineText = allLines[li];
 			bool selected = !lineText.empty() && lineText[0] == '>';
 			std::string shown = selected ? lineText.substr(1) : lineText;
-			if (selected && isImport) {
+			if (selected && (isImport || isHeader)) {
+				// Hiew header/import tables: selected row
+				// is black with white text.
 				fillRect(dc, boxX + spx(8), lineY - spx(14),
-					boxW - spx(16), rowH - spx(2), kFg);
-			} else if (selected && (isFiles || isStrings || isHelp)) {
+					boxW - spx(16), rowH - spx(2), RGB(0, 0, 0));
+			} else if (selected && (isFiles || isStrings || isHelp ||
+					isEntryEdit)) {
 				fillRect(dc, boxX + spx(8), lineY - spx(14),
 					boxW - spx(16), rowH - spx(2), RGB(0, 0, 0));
 			}
 			COLORREF col = (isHeader || isImport || isFiles ||
-					isStrings || isSearch)
+					isStrings || isSearch ||
+					dialog == Dialog::Flags)
 				? RGB(0, 0, 0) : kFg;
 			if (isHelp)
 				col = RGB(192, 255, 192);
 			if (isMessage)
 				col = RGB(255, 255, 200);
-			if (selected && isHelp)
+			if (selected && (isHelp || isImport || isHeader ||
+					isEntryEdit))
 				col = RGB(255, 255, 255);
 			else if (selected && (isFiles || isStrings))
 				col = kFg;
