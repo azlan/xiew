@@ -36,28 +36,65 @@ std::string hexOffset(size_t value) {
 // display as "#<id>".
 std::string resourceTypeName(uint32_t typeId) {
 	switch (typeId) {
-	case 1: return "CURSOR";
-	case 2: return "BITMAP";
-	case 3: return "ICON";
-	case 4: return "MENU";
-	case 5: return "DIALOG";
-	case 6: return "STRING";
+	case 1: return "Cursor";
+	case 2: return "Bitmap";
+	case 3: return "Icon";
+	case 4: return "Menu";
+	case 5: return "Dialog";
+	case 6: return "String";
 	case 7: return "FONTDIR";
 	case 8: return "FONT";
 	case 9: return "ACCELERATOR";
-	case 10: return "RCDATA";
+	case 10: return "RCData";
 	case 11: return "MESSAGETABLE";
-	case 12: return "GROUP_CURSOR";
-	case 14: return "GROUP_ICON";
-	case 16: return "VERSION";
+	case 12: return "GrpCursor";
+	case 14: return "GrpIcon";
+	case 16: return "Version";
 	case 17: return "DLGINCLUDE";
 	case 19: return "PLUGPLAY";
 	case 20: return "VXD";
 	case 21: return "ANICURSOR";
 	case 22: return "ANIICON";
 	case 23: return "HTML";
-	case 24: return "MANIFEST";
+	case 24: return "Manifest";
+	case 201: return "MUI";
 	default: return "#" + std::to_string(typeId);
+	}
+}
+
+// ELF section types (Hiew SecTbl abbreviations, verified
+// live); unknown kinds display as "(<id>)".
+std::string elfSectionTypeName(uint32_t t) {
+	switch (t) {
+	case 0: return "NULL";
+	case 1: return "PROG";
+	case 2: return "SYM";
+	case 3: return "STR";
+	case 4: return "RELA";
+	case 5: return "HASH";
+	case 6: return "DYN";
+	case 7: return "NOTE";
+	case 8: return "BSS";
+	case 9: return "REL";
+	case 10: return "SHLB";
+	case 11: return "DSYM";
+	default: return "(" + std::to_string(t) + ")";
+	}
+}
+
+// ELF program types (Hiew PrgTbl abbreviations, verified
+// live); unknown kinds display as "(<id>)".
+std::string elfProgramTypeName(uint32_t t) {
+	switch (t) {
+	case 0: return "NULL";
+	case 1: return "LOAD";
+	case 2: return "DYN";
+	case 3: return "INTP";
+	case 4: return "NOTE";
+	case 5: return "SHLB";
+	case 6: return "PHDR";
+	case 7: return "TLS";
+	default: return "(" + std::to_string(t) + ")";
 	}
 }
 
@@ -2084,6 +2121,8 @@ std::vector<size_t> Editor::resourceOrder() const {
 	order.reserve(executable_.resources.size());
 	for (size_t i = 0; i < executable_.resources.size(); ++i)
 		order.push_back(i);
+	if (resourceSort_ == 3)
+		return order; // directory (walk) order, Hiew's default
 	auto& res = executable_.resources;
 	auto nameKey = [&](size_t i) {
 		return res[i].nameIsString
@@ -2101,8 +2140,20 @@ std::vector<size_t> Editor::resourceOrder() const {
 		if (resourceSort_ == 2)
 			return res[a].size != res[b].size
 				? res[a].size > res[b].size : a < b;
-		if (res[a].typeId != res[b].typeId)
-			return res[a].typeId < res[b].typeId;
+		{
+			// byType: unnamed types by id first, then
+			// named types by their string name.
+			bool na = !res[a].typeName.empty();
+			bool nb = !res[b].typeName.empty();
+			if (na != nb)
+				return !na;
+			if (na) {
+				if (res[a].typeName != res[b].typeName)
+					return res[a].typeName < res[b].typeName;
+			} else if (res[a].typeId != res[b].typeId) {
+				return res[a].typeId < res[b].typeId;
+			}
+		}
 		if (nameKey(a) != nameKey(b))
 			return nameKey(a) < nameKey(b);
 		return res[a].lang != res[b].lang
@@ -2288,10 +2339,17 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 10, "", false }, { 11, "", false }, { 12, "", false },
 		};
 	}
+	if (headerPage_ == 11) {
+		// ELF program header table (Hiew F8 -> F4 PrgTbl):
+		// number-only bar in the original.
+		return {
+			{ 1, "", false }, { 2, "", false }, { 3, "", false },
+			{ 4, "", false }, { 5, "", false }, { 6, "", false },
+			{ 7, "", false }, { 8, "", false }, { 9, "", false },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
+		};
+	}
 	bool pe = executable_.format == ExecutableFormat::Pecoff;
-	bool legacyFmt = executable_.format == ExecutableFormat::Ne ||
-		executable_.format == ExecutableFormat::LeLx ||
-		executable_.format == ExecutableFormat::Nlm;
 	if (headerPage_ == 8) {
 		// Relocations + load config page (Alt+F11 in F8).
 		return {
@@ -2380,6 +2438,20 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 		};
 	}
 	if (headerPage_ == 1) {
+		if (executable_.format == ExecutableFormat::Elf) {
+			// ELF SecTbl page bar (verified vs hiew32):
+			// 3Edit 6GoLink 7GoInfo, rest blank.
+			return {
+				{ 1, "Help", true },
+				{ 2, "", false },
+				{ 3, "Edit", true },
+				{ 4, "", false }, { 5, "", false },
+				{ 6, "GoLink", true }, { 7, "GoInfo", true },
+				{ 8, "", false }, { 9, "", false },
+				{ 10, "", false }, { 11, "", false },
+				{ 12, "", false },
+			};
+		}
 		// Section table page (Hiew F6 inside F8): editable
 		// section entries (Add/Clear/Delete/Update, F5/F6
 		// RVA/Offset display mode).
@@ -2412,25 +2484,29 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 		bool legacy = executable_.format == ExecutableFormat::Ne ||
 			executable_.format == ExecutableFormat::LeLx ||
 			executable_.format == ExecutableFormat::Nlm;
+		bool elf = executable_.format == ExecutableFormat::Elf;
 		const char* f6Label = executable_.format ==
 				ExecutableFormat::Nlm
 			? "Exit"
+			: elf ? "SecTbl"
 			: executable_.format == ExecutableFormat::Ne
 				? "SegTbl" : "ObjTbl";
 		const char* f7Label = executable_.format ==
 				ExecutableFormat::Ne
 			? "ModRef"
 			: executable_.format == ExecutableFormat::Nlm
+				|| elf
 				? "Librar" : "Import";
+		const char* f8Label = elf ? "SymTbl" : "OldHdr";
 		return {
-			{ 1, "Help", pe || legacy },
+			{ 1, "Help", pe || legacy || elf },
 			{ 2, "Flags", false },
 			{ 3, "Edit", true },
-			{ 4, "GoHdr", false },
+			{ 4, elf ? "PrgTbl" : "GoHdr", elf },
 			{ 5, "Entry", true },
-			{ 6, f6Label, pe || legacy },
-			{ 7, f7Label, pe || legacy },
-			{ 8, "OldHdr", pe || legacy },
+			{ 6, f6Label, pe || legacy || elf },
+			{ 7, f7Label, pe || legacy || elf },
+			{ 8, f8Label, pe || legacy || elf },
 			{ 9, "Export", pe },
 			{ 10, "Dir", pe },
 			{ 11, "Tls", pe },
@@ -3224,32 +3300,79 @@ std::string Editor::dialogText() const {
 	}
 	if (dialog_ == Dialog::Sections && headerPage_ >= 3) {
 		char buf[384];
+		if (headerPage_ == 11) {
+			// ELF PrgTbl page: "Num Type Flg Offset
+			// VirtAddr PhysAddr" (flags R.W.X with '.'
+			// placeholders; 64-bit values hi`lo).
+			if (executable_.elfPrograms.empty())
+				return "No program headers\n";
+			bool is64 = executable_.is64Bit;
+			auto addr = [&](uint64_t v) {
+				char ab[32];
+				if (is64)
+					std::snprintf(ab, sizeof(ab),
+						"%08llX`%08llX",
+						static_cast<unsigned long long>(v >> 32),
+						static_cast<unsigned long long>(v & 0xFFFFFFFFull));
+				else
+					std::snprintf(ab, sizeof(ab), "%08llX",
+						static_cast<unsigned long long>(v));
+				return std::string(ab);
+			};
+			std::string out;
+			std::snprintf(buf, sizeof(buf),
+				"%c %2s %-4s %-3s %17s %17s %17s\n", ' ',
+				"Num", "Type", "Flg", is64 ? "Offset" : "Offset",
+				"VirtAddr", "PhysAddr");
+			out += buf;
+			for (size_t i = 0; i < executable_.elfPrograms.size(); ++i) {
+				const ElfProgramInfo& p =
+					executable_.elfPrograms[i];
+				char flg[4] = {
+					(p.flags & 4) ? 'R' : '.',
+					(p.flags & 2) ? 'W' : '.',
+					(p.flags & 1) ? 'X' : '.', '\0' };
+				std::snprintf(buf, sizeof(buf),
+					"%c %2zu %-4s %s %s %s %s\n",
+					i == sectionsDialogIndex_ ? '>' : ' ',
+					i, elfProgramTypeName(p.type).c_str(), flg,
+					addr(p.offset).c_str(),
+					addr(p.vaddr).c_str(),
+					addr(p.paddr).c_str());
+				out += buf;
+			}
+			return out;
+		}
 		if (headerPage_ == 6) {
+			// Hiew Resour page: "Type | Size | ID | Name"
+			// (ID = full language id, Name = resource id or
+			// its string name; named types show as-is).
 			auto order = resourceOrder();
 			if (order.empty())
 				return "No resources\n";
-			std::string out = resourceShowOffset_
-				? "Resources\n\n" : "Resources (VA)\n\n";
+			std::string out;
+			std::snprintf(buf, sizeof(buf),
+				"%c %-13s| %9s| %4s|%s\n", ' ', "Type",
+				"Size", "ID", "Name");
+			out += buf;
 			for (size_t pos = 0; pos < order.size(); ++pos) {
 				const ResourceInfo& r =
 					executable_.resources[order[pos]];
+				std::string typeLabel = !r.typeName.empty()
+					? r.typeName
+					: resourceTypeName(r.typeId);
+				if (typeLabel.size() > 12)
+					typeLabel.resize(12);
 				std::string nameLabel = r.nameIsString
 					? r.name : std::to_string(r.id);
-				std::string addr = resourceShowOffset_
-					? (r.hasFileOffset
-						? hexOffset(r.fileOffset)
-						: std::string("--------"))
-					: hexU64(r.address, true);
+				uint32_t langId = r.lang | (r.sublang << 10);
 				std::snprintf(buf, sizeof(buf),
-					"%c %-14s %-20s %04X %04X %08X %s\n",
+					"%c %-13s| %9u| %4u|%s\n",
 					pos == sectionsDialogIndex_ ? '>' : ' ',
-					resourceTypeName(r.typeId).c_str(),
-					nameLabel.c_str(), r.lang, r.sublang,
-					r.size, addr.c_str());
+					typeLabel.c_str(), r.size, langId,
+					nameLabel.c_str());
 				out += buf;
 			}
-			out += "\nEnter jump, Tab offset/VA, F2/F3/F4 sort, "
-				"F9 store, Esc close";
 			return out;
 		}
 		if (headerPage_ == 7) {
@@ -3472,7 +3595,53 @@ std::string Editor::dialogText() const {
 			out += sectionsShowOffset_ ? "Offset out\n" : "RVA out\n";
 			return out;
 		}
-		// ELF/other formats: section list from parsed segments.
+		if (executable_.format == ExecutableFormat::Elf) {
+			// ELF SecTbl page: "Num Name Type Flg
+			// VirtAddr Offset" over every raw section
+			// header (flags X.A.W, '.' = off).
+			if (executable_.elfSections.empty())
+				return "No section headers\n";
+			bool is64 = executable_.is64Bit;
+			auto addr = [&](uint64_t v) {
+				char ab[32];
+				if (is64)
+					std::snprintf(ab, sizeof(ab),
+						"%08llX`%08llX",
+						static_cast<unsigned long long>(v >> 32),
+						static_cast<unsigned long long>(v & 0xFFFFFFFFull));
+				else
+					std::snprintf(ab, sizeof(ab), "%08llX",
+						static_cast<unsigned long long>(v));
+				return std::string(ab);
+			};
+			std::string out;
+			char buf[256];
+			std::snprintf(buf, sizeof(buf),
+				"%c %2s %-24s %-4s %-3s %17s %17s\n", ' ',
+				"Num", "Name", "Type", "Flg", "VirtAddr",
+				"Offset");
+			out += buf;
+			for (size_t i = 0; i < executable_.elfSections.size(); ++i) {
+				const ElfSectionInfo& sec =
+					executable_.elfSections[i];
+				char flg[4] = {
+					(sec.flags & 0x4) ? 'X' : '.',
+					(sec.flags & 0x2) ? 'A' : '.',
+					(sec.flags & 0x1) ? 'W' : '.', '\0' };
+				std::snprintf(buf, sizeof(buf),
+					"%c %2zu %-24s %-4s %s %s %s\n",
+					i == sectionsDialogIndex_ ? '>' : ' ',
+					i, sec.name.c_str(),
+					elfSectionTypeName(sec.type).c_str(), flg,
+					addr(sec.address).c_str(),
+					addr(sec.offset).c_str());
+				out += buf;
+			}
+			out += sectionsShowOffset_ ? "Offset out\n"
+				: "VirtAddr out\n";
+			return out;
+		}
+		// Other formats: section list from parsed segments.
 		std::string out = executable_.description + "\n\n";
 		out += "Name         VA           VirtSize     FileOff      FileSize   Attrs\n";
 		char buf[256];
@@ -3515,34 +3684,15 @@ std::string Editor::dialogText() const {
 				auto& f = executable_.headerRight[i];
 				right = pad(f.label, 24) + f.value;
 			}
-			out += pad(left, 44);
-			out += "| ";
-			out += right;
+			if (!executable_.headerRight.empty()) {
+				out += pad(left, 44);
+				out += "| ";
+				out += right;
+			} else {
+				out += left;
+			}
 			out += "\n";
 		}
-		char buf[192];
-		std::snprintf(buf, sizeof(buf),
-			"Entry: %s  ImageBase: %s\n\n",
-			hexU64(executable_.entryPoint, true).c_str(),
-			hexU64(executable_.imageBase, true).c_str());
-		out += buf;
-		out += "Name       VA           VirtSize     FileOff      FileSize   Attrs\n";
-		for (size_t i = 0; i < executable_.sections.size(); ++i) {
-			const SectionInfo& sec = executable_.sections[i];
-			char marker = i == sectionsDialogIndex_ ? '>' : ' ';
-			std::snprintf(buf, sizeof(buf),
-				"%c %-10s %08llX     %08llX     %08llX     %08llX   %s%s%s\n",
-				marker, sec.name.c_str(),
-				static_cast<unsigned long long>(sec.virtualAddress),
-				static_cast<unsigned long long>(sec.virtualSize),
-				static_cast<unsigned long long>(sec.fileOffset),
-				static_cast<unsigned long long>(sec.fileSize),
-				sec.executable ? "X" : "-",
-				sec.writable ? "W" : "-",
-				sec.readable ? "R" : "-");
-			out += buf;
-		}
-		out += "\nUp/Down select, Enter jump, Esc close";
 		return out;
 	}
 	if (dialog_ == Dialog::ModeMenu) {
@@ -5448,6 +5598,10 @@ std::vector<LineView> Editor::visibleLines() {
 				if (direct) {
 					std::string token = dispOps.substr(
 						numStart, e - numStart + 1);
+					// 64-bit targets print hi`lo; the
+					// backtick is not part of the value.
+					token.erase(std::remove(token.begin(),
+						token.end(), '`'), token.end());
 					char* endp = nullptr;
 					unsigned long long parsed =
 						std::strtoull(token.c_str(), &endp, 16);
@@ -5501,9 +5655,42 @@ std::vector<LineView> Editor::visibleLines() {
 						uint64_t eff = insnVa + instruction.size
 							+ static_cast<uint64_t>(disp);
 						if (auto nm = resolveVaName(eff)) {
-							// Hiew shows the bare name, no brackets.
-							dispOps.replace(bb, ee - bb + 1, *nm);
-							nameSpans.push_back({ bb, bb + nm->size() });
+							// Hiew shows the bare name, no
+							// brackets and no size letter.
+							size_t from = bb;
+							if (bb >= 2 && dispOps[bb - 1] == ','
+								&& (dispOps[bb - 2] == 'b'
+									|| dispOps[bb - 2] == 'w'
+									|| dispOps[bb - 2] == 'd'
+									|| dispOps[bb - 2] == 'q')
+								&& (bb == 2
+									|| dispOps[bb - 3] == ' '))
+								from = bb - 2;
+							dispOps.replace(from,
+								ee - from + 1, *nm);
+							nameSpans.push_back(
+								{ from, from + nm->size() });
+						} else {
+							// Unnamed: Hiew shows the
+							// absolute target address.
+							char vbuf[40];
+							std::string va;
+							if (eff >= 0x100000000ull) {
+								std::snprintf(vbuf,
+									sizeof(vbuf),
+									"%08llX`%08llX",
+									static_cast<unsigned long long>(eff >> 32),
+									static_cast<unsigned long long>(eff & 0xFFFFFFFFull));
+								va = vbuf;
+							} else {
+								std::snprintf(vbuf,
+									sizeof(vbuf),
+									"%09llX",
+									static_cast<unsigned long long>(eff));
+								va = vbuf;
+							}
+							dispOps.replace(bb, ee - bb + 1,
+								"[" + va + "]");
 						}
 					}
 				}
@@ -5925,17 +6112,22 @@ void Editor::moveInstrBy(long long delta, const KeyEvent& event) {
 void Editor::decodeNext(size_t offset) {
 	if (offset >= doc_.size())
 		return;
-	// Hiew packs a run of single-byte NOPs (0x90) into one row.
-	// (x86 only: in ARM/ARM64 a 0x90 byte is part of a 4-byte word.)
-	if (disasmArch_ == 0 && doc_.byteAt(offset) == 0x90) {
+	// Hiew packs runs of single-byte NOPs (0x90) and INT3s
+	// (0xCC) into rows of at most 15 bytes ("nop" / "int 3").
+	// (x86 only: in ARM/ARM64 a 0x90 byte is part of a word.)
+	if (disasmArch_ == 0 && (doc_.byteAt(offset) == 0x90
+		|| doc_.byteAt(offset) == 0xCC)) {
+		uint8_t pad = doc_.byteAt(offset);
 		size_t len = 1;
-		while (offset + len < doc_.size()
-			&& doc_.byteAt(offset + len) == 0x90)
+		while (len < 15 && offset + len < doc_.size()
+			&& doc_.byteAt(offset + len) == pad)
 			++len;
 		Instruction packed;
 		packed.offset = offset;
 		packed.size = len;
-		packed.mnemonic = "nop";
+		packed.mnemonic = pad == 0xCC ? "int" : "nop";
+		if (pad == 0xCC)
+			packed.operands = "3";
 		packed.valid = true;
 		disasmCache_.push_back(std::move(packed));
 		return;
@@ -6176,6 +6368,8 @@ std::optional<uint64_t> Editor::branchTargetVa(
 	size_t i = b;
 	for (; i < ops.size(); ++i) {
 		char c = ops[i];
+		if (c == '`')
+			continue; // 64-bit hi`lo separator
 		int digit;
 		if (c >= '0' && c <= '9')
 			digit = c - '0';
@@ -7744,6 +7938,12 @@ void Editor::submitDialog() {
 						sectionsDialogIndex_].hasFileOffset)
 					target = executable_.relocations[
 						sectionsDialogIndex_].fileOffset;
+			} else if (headerPage_ == 11) {
+				if (sectionsDialogIndex_ <
+					executable_.elfPrograms.size())
+					target = static_cast<size_t>(
+						executable_.elfPrograms[
+							sectionsDialogIndex_].offset);
 			} else if (executable_.format == ExecutableFormat::Elf) {
 				std::string filter = lowerAscii(exportFilter_);
 				size_t seen = 0;
@@ -7824,6 +8024,35 @@ void Editor::submitDialog() {
 				message_ = "Directory has no file bytes";
 			}
 		} else if (headerPage_ == 1 &&
+			executable_.format == ExecutableFormat::Elf) {
+			// ELF SecTbl Enter: jump by file offset
+			// ("Offset out") or by virtual address.
+			size_t idx = sectionsDialogIndex_;
+			std::optional<size_t> target;
+			if (idx < executable_.elfSections.size()) {
+				const ElfSectionInfo& sec =
+					executable_.elfSections[idx];
+				if (sectionsShowOffset_)
+					target = static_cast<size_t>(sec.offset);
+				else {
+					target = addressToFileOffset(executable_,
+						sec.address);
+					if (!target)
+						target = static_cast<size_t>(sec.offset);
+				}
+			}
+			if (target && *target < doc_.size()) {
+				pushHistory(cursor_);
+				cursor_ = *target;
+				topOffset_ = cursor_;
+				colShift_ = 0;
+				clearSelection();
+				ensureVisible();
+				message_ = "Jumped to " + hexOffset(cursor_);
+			} else {
+				message_ = "Section has no file bytes";
+			}
+		} else if (headerPage_ == 1 &&
 			executable_.format == ExecutableFormat::Pecoff) {
 			// Jump by the F5/F6 display mode (RVA vs file offset).
 			auto rows = peSectionEntries();
@@ -7857,6 +8086,8 @@ void Editor::submitDialog() {
 			} else {
 				message_ = "Section has no file bytes";
 			}
+		} else if (headerPage_ == 0) {
+			// Fields page: Enter has no action (orig).
 		} else if (!gotoSection(sectionsDialogIndex_))
 			message_ = "Section has no file bytes";
 		break;
@@ -7950,6 +8181,8 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			n = executable_.resourceStrings.size();
 		} else if (headerPage_ == 8) {
 			n = executable_.relocations.size();
+		} else if (headerPage_ == 11) {
+			n = executable_.elfPrograms.size();
 		} else if (executable_.format == ExecutableFormat::Elf) {
 			std::string filter = lowerAscii(exportFilter_);
 			for (const SymbolInfo& sym : executable_.symbols)
@@ -8034,6 +8267,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				exportSort_ = 2;
 			else if (headerPage_ == 6)
 				resourceSort_ = 2; // bySize
+			else if (executable_.format == ExecutableFormat::Elf &&
+				headerPage_ != 11) {
+				headerPage_ = 11; // PrgTbl
+				sectionsDialogIndex_ = 0;
+			}
 			return;
 		case Key::F5:
 			closeDialog();
@@ -8191,7 +8429,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		// F5 Entry, F6 Sections, F7 Import, F8 OldHdr, F9 Export,
 		// F10 Quit, F11 Hem, F12 Resour. Esc returns to the editor;
 		// Enter jumps to the selected section.
-		size_t count = executable_.sections.size();
+		size_t count = headerPage_ == 0 ? 0
+			: executable_.format == ExecutableFormat::Elf &&
+				headerPage_ == 1
+			? executable_.elfSections.size()
+			: executable_.sections.size();
 		bool isMz = executable_.format == ExecutableFormat::Mz;
 		auto mzJump = [&](size_t target) {
 			closeDialog();
@@ -8285,8 +8527,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			}
 			if (headerPage_ == 1) {
-				sectionsShowOffset_ = false; // RVA mode
-				displayVa_ = true;
+				if (executable_.format ==
+					ExecutableFormat::Pecoff) {
+					sectionsShowOffset_ = false; // RVA mode
+					displayVa_ = true;
+				}
 				return;
 			}
 			closeDialog();
@@ -8374,6 +8619,12 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				openEntryEditor(0, at, true);
 				return;
 			}
+			if (headerPage_ == 0 &&
+				executable_.format == ExecutableFormat::Elf) {
+				headerPage_ = 11; // PrgTbl
+				sectionsDialogIndex_ = 0;
+				return;
+			}
 			break;
 		case Key::F6:
 			if (event.alt && headerPage_ == 0 &&
@@ -8414,9 +8665,23 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 					message_ = "No new executable header";
 				return;
 			}
-			if (headerPage_ == 0)
+			if (headerPage_ == 0) {
 				headerPage_ = 1;
-			else if (headerPage_ == 1) {
+				if (executable_.format ==
+					ExecutableFormat::Elf)
+					sectionsDialogIndex_ = 0;
+			} else if (headerPage_ == 1 &&
+				executable_.format == ExecutableFormat::Elf) {
+				// GoLink: select the section this one's
+				// sh_link points at.
+				if (sectionsDialogIndex_ <
+					executable_.elfSections.size()) {
+					size_t link = executable_.elfSections[
+						sectionsDialogIndex_].link;
+					if (link < executable_.elfSections.size())
+						sectionsDialogIndex_ = link;
+				}
+			} else if (headerPage_ == 1) {
 				sectionsShowOffset_ = true; // Offset mode
 				displayVa_ = false;
 			} else
@@ -8429,6 +8694,18 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			}
 			if (headerPage_ == 1) {
+				if (executable_.format == ExecutableFormat::Elf) {
+					// GoInfo: select the section this
+					// one's sh_info points at, if any.
+					if (sectionsDialogIndex_ <
+						executable_.elfSections.size()) {
+						size_t info = executable_.elfSections[
+							sectionsDialogIndex_].info;
+						if (info < executable_.elfSections.size())
+							sectionsDialogIndex_ = info;
+					}
+					return;
+				}
 				// Clear: zero the selected section entry
 				// (in memory until Update).
 				if (executable_.format == ExecutableFormat::Pecoff) {
@@ -8607,9 +8884,12 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			if (headerPage_ == 1) {
 				// Up: page up in the section table.
 				size_t n = executable_.format ==
-					ExecutableFormat::Pecoff
+						ExecutableFormat::Pecoff
 					? peSectionEntries().size()
-					: executable_.sections.size();
+					: executable_.format ==
+						ExecutableFormat::Elf
+						? executable_.elfSections.size()
+						: executable_.sections.size();
 				size_t page = std::max<size_t>(
 					1, static_cast<size_t>(visibleRows_));
 				(void)n;
@@ -8658,9 +8938,12 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			if (headerPage_ == 1) {
 				// Down: page down in the section table.
 				size_t n = executable_.format ==
-					ExecutableFormat::Pecoff
+						ExecutableFormat::Pecoff
 					? peSectionEntries().size()
-					: executable_.sections.size();
+					: executable_.format ==
+						ExecutableFormat::Elf
+						? executable_.elfSections.size()
+						: executable_.sections.size();
 				size_t page = std::max<size_t>(
 					1, static_cast<size_t>(visibleRows_));
 				if (n)

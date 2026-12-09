@@ -165,7 +165,7 @@ public:
 	bool inResourceTable() const {
 		return dialog_ == Dialog::Sections && headerPage_ == 6;
 	}
-	int resourceSort() const { return resourceSort_; } // 0 type, 1 offset, 2 size
+	int resourceSort() const { return resourceSort_; } // 0 type, 1 offset, 2 size, 3 directory
 	bool resourceShowOffset() const { return resourceShowOffset_; }
 	bool importDllsOnly() const { return importDllsOnly_; }
 	int importSort() const { return importSort_; } // 0 ord, 1 name, 2 dll
@@ -682,7 +682,7 @@ private:
 	int importSort_ = 0;
 	bool importDelayOnly_ = false; // import page F8: delay imports only
 	int exportSort_ = 0; // export page: 0 ordinal, 1 offset, 2 name
-	int resourceSort_ = 0; // resource page: 0 type, 1 offset, 2 size
+	int resourceSort_ = 3; // resource page: 0 type, 1 offset, 2 size, 3 directory (Hiew opens in directory order)
 	bool resourceShowOffset_ = true; // resource page Tab toggle: file offset vs VA
 	std::string importFilter_; // import page F9/F10 name/DLL filter
 	bool importFilterDll_ = false; // filter applies to DLL when true

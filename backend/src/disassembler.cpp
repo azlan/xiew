@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <vector>
 #include <cstdio>
 #include <cstring>
 
@@ -163,118 +164,222 @@ bool isBranchMnemonic(const std::string& m) {
 }
 
 // Reformat Capstone x86 operand text to Hiew's code-view style
-// (verified against hiew32.exe live): drop "byte ptr"-style size
-// words, no spaces after commas or around +/- in memory operands,
-// immediates in bare uppercase hex (no 0x) with a leading zero on
-// full-width 32-bit values (8 digits -> 9), and direct branch
-// targets dotted (".0004000C5"). ARM operands keep Capstone text.
-std::string formatHiewOperands(DisasmArch arch,
-	const std::string& mnemonic, const std::string& ops) {
-	if (arch != DisasmArch::X86 || ops.empty())
-		return ops;
-	std::string s = ops;
-	// Drop "<size> ptr " size words.
-	{
-		size_t pos = 0;
-		while ((pos = s.find(" ptr ", pos)) != std::string::npos) {
-			size_t b = pos;
-			while (b > 0 && std::isalpha(
-				static_cast<unsigned char>(s[b - 1])))
-				--b;
-			std::string w = s.substr(b, pos - b);
-			if (w == "byte" || w == "word" || w == "dword"
-				|| w == "qword" || w == "tbyte"
-				|| w == "xmmword" || w == "ymmword"
-				|| w == "zmmword") {
-				s.erase(b, pos + 5 - b);
-				pos = b;
-			} else {
-				pos += 5;
+// (all verified against hiew32.exe live): memory components each
+// in brackets ("[eax][ecx]*4[010]"), a size letter ("d,[eax]")
+// before a first-operand sized memory operand, numbers in bare
+// uppercase hex where magnitudes <= 9 print minimal and larger
+// values zero-pad to field-width+1 digits (byte fields -> 3,
+// 32-bit fields -> 9), direct branch targets dotted VAs
+// (".00000001`400A33F8" for 64-bit, ".0004000C5" otherwise), and
+// RIP-relative brackets kept as "[rip+<hex>]" for the editor's
+// name resolution (it substitutes the absolute target or a name).
+// ARM operands keep Capstone text.
+
+std::string trimSpaces(const std::string& s) {
+	size_t b = s.find_first_not_of(" \t");
+	if (b == std::string::npos)
+		return std::string();
+	size_t e = s.find_last_not_of(" \t");
+	return s.substr(b, e - b + 1);
+}
+
+uint64_t parseHexValue(const std::string& digits) {
+	uint64_t v = 0;
+	for (char c : digits) {
+		int d;
+		if (c >= '0' && c <= '9')
+			d = c - '0';
+		else if (c >= 'a' && c <= 'f')
+			d = c - 'a' + 10;
+		else if (c >= 'A' && c <= 'F')
+			d = c - 'A' + 10;
+		else
+			break;
+		v = v * 16 + static_cast<uint64_t>(d);
+	}
+	return v;
+}
+
+std::string hexUpperValue(uint64_t v) {
+	char buf[24];
+	std::snprintf(buf, sizeof(buf), "%llX",
+		static_cast<unsigned long long>(v));
+	return buf;
+}
+
+std::string padHexValue(uint64_t v, size_t width) {
+	std::string h = hexUpperValue(v);
+	if (h.size() < width)
+		return std::string(width - h.size(), '0') + h;
+	return h;
+}
+
+// Hiew numeric padding: magnitudes <= 9 print as a single digit;
+// larger values zero-pad to (field width + 1) digits. The field
+// tier comes from Capstone's raw digit count: 1-2 digits mean a
+// byte field (pad to 3), 3+ digits a 32-bit field (pad to 9).
+std::string formatMagnitude(uint64_t v, size_t rawDigits) {
+	if (v <= 9)
+		return hexUpperValue(v);
+	return padHexValue(v, rawDigits >= 3 ? 9 : 3);
+}
+
+// Absolute VA the way Hiew prints branch targets: 64-bit values
+// as hi`lo, everything else zero-padded to 9 digits.
+std::string formatVaValue(uint64_t v) {
+	if (v >= 0x100000000ull) {
+		char buf[40];
+		std::snprintf(buf, sizeof(buf), "%08llX`%08llX",
+			static_cast<unsigned long long>(v >> 32),
+			static_cast<unsigned long long>(v & 0xFFFFFFFFull));
+		return buf;
+	}
+	return padHexValue(v, 9);
+}
+
+bool isHexNumberToken(const std::string& t, std::string* digits) {
+	std::string d = t;
+	bool prefixed = d.size() > 2 && d[0] == '0'
+		&& (d[1] == 'x' || d[1] == 'X');
+	if (prefixed)
+		d = d.substr(2);
+	// Capstone prints small hex letter values bare ("0xf");
+	// unprefixed tokens must start with a digit to be numbers
+	// (register names start with a letter).
+	if (d.empty() || (!prefixed && !std::isdigit(
+		static_cast<unsigned char>(d[0]))))
+		return false;
+	for (char c : d)
+		if (!std::isxdigit(static_cast<unsigned char>(c)))
+			return false;
+	if (digits)
+		*digits = d;
+	return true;
+}
+
+// Format one "[...]" memory operand's inner text. RIP-relative
+// forms stay in the internal "[rip+<hex>]" shape for the editor.
+std::string formatBracketInner(const std::string& inner) {
+	std::string t = trimSpaces(inner);
+	if (t.compare(0, 3, "rip") == 0) {
+		size_t i = 3;
+		while (i < t.size() && (t[i] == ' ' || t[i] == '\t'))
+			++i;
+		if (i >= t.size())
+			return "[rip]";
+		if (t[i] == '+' || t[i] == '-') {
+			char sign = t[i++];
+			while (i < t.size() && (t[i] == ' ' || t[i] == '\t'))
+				++i;
+			if (i + 1 < t.size() && t[i] == '0'
+				&& (t[i + 1] == 'x' || t[i + 1] == 'X'))
+				i += 2;
+			std::string digits;
+			for (; i < t.size(); ++i) {
+				if (!std::isxdigit(static_cast<unsigned char>(
+					t[i])))
+					break;
+				digits += static_cast<char>(std::toupper(
+					static_cast<unsigned char>(t[i])));
 			}
+			return std::string("[rip") + sign + digits + "]";
 		}
 	}
-	// Direct branch target = operands start with a 0x token.
-	size_t first = s.find_first_not_of(" \t");
-	bool directBranch = isBranchMnemonic(mnemonic)
-		&& first != std::string::npos
-		&& s.compare(first, 2, "0x") == 0;
-	std::string out;
-	out.reserve(s.size() + 4);
-	int depth = 0;
-	for (size_t i = 0; i < s.size();) {
-		char c = s[i];
-		if (c == '[') {
-			++depth;
-			out += c;
-			++i;
-			continue;
-		}
-		if (c == ']') {
-			if (depth > 0)
-				--depth;
-			out += c;
-			++i;
-			continue;
-		}
-		if (c == '0' && i + 2 < s.size()
-			&& (s[i + 1] == 'x' || s[i + 1] == 'X')
-			&& (i == 0 || s[i - 1] == ' ' || s[i - 1] == ','
-				|| s[i - 1] == '[' || s[i - 1] == '+'
-				|| s[i - 1] == '-' || s[i - 1] == '*')) {
-			size_t j = i + 2;
-			while (j < s.size() && std::isxdigit(
-				static_cast<unsigned char>(s[j])))
-				++j;
-			if (j > i + 2) {
-				std::string digits = s.substr(i + 2, j - i - 2);
-				for (char& d : digits)
-					d = static_cast<char>(std::toupper(
-						static_cast<unsigned char>(d)));
-				if (directBranch && i == first) {
-					std::string t = digits.size() < 8
-						? std::string(8 - digits.size(), '0')
-							+ digits
-						: digits;
-					if (t.size() == 8)
-						t = "0" + t;
-					out += "." + t;
-				} else if (digits.size() >= 7
-					&& digits.size() <= 8) {
-					// Full-width immediates: pad to 8
-					// digits with a leading zero (9 total).
-					std::string t = digits.size() < 8
-						? std::string(8 - digits.size(), '0')
-							+ digits
-						: digits;
-					out += "0" + t;
-				} else {
-					out += digits;
-				}
-				i = j;
-				continue;
+	// Split into signed terms at '+'/'-'.
+	struct Term {
+		char sign;
+		std::string text;
+	};
+	std::vector<Term> terms;
+	{
+		char sign = '+';
+		std::string cur;
+		auto flush = [&]() {
+			std::string tt = trimSpaces(cur);
+			if (!tt.empty())
+				terms.push_back({ sign, tt });
+			cur.clear();
+		};
+		for (char c : t) {
+			if (c == '+' || c == '-') {
+				flush();
+				sign = c;
+			} else {
+				cur += c;
 			}
 		}
-		if (c == ',') {
-			out += c;
-			++i;
-			while (i < s.size() && s[i] == ' ')
-				++i;
+		flush();
+	}
+	std::string out;
+	for (const Term& term : terms) {
+		size_t star = term.text.find('*');
+		if (star != std::string::npos) {
+			std::string reg = trimSpaces(
+				term.text.substr(0, star));
+			std::string scale = trimSpaces(
+				term.text.substr(star + 1));
+			out += "[" + reg + "]";
+			if (scale != "1")
+				out += "*" + scale;
 			continue;
 		}
-		if (depth > 0 && (c == '+' || c == '-')) {
-			out += c;
-			++i;
-			while (i < s.size() && s[i] == ' ')
-				++i;
-			continue;
+		std::string digits;
+		if (isHexNumberToken(term.text, &digits)) {
+			uint64_t v = parseHexValue(digits);
+			out += "[";
+			if (term.sign == '-')
+				out += "-";
+			out += formatMagnitude(v, digits.size());
+			out += "]";
+		} else {
+			out += "[" + term.text + "]";
 		}
-		if (depth > 0 && c == ' ') {
-			// Drop spaces before +/- (after-operator handled
-			// above; this covers "rip + 0x.." spacing).
-			size_t j = i;
-			while (j < s.size() && s[j] == ' ')
+	}
+	return out;
+}
+
+// Format a non-memory operand (register/immediate): bare hex
+// with Hiew's padding rule; a leading '-' before a 0x token is
+// the value's sign (Capstone prints signed immediates that way).
+std::string formatPlainOperand(const std::string& text,
+	bool wordImm = false) {
+	std::string out;
+	out.reserve(text.size() + 4);
+	for (size_t i = 0; i < text.size();) {
+		char c = text[i];
+		if (c == '0' && i + 1 < text.size()
+			&& (text[i + 1] == 'x' || text[i + 1] == 'X')
+			&& (i == 0 || text[i - 1] == ' '
+				|| text[i - 1] == '-')) {
+			size_t j = i + 2;
+			while (j < text.size() && std::isxdigit(
+				static_cast<unsigned char>(text[j])))
 				++j;
-			if (j < s.size() && (s[j] == '+' || s[j] == '-')) {
+			if (j > i + 2) {
+				std::string digits = text.substr(i + 2,
+					j - i - 2);
+				uint64_t v = parseHexValue(digits);
+				bool neg = i > 0 && text[i - 1] == '-'
+					&& !out.empty() && out.back() == '-';
+				if (neg)
+					out.pop_back();
+				if (!neg && digits.size() >= 7
+					&& v >= 0x80000000ull
+					&& v <= 0xFFFFFFFFull) {
+					neg = true;
+					v = 0x100000000ull - v;
+				} else if (!neg && wordImm
+					&& digits.size() == 4
+					&& v >= 0x8000ull && v <= 0xFFFFull) {
+					// 16-bit immediates print signed
+					// ("test cx,-1").
+					neg = true;
+					v = 0x10000ull - v;
+				}
+				if (neg)
+					out += "-";
+				out += formatMagnitude(v,
+					hexUpperValue(v).size());
 				i = j;
 				continue;
 			}
@@ -283,6 +388,366 @@ std::string formatHiewOperands(DisasmArch arch,
 		++i;
 	}
 	return out;
+}
+
+std::string formatHiewOperands(DisasmArch arch,
+	const std::string& mnemonic, const std::string& ops) {
+	if (arch != DisasmArch::X86 || ops.empty())
+		return ops;
+	// Split operands on top-level commas.
+	std::vector<std::string> parts;
+	{
+		int depth = 0;
+		std::string cur;
+		for (char c : ops) {
+			if (c == '[')
+				++depth;
+			else if (c == ']' && depth > 0)
+				--depth;
+			if (c == ',' && depth == 0) {
+				parts.push_back(cur);
+				cur.clear();
+			} else {
+				cur += c;
+			}
+		}
+		parts.push_back(cur);
+	}
+	// A 16-bit register operand makes hex immediates word-sized
+	// (signed print); Capstone's text alone cannot tell imm16
+	// from imm32.
+	bool wordCtx = false;
+	{
+		static const char* kWordRegs[] = {
+			"ax", "cx", "dx", "bx", "sp", "bp", "si", "di",
+			"r8w", "r9w", "r10w", "r11w", "r12w", "r13w",
+			"r14w", "r15w",
+		};
+		for (const std::string& p : parts) {
+			std::string t = trimSpaces(p);
+			for (const char* r : kWordRegs)
+				if (t == r)
+					wordCtx = true;
+		}
+	}
+	std::string out;
+	bool first = true;
+	for (const std::string& part : parts) {
+		std::string t = trimSpaces(part);
+		// Leading size word ("dword ptr "..): dropped, but
+		// remembered as b/w/d/q for a first memory operand.
+		std::string sizeLetter;
+		{
+			size_t w = 0;
+			while (w < t.size() && std::isalpha(
+				static_cast<unsigned char>(t[w])))
+				++w;
+			std::string word = t.substr(0, w);
+			char letter = '\0';
+			if (word == "byte")
+				letter = 'b';
+			else if (word == "word")
+				letter = 'w';
+			else if (word == "dword")
+				letter = 'd';
+			else if (word == "qword")
+				letter = 'q';
+			bool sized = word == "byte" || word == "word"
+				|| word == "dword" || word == "qword"
+				|| word == "tbyte" || word == "xmmword"
+				|| word == "ymmword" || word == "zmmword";
+			if (sized && w < t.size()
+				&& (t[w] == ' ' || t[w] == '\t')) {
+				std::string rest = trimSpaces(t.substr(w));
+				if (rest.compare(0, 3, "ptr") == 0
+					&& (rest.size() == 3
+						|| rest[3] == ' '
+						|| rest[3] == '\t'))
+					rest = trimSpaces(rest.substr(3));
+				sizeLetter = letter ? std::string(1, letter)
+					: std::string();
+				t = rest;
+			}
+		}
+		// Segment override prefix ("fs:").
+		std::string seg;
+		if (t.size() > 2 && t[2] == ':' && std::isalpha(
+			static_cast<unsigned char>(t[0]))
+			&& std::isalpha(static_cast<unsigned char>(t[1]))) {
+			seg = t.substr(0, 3);
+			t = t.substr(3);
+		}
+		std::string operand;
+		std::string digits;
+		if (!t.empty() && t[0] == '[') {
+			size_t e = t.find(']');
+			if (e != std::string::npos) {
+				operand = seg + formatBracketInner(
+					t.substr(1, e - 1));
+				// (Hiew shows no size letter on nop hints.)
+				if (first && !sizeLetter.empty()
+					&& mnemonic != "nop")
+					operand = sizeLetter + "," + operand;
+			} else {
+				operand = seg + t;
+			}
+		} else if (first && mnemonic == "jmpf"
+			&& isHexNumberToken(trimSpaces(t.substr(0,
+				t.find(':'))), &digits)
+			&& t.find(':') != std::string::npos
+			&& isHexNumberToken(trimSpaces(
+				t.substr(t.find(':') + 1)), nullptr)) {
+			// Far absolute: "jmpf 00000:00000".
+			size_t colon = t.find(':');
+			uint64_t sv = parseHexValue(digits);
+			std::string offDigits;
+			isHexNumberToken(trimSpaces(t.substr(colon + 1)),
+				&offDigits);
+			uint64_t ov = parseHexValue(offDigits);
+			char buf[48];
+			std::snprintf(buf, sizeof(buf), "%05llX:%08llX",
+				static_cast<unsigned long long>(sv),
+				static_cast<unsigned long long>(ov));
+			operand = buf;
+		} else if (first && isBranchMnemonic(mnemonic)
+			&& isHexNumberToken(t, &digits)) {
+			// Direct branch target: dotted VA.
+			operand = "." + formatVaValue(
+				parseHexValue(digits));
+		} else {
+			operand = seg + formatPlainOperand(t, wordCtx);
+		}
+		if (!out.empty())
+			out += ",";
+		out += operand;
+		first = false;
+	}
+	return out;
+}
+
+// x86 instruction-length decoder used only when Capstone
+// rejects the bytes: Hiew still consumes the whole sequence
+// (prefixes, opcode, ModRM/SIB/displacement/immediate) as one
+// "#UD" row, so estimate that length here. Best-effort tables;
+// exact for the common invalid forms (bad ModRM reg fields,
+// UD opcodes, mode-invalid opcodes like 0x82 in 64-bit).
+size_t x86InstructionLength(const uint8_t* code, size_t length,
+	int modeBits) {
+	if (!code || length == 0)
+		return 0;
+	bool mode64 = modeBits == 64;
+	bool mode16 = modeBits == 16;
+	bool op66 = false, addr67 = false, rexW = false;
+	size_t i = 0;
+	while (i < length) {
+		uint8_t b = code[i];
+		if (b == 0x66) {
+			op66 = !op66;
+			++i;
+		} else if (b == 0x67) {
+			addr67 = !addr67;
+			++i;
+		} else if (b == 0xF0 || b == 0xF2 || b == 0xF3
+			|| b == 0x2E || b == 0x36 || b == 0x3E
+			|| b == 0x26 || b == 0x64 || b == 0x65) {
+			++i;
+		} else {
+			break;
+		}
+	}
+	if (mode64 && i < length && code[i] >= 0x40 && code[i] <= 0x4F) {
+		rexW = (code[i] & 8) != 0;
+		++i;
+	}
+	int addrSize = addr67 ? (mode64 ? 4 : (mode16 ? 4 : 2))
+		: (mode64 ? 8 : (mode16 ? 2 : 4));
+	int opSize = op66 ? (mode16 ? 4 : 2) : (mode16 ? 2 : 4);
+	auto clampLen = [&](size_t v) {
+		return std::min(v, length);
+	};
+	// Consume a ModRM (+SIB/displacement) at *pos; returns the
+	// new position and the ModRM reg field via *regOut.
+	auto consumeModrm = [&](size_t pos, uint8_t* regOut) {
+		if (pos >= length)
+			return length;
+		uint8_t m = code[pos++];
+		if (regOut)
+			*regOut = static_cast<uint8_t>((m >> 3) & 7);
+		int mod = m >> 6;
+		int rm = m & 7;
+		if (addrSize == 2) {
+			if (mod == 0 && rm == 6)
+				pos += 2;
+			else if (mod == 1)
+				pos += 1;
+			else if (mod == 2)
+				pos += 2;
+		} else if (mod != 3 && rm == 4) {
+			if (pos >= length)
+				return length;
+			uint8_t sib = code[pos++];
+			int base = sib & 7;
+			if (mod == 0 && base == 5)
+				pos += 4;
+			else if (mod == 1)
+				pos += 1;
+			else if (mod == 2)
+				pos += 4;
+		} else if (mod == 0 && rm == 5) {
+			pos += 4;
+		} else if (mod == 1) {
+			pos += 1;
+		} else if (mod == 2) {
+			pos += 4;
+		}
+		return clampLen(pos);
+	};
+	if (i >= length)
+		return length;
+	// VEX (C4/C5) and EVEX (62) prefix forms: prefix bytes,
+	// one opcode byte, then a ModRM.
+	if (code[i] == 0xC4 && (mode64
+		|| (i + 1 < length && (code[i + 1] & 0xC0) == 0xC0))) {
+		i = clampLen(i + 3);
+		if (i >= length)
+			return length;
+		++i;
+		return consumeModrm(i, nullptr);
+	}
+	if (code[i] == 0xC5 && (mode64
+		|| (i + 1 < length && (code[i + 1] & 0xC0) == 0xC0))) {
+		i = clampLen(i + 2);
+		if (i >= length)
+			return length;
+		++i;
+		return consumeModrm(i, nullptr);
+	}
+	if (code[i] == 0x62 && mode64) {
+		i = clampLen(i + 4);
+		if (i >= length)
+			return length;
+		++i;
+		return consumeModrm(i, nullptr);
+	}
+	uint8_t op = code[i++];
+	bool hasModrm = false;
+	int imm = 0;
+	// Immediate size for accumulator-style opcodes (x4/x5 in
+	// the 00-3F rows) and similar no-ModRM forms.
+	auto accImm = [&](uint8_t o) {
+		return (o & 7) <= 5 && (o & 7) >= 4 && o < 0x40;
+	};
+	if (op == 0x0F) {
+		if (i >= length)
+			return length;
+		uint8_t op2 = code[i++];
+		if (op2 == 0x38) {
+			if (i < length)
+				++i;
+			hasModrm = true;
+		} else if (op2 == 0x3A) {
+			if (i < length)
+				++i;
+			hasModrm = true;
+			imm = 1;
+		} else if (op2 >= 0x80 && op2 <= 0x8F) {
+			imm = opSize; // jcc rel
+		} else {
+			bool noModrm = op2 == 0xFF || op2 == 0x0B
+				|| op2 == 0x05 || op2 == 0x07
+				|| op2 == 0x0E || op2 == 0xA2
+				|| op2 == 0xAA
+				|| (op2 >= 0x30 && op2 <= 0x37)
+				|| (op2 >= 0xC8 && op2 <= 0xCF);
+			hasModrm = !noModrm;
+			if (op2 == 0x70 || op2 == 0x71 || op2 == 0x72
+				|| op2 == 0x73 || op2 == 0xA4 || op2 == 0xAC
+				|| op2 == 0xBA || op2 == 0xC2 || op2 == 0xC4
+				|| op2 == 0xC6)
+				imm = 1;
+		}
+	} else if (op < 0x40) {
+		if ((op & 7) <= 3) {
+			hasModrm = true;
+		} else if (accImm(op)) {
+			imm = opSize;
+		}
+	} else if (op >= 0x40 && op <= 0x5F) {
+		// inc/dec (16/32-bit) and push/pop register.
+	} else if (op >= 0x60 && op <= 0x6F) {
+		if (op == 0x63 || op == 0x69 || op == 0x6B
+			|| (op == 0x62 && !mode64)) {
+			hasModrm = true;
+			if (op == 0x69)
+				imm = opSize;
+			else if (op == 0x6B)
+				imm = 1;
+		} else if (op == 0x68) {
+			imm = opSize;
+		} else if (op == 0x6A) {
+			imm = 1;
+		}
+	} else if (op >= 0x70 && op <= 0x7F) {
+		imm = 1;
+	} else if (op >= 0x80 && op <= 0x83) {
+		hasModrm = true;
+		imm = op == 0x81 ? opSize : 1;
+	} else if (op >= 0x84 && op <= 0x8F) {
+		hasModrm = true;
+	} else if (op >= 0x90 && op <= 0x9F) {
+		// xchg/nop/cbw/pushf etc: no ModRM, no immediate.
+	} else if (op >= 0xA0 && op <= 0xA3) {
+		imm = addrSize; // moffs
+	} else if (op == 0xA8 || op == 0xA9) {
+		imm = opSize;
+	} else if (op >= 0xA4 && op <= 0xAF) {
+		// string ops.
+	} else if (op >= 0xB0 && op <= 0xB7) {
+		imm = 1;
+	} else if (op >= 0xB8 && op <= 0xBF) {
+		imm = rexW ? 8 : opSize;
+	} else if (op == 0xC0 || op == 0xC1) {
+		hasModrm = true;
+		imm = 1;
+	} else if (op == 0xC2 || op == 0xCA) {
+		imm = 2;
+	} else if (op == 0xC4 || op == 0xC5 || op == 0xC6
+		|| op == 0xC7) {
+		hasModrm = true;
+		if (op == 0xC6)
+			imm = 1;
+		else if (op == 0xC7)
+			imm = opSize;
+	} else if (op == 0xC8) {
+		imm = 3;
+	} else if (op == 0xCD || op == 0xD4 || op == 0xD5) {
+		imm = 1;
+	} else if (op >= 0xD0 && op <= 0xD3) {
+		hasModrm = true;
+	} else if (op >= 0xD8 && op <= 0xDF) {
+		hasModrm = true; // x87
+	} else if (op >= 0xE0 && op <= 0xE7) {
+		imm = 1;
+	} else if (op == 0xE8 || op == 0xE9) {
+		imm = opSize;
+	} else if (op == 0xEA) {
+		imm = opSize + 2;
+	} else if (op == 0xEB) {
+		imm = 1;
+	} else if (op == 0xF6 || op == 0xF7) {
+		hasModrm = true; // imm added below when reg <= 1
+	} else if (op == 0xFE || op == 0xFF) {
+		hasModrm = true;
+	}
+	uint8_t reg = 0;
+	if (hasModrm)
+		i = consumeModrm(i, &reg);
+	if ((op == 0xF6 && reg <= 1))
+		imm = 1;
+	else if (op == 0xF7 && reg <= 1)
+		imm = opSize;
+	i = clampLen(i + static_cast<size_t>(imm));
+	return std::max<size_t>(i, 1);
 }
 
 } // namespace
@@ -336,22 +801,57 @@ Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
 
 	CsInsn* insns = nullptr;
 	size_t count = api.disasm(handle, code, length, addr, 1, &insns);
-	if (count == 0 || !insns)
+	if (count == 0 || !insns) {
+		// Capstone rejects these bytes but Hiew still
+		// consumes the whole sequence as one #UD row.
+		if (arch == DisasmArch::X86) {
+			Instruction ins;
+			ins.size = x86InstructionLength(code, length,
+				modeBits);
+			if (ins.size == 0)
+				ins.size = 1;
+			ins.mnemonic = "#UD";
+			ins.valid = true;
+			return ins;
+		}
 		return fallback();
+	}
 
 	Instruction instruction;
 	instruction.offset = 0;
 	instruction.size = insns[0].size > 0 ? insns[0].size : 1;
 	instruction.mnemonic = insns[0].mnemonic;
-	// Hiew prints the carry branches as jc/jnc (Capstone: jb/jae)
-	// and the shift as shl (Capstone: sal).
+	if (arch == DisasmArch::X86
+		&& (instruction.mnemonic == "ud0"
+			|| instruction.mnemonic == "ud1"
+			|| instruction.mnemonic == "ud2")) {
+		// Hiew shows every UD opcode as a bare #UD row and
+		// consumes prefixes+opcode only (no ModRM).
+		size_t len = x86InstructionLength(code, length, modeBits);
+		if (len > 0)
+			instruction.size = len;
+		instruction.mnemonic = "#UD";
+		instruction.operands.clear();
+		instruction.valid = true;
+		api.freeInsn(insns, count);
+		return instruction;
+	}
+	// Hiew mnemonic spellings (Capstone: jb/jae/sal/salc/ret/ljmp).
 	if (arch == DisasmArch::X86) {
+		if (instruction.mnemonic.rfind("bnd ", 0) == 0)
+			instruction.mnemonic = instruction.mnemonic.substr(4);
 		if (instruction.mnemonic == "jb")
 			instruction.mnemonic = "jc";
 		else if (instruction.mnemonic == "jae")
 			instruction.mnemonic = "jnc";
 		else if (instruction.mnemonic == "sal")
 			instruction.mnemonic = "shl";
+		else if (instruction.mnemonic == "salc")
+			instruction.mnemonic = "setalc";
+		else if (instruction.mnemonic == "ret")
+			instruction.mnemonic = "retn";
+		else if (instruction.mnemonic == "ljmp")
+			instruction.mnemonic = "jmpf";
 	}
 	instruction.operands = formatHiewOperands(arch,
 		instruction.mnemonic, insns[0].op_str);

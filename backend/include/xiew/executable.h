@@ -95,10 +95,37 @@ struct ExportInfo {
 	std::string forwarder;
 };
 
+// One raw ELF section header (F8 SecTbl page): every entry,
+// including the NULL section, in table order.
+struct ElfSectionInfo {
+	std::string name;
+	uint32_t type = 0; // sh_type
+	uint64_t flags = 0; // sh_flags
+	uint64_t address = 0; // sh_addr
+	uint64_t offset = 0; // sh_offset
+	uint64_t size = 0; // sh_size
+	uint32_t link = 0; // sh_link
+	uint32_t info = 0; // sh_info
+	size_t headerOffset = 0; // file offset of this header entry
+};
+
+// One raw ELF program header (F8 PrgTbl page).
+struct ElfProgramInfo {
+	uint32_t type = 0; // p_type
+	uint32_t flags = 0; // p_flags
+	uint64_t offset = 0; // p_offset
+	uint64_t vaddr = 0; // p_vaddr
+	uint64_t paddr = 0; // p_paddr
+	uint64_t fileSize = 0; // p_filesz
+	uint64_t memSize = 0; // p_memsz
+	size_t headerOffset = 0; // file offset of this header entry
+};
+
 // One PE resource (F8 -> F12 resource list): a leaf of the
 // resource directory tree (type -> name -> language -> data).
 struct ResourceInfo {
 	uint32_t typeId = 0; // RT_* id (1=cursor, 2=bitmap, 6=string, ...)
+	std::string typeName; // named type string (e.g. "TYPELIB", "IMAGE")
 	std::string name; // entry name when nameIsString
 	uint32_t id = 0; // entry id when not nameIsString
 	bool nameIsString = false;
@@ -216,6 +243,9 @@ struct ExecutableInfo {
 	// NLM exit procedure file offset (0 = none); also used as
 	// the F6 Exit target in the F8 dialog.
 	uint64_t exitPoint = 0;
+	// ELF raw section/program header tables (F8 SecTbl/PrgTbl).
+	std::vector<ElfSectionInfo> elfSections;
+	std::vector<ElfProgramInfo> elfPrograms;
 	// ELF symbols from SHT_SYMTAB/DYNSYM sections.
 	std::vector<SymbolInfo> symbols;
 	// ELF DT_NEEDED library names + their string file offsets.

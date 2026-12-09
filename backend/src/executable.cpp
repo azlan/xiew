@@ -211,32 +211,56 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 	info.entryPoint = entry;
 	info.headerOffset = 0;
 	{
+		// Single-column field list (Hiew ELF header page):
+		// 64-bit values shown hi`lo hex.
 		uint16_t version = read32(d, 20, little);
-		auto add = [](std::vector<HeaderField>& cols,
-			const char* label, const std::string& value) {
-			cols.push_back({ label, value });
+		auto add = [&](const char* label, const std::string& value) {
+			info.headerLeft.push_back({ label, value });
 		};
-		std::vector<HeaderField>& L = info.headerLeft;
-		std::vector<HeaderField>& R = info.headerRight;
-		add(L, "Type", type == 2 ? "EXEC" : type == 3 ? "DYN"
-			: type == 1 ? "REL" : "NONE");
-		add(R, "Machine",
-			machine == 62 ? "X86-64" : machine == 3 ? "386"
-			: hexU(machine, 4));
-		add(L, "Version", hexU(version, 8));
-		add(R, "Entry point", hexU(entry, is64 ? 16 : 8));
-		add(L, "Program hdr off", hexU(phoff, is64 ? 16 : 8));
-		add(R, "Section hdr off", hexU(shoff, is64 ? 16 : 8));
-		add(L, "Flags", hexU(is64 ? read32(d, 48, little)
+		auto addr = [&](uint64_t v) {
+			return is64
+				? hexU(v >> 32, 8) + "`" + hexU(v & 0xFFFFFFFFull, 8)
+				: hexU(v, 8);
+		};
+		auto typeName = [](uint16_t t) {
+			switch (t) {
+			case 0: return std::string("None");
+			case 1: return std::string("Relocatable");
+			case 2: return std::string("Executable");
+			case 3: return std::string("Shared object");
+			case 4: return std::string("Core");
+			default: return hexU(t, 4);
+			}
+		};
+		auto machName = [](uint16_t m) {
+			switch (m) {
+			case 3: return std::string("Intel 80386");
+			case 40: return std::string("ARM");
+			case 62: return std::string("x86-64");
+			case 183: return std::string("AArch64");
+			case 243: return std::string("RISC-V");
+			default: return hexU(m, 4);
+			}
+		};
+		add("File class", is64 ? "64-bit" : "32-bit");
+		add("Data encoding", little ? "Little endian" : "Big endian");
+		add("File version", hexU(d[6], 2));
+		add("Type", typeName(type));
+		add("Machine", machName(machine));
+		add("Module version", hexU(version, 8));
+		add("Entry point", addr(entry));
+		add("Flags", hexU(is64 ? read32(d, 48, little)
 			: read32(d, 36, little), 8));
-		add(R, "Header size", hexU(is64 ? read16(d, 52, little)
-			: read16(d, 40, little), 4));
-		add(L, "Phdr size/count",
-			hexU(phentsize, 4) + "/" + hexU(phnum, 4));
-		add(R, "Shdr size/count",
-			hexU(shentsize, 4) + "/" + hexU(shnum, 4));
-		add(L, "Endianness", little ? "Little" : "Big");
-		add(R, "Class", is64 ? "ELF64" : "ELF32");
+		add("Program header table", addr(phoff));
+		add("    entry size", std::to_string(phentsize));
+		add("    entry count", std::to_string(phnum));
+		add("Section header table", addr(shoff));
+		add("    entry size", std::to_string(shentsize));
+		add("    entry count", std::to_string(shnum));
+		add("Size of header", std::to_string(
+			is64 ? read16(d, 52, little) : read16(d, 40, little)));
+		add("String table index", std::to_string(
+			read16(d, is64 ? 62 : 50, little)));
 	}
 
 	// ET_NONE=0, ET_REL=1, ET_EXEC=2, ET_DYN=3 (PIE / shared object).
@@ -268,6 +292,34 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 		}
 		if (minAddr != UINT64_MAX)
 			info.imageBase = minAddr;
+	}
+
+	// Raw program headers (F8 PrgTbl page), in table order.
+	if (phoff && phnum && phentsize) {
+		for (uint32_t i = 0; i < phnum; ++i) {
+			size_t off = phoff + static_cast<size_t>(i) * phentsize;
+			if (!rangeOk(d, off, phentsize))
+				break;
+			ElfProgramInfo p;
+			p.headerOffset = off;
+			p.type = read32(d, off, little);
+			if (is64) {
+				p.flags = read32(d, off + 4, little);
+				p.offset = read64(d, off + 8, little);
+				p.vaddr = read64(d, off + 16, little);
+				p.paddr = read64(d, off + 24, little);
+				p.fileSize = read64(d, off + 32, little);
+				p.memSize = read64(d, off + 40, little);
+			} else {
+				p.offset = read32(d, off + 4, little);
+				p.vaddr = read32(d, off + 8, little);
+				p.paddr = read32(d, off + 12, little);
+				p.fileSize = read32(d, off + 16, little);
+				p.memSize = read32(d, off + 20, little);
+				p.flags = read32(d, off + 24, little);
+			}
+			info.elfPrograms.push_back(p);
+		}
 	}
 
 	// Sections from the section header table; fall back to PT_LOAD
@@ -311,6 +363,31 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 			uint32_t shName = read32(d, off, little);
 			uint32_t shType = is64 ? read32(d, off + 4, little)
 				: read32(d, off + 4, little);
+			{
+				// Raw section header (F8 SecTbl page).
+				ElfSectionInfo es;
+				es.headerOffset = off;
+				es.type = shType;
+				if (strOff && strSize && nameOffValid(strSize, shName))
+					es.name = fixedString(d, strOff + shName,
+						strSize - shName);
+				if (is64) {
+					es.flags = read64(d, off + 8, little);
+					es.address = read64(d, off + 16, little);
+					es.offset = read64(d, off + 24, little);
+					es.size = read64(d, off + 32, little);
+					es.link = read32(d, off + 40, little);
+					es.info = read32(d, off + 44, little);
+				} else {
+					es.flags = read32(d, off + 8, little);
+					es.address = read32(d, off + 12, little);
+					es.offset = read32(d, off + 16, little);
+					es.size = read32(d, off + 20, little);
+					es.link = read32(d, off + 24, little);
+					es.info = read32(d, off + 28, little);
+				}
+				info.elfSections.push_back(std::move(es));
+			}
 			if (shType == 2 || shType == 11) { // SYMTAB / DYNSYM
 				SymTabDesc sd;
 				sd.off = static_cast<size_t>(is64 ? read64(d, off + 24, little)
@@ -1387,10 +1464,10 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 			uint64_t totalEntries = 0, totalBytes = 0;
 			bool resStop = false;
 			std::function<void(uint64_t, int, uint32_t, const std::string&,
-				bool, uint32_t)> walk =
+				bool, uint32_t, const std::string&)> walk =
 				[&](uint64_t relRva, int level, uint32_t typeId,
 					const std::string& resName, bool resNameIsString,
-					uint32_t resId) {
+					uint32_t resId, const std::string& resTypeName) {
 				if (resStop || level > 32)
 					return;
 				if (std::find(visitedDirs.begin(), visitedDirs.end(),
@@ -1439,7 +1516,9 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 							level == 0 ? entryId : typeId,
 							level == 1 ? entryName : resName,
 							level == 1 ? isString : resNameIsString,
-							level == 1 ? entryId : resId);
+							level == 1 ? entryId : resId,
+							level == 0 && isString ? entryName
+								: resTypeName);
 					} else {
 						auto deOff = rvaToOff(baseRva +
 							(offField & 0x7FFFFFFFu));
@@ -1447,6 +1526,8 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 							continue;
 						ResourceInfo ri;
 						ri.typeId = level == 0 ? entryId : typeId;
+						ri.typeName = level == 0 && isString
+							? entryName : resTypeName;
 						if (level == 1) {
 							ri.name = entryName;
 							ri.id = entryId;
@@ -1502,7 +1583,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 					}
 				}
 			};
-			walk(0, 0, 0, std::string(), false, 0);
+			walk(0, 0, 0, std::string(), false, 0, std::string());
 			std::sort(info.resourceStrings.begin(),
 				info.resourceStrings.end(),
 				[](const ResourceStringInfo& a,

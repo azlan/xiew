@@ -854,6 +854,23 @@ int main(int argc, char** argv) {
 		check(va && *va == 0x401000, "ELF offset->VA");
 		auto off = xiew::addressToFileOffset(info, 0x401000);
 		check(off && *off == 0x1000, "ELF VA->offset");
+		check(info.elfSections.size() == 4 &&
+			info.elfSections[0].type == 0 &&
+			info.elfSections[1].name == ".symtab" &&
+			info.elfSections[1].type == 2 &&
+			info.elfSections[1].link == 2 &&
+			info.elfSections[1].offset == 0x190,
+			"ELF raw section headers parsed");
+		check(info.elfPrograms.size() == 2 &&
+			info.elfPrograms[0].type == 1 &&
+			info.elfPrograms[0].flags == 5 &&
+			info.elfPrograms[0].vaddr == 0x401000 &&
+			info.elfPrograms[1].type == 2,
+			"ELF raw program headers parsed");
+		check(!info.headerLeft.empty() &&
+			info.headerLeft[0].label == "File class" &&
+			info.headerRight.empty(),
+			"ELF fields are single-column");
 
 		xiew::Editor elf;
 		elf.setViewport(16, 24);
@@ -875,8 +892,22 @@ int main(int argc, char** argv) {
 		elf.handleKey(key(xiew::Key::F8));
 		check(elf.dialog() == xiew::Dialog::Sections,
 			"F8 opens headers/sections dialog");
-		check(elf.dialogText().find("LOAD0") != std::string::npos,
-			"sections dialog lists segment");
+		check(elf.dialogText().find("File class") != std::string::npos &&
+			elf.dialogText().find("00000000`00401000") !=
+				std::string::npos,
+			"ELF fields page single-column hi`lo");
+		elf.handleKey(key(xiew::Key::F4)); // PrgTbl
+		check(elf.headerPage() == 11 &&
+			elf.dialogText().find("LOAD") != std::string::npos &&
+			elf.dialogText().find("PhysAddr") != std::string::npos,
+			"ELF PrgTbl page");
+		elf.handleKey(key(xiew::Key::F6)); // SecTbl
+		check(elf.headerPage() == 1 &&
+			elf.dialogText().find(".symtab") != std::string::npos &&
+			elf.dialogText().find("SYM") != std::string::npos &&
+			elf.dialogText().find("Offset out") != std::string::npos,
+			"ELF SecTbl page");
+		elf.handleKey(key(xiew::Key::Escape)); // back to fields
 		elf.handleKey(key(xiew::Key::F5));
 		check(elf.cursorOffset() == 0x1000, "F8+F5 jumps to ELF entry");
 		elf.handleKey(key(xiew::Key::Enter));
@@ -950,7 +981,7 @@ int main(int argc, char** argv) {
 		{
 			bool sawRetCaret = false;
 			for (const auto& l : lines) {
-				if (l.offset == 0x205 && l.mnemonic == "ret" &&
+				if (l.offset == 0x205 && l.mnemonic == "retn" &&
 					l.comment.rfind(" -^-^", 0) == 0)
 					sawRetCaret = true;
 			}
@@ -1403,17 +1434,16 @@ int main(int argc, char** argv) {
 			re.handleKey(key(xiew::Key::F8));
 			re.handleKey(key(xiew::Key::F12));
 			check(re.inResourceTable() && re.headerPage() == 6 &&
-				re.dialogText().find("STRING") != std::string::npos &&
-				re.dialogText().find("MANIFEST") != std::string::npos &&
+				re.dialogText().find("String") != std::string::npos &&
+				re.dialogText().find("Manifest") != std::string::npos &&
+				re.dialogText().find("Size|") != std::string::npos &&
 				re.dialogKeyBar()[1].label == "byType" &&
 				re.dialogKeyBar()[8].label == "Store",
 				"F8 F12 opens resource list");
-			bool offsetShown =
-				re.dialogText().find("000004E0") != std::string::npos;
 			re.handleKey(key(xiew::Key::Tab));
-			check(offsetShown && re.resourceShowOffset() == false &&
-				re.dialogText().find("0x1400012E0") != std::string::npos,
-				"resources Tab toggles offset/VA");
+			check(re.resourceShowOffset() == false &&
+				re.dialogText().find("String") != std::string::npos,
+				"resources Tab toggles offset/VA state");
 			re.handleKey(key(xiew::Key::Enter));
 			check(re.cursorOffset() == 0x4E0,
 				"resource Enter jumps to data");
@@ -1792,6 +1822,43 @@ int main(int argc, char** argv) {
 				check(badIns.mnemonic == "#UD" &&
 					badIns.size == 4,
 					"ARM invalid word is 4-byte #UD");
+			}
+			// x86 Hiew operand formatting + #UD lengths
+			// (verified against hiew32.exe live).
+			{
+				xiew::Disassembler dis;
+				if (dis.available()) {
+				auto dec32 = [&](std::initializer_list<uint8_t> b) {
+					return dis.decodeArch(b.begin(),
+						b.size(), 0, xiew::DisasmArch::X86,
+						32, false);
+				};
+				auto badFF = dec32({ 0xFF, 0xFF, 0x90 });
+				check(badFF.mnemonic == "#UD" &&
+					badFF.size == 2,
+					"x86 FF FF is 2-byte #UD");
+				auto bad0F = dec32({ 0x0F, 0xFF, 0x90 });
+				check(bad0F.mnemonic == "#UD" &&
+					bad0F.size == 2,
+					"x86 0F FF is 2-byte #UD");
+				auto sib = dec32({ 0x8B, 0x04, 0x08 });
+				check(sib.operands == "eax,[eax][ecx]",
+					"SIB renders [base][index]");
+				auto sibDisp = dec32({ 0x8B, 0x84, 0x08,
+					0x00, 0x10, 0x00, 0x00 });
+				check(sibDisp.operands ==
+					"eax,[eax][ecx][000001000]",
+					"SIB+disp32 brackets");
+				auto imm8 = dec32({ 0x83, 0xC0, 0x10 });
+				check(imm8.operands == "eax,010",
+					"imm8 pads to 3 digits");
+				auto pushMem = dec32({ 0xFF, 0x30 });
+				check(pushMem.operands == "d,[eax]",
+					"first mem operand size letter");
+				auto salc = dec32({ 0xD6 });
+				check(salc.mnemonic == "setalc",
+					"D6 is setalc");
+				}
 			}
 			arm.handleKey(sf1); // ARM -> x86 (toggle, size kept)
 			check(arm.disasmArch() == 0 &&

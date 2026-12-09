@@ -226,8 +226,10 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   header fields. Resources: directory tree flattened with
   pefile guards (depth/count/total-size caps, cycle-safe) into
   `resources`; RT_STRING blocks decoded to `resourceStrings`.
-  F8: F12 Resour page (byType/byOffs/bySize, Tab offset/VA
-  toggle, Enter jump, F9 Store via prompt), Alt+F6 string-table
+  F8: F12 Resour page (`Type | Size | ID | Name` columns —
+  ID is the full language id, named types show as-is truncated
+  to 12 chars; opens in directory order, F2 byType/F3 byOffs/
+  F4 bySize resort, Enter jump, F9 Store via prompt), Alt+F6 string-table
   page, Alt+F2 GoOvr overlay jump on the fields page. Base
   relocations (directory 5; ABSOLUTE padding skipped, block/entry
   caps, directory-clamped) into `relocations` and the load-config
@@ -452,7 +454,12 @@ until F3. Stray keystrokes must never corrupt bytes.
 - F8 header dialog pages: fields (0), sections (F6 → page 1), PE
   imports (F7 → page 2, sort F3/F4/F5, DLLs-only toggle F7),
   exports/TLS/needed/Resour/String (3–7), relocations+load-config
-  (Alt+F11 → page 8; xiew-only, Hiew has no such page). Inside
+  (Alt+F11 → page 8; xiew-only, Hiew has no such page). ELF F8:
+  single-column fields page, SecTbl page 1 (`Num Name Type Flg
+  VirtAddr Offset`, flags X.A.W, `Offset out` footer, F6 GoLink/
+  F7 GoInfo select the linked/info section) and PrgTbl page 11
+  (`Num Type Flg Offset VirtAddr PhysAddr`, flags R.W.X; F4 from
+  the fields/symbol pages). Inside
   F8: `F5` = entry point jump (the `F8`+`F5` idiom), `F3` = edit
   header bytes, `Enter` jumps to the selected section start / import
   lookup-table (ILT) entry (not the hint/name string),
@@ -519,8 +526,16 @@ until F3. Stray keystrokes must never corrupt bytes.
   `keybd_event` F-keys/arrows don't reach the console app, use
   SendInput scancodes; the file is a CUI binary needing
   `CREATE_NEW_CONSOLE`): x86 operands are Hiew-formatted by the
-  disassembler (no `ptr` words, bare uppercase hex, dotted VA
-  targets, `jc`/`jnc`); external branches annotate `--X`;
+  disassembler (memory components bracketed separately —
+  `[eax][ecx]*4[010]`; size letter `b/w/d/q,` before a first
+  sized memory operand; magnitudes ≤9 minimal, larger padded
+  to field-width+1 digits; RIP-relative shown as the absolute
+  target `[00000001\`40431C68]` or a name; dotted VA targets
+  with hi\`lo form for 64-bit; aliases `jc`/`jnc`, `shl`,
+  `setalc`, `retn`, `jmpf`, `bnd` dropped); Capstone-rejected
+  bytes become `#UD` rows sized by a built-in x86 length
+  decoder, and 0x90/0xCC runs pack into ≤15-byte `nop`/`int 3`
+  rows; external branches annotate `--X`;
   header-region VAs map 1:1 in `addressToFileOffset`; imm32s get
   `;'str'` comments. PercentBar is on the left (`Bar=Left`);
   plain F4 is a no-op; top bar shows `aXX` + format only in Code
