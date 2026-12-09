@@ -335,7 +335,7 @@ Layout computeLayout(const App& app) {
 	int rulerH = 0;
 	// A few px of air between the top bar and the first row
 	// (the original has a small gap; rows used to touch it).
-	layout.firstRowY = top + rulerH + scaledPx(app, 6);
+	layout.firstRowY = top + rulerH + scaledPx(app, 4);
 	int editBottom = app.height - scaledPx(app, kStatusH);
 	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
 	float cellW = app.cellW > 0 ? app.cellW : 11.0f;
