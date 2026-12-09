@@ -16,6 +16,14 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
 
+if(MSVC)
+	# Static CRT (/MT, /MTd in Debug) so xiew.exe and the test run
+	# without the Visual C++ redistributable, matching the MinGW
+	# -static link used for the other Windows targets.
+	set(CMAKE_MSVC_RUNTIME_LIBRARY
+		"MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 if(NOT WIN32)
 # ---------------------------------------------------------------------------
 # Dependencies (Wayland frontend only; the Win32 frontend needs none)
@@ -111,7 +119,9 @@ add_library(xiew_backend STATIC
 	backend/src/editor.cpp
 	backend/src/executable.cpp)
 target_include_directories(xiew_backend PUBLIC backend/include)
-target_compile_options(xiew_backend PRIVATE -Wall -Wextra)
+target_compile_options(xiew_backend PRIVATE
+	$<$<CXX_COMPILER_ID:MSVC>:/W4>
+	$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>)
 if(WIN32)
 	# Target Windows XP (NT 5.1): headers expose only XP APIs, so
 	# anything newer fails to compile here instead of failing to
@@ -140,7 +150,9 @@ if(WIN32)
 	elseif(MSVC)
 		target_link_options(xiew PRIVATE /SUBSYSTEM:WINDOWS,5.01)
 	endif()
-	target_compile_options(xiew PRIVATE -Wall -Wextra)
+	target_compile_options(xiew PRIVATE
+		$<$<CXX_COMPILER_ID:MSVC>:/W4>
+		$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>)
 else()
 	add_executable(xiew gui/wayland/main.cpp)
 	target_link_libraries(xiew PRIVATE xiew_backend wlgui)
@@ -161,7 +173,9 @@ endif()
 enable_testing()
 add_executable(xiew_backend_test tests/backend_test.cpp)
 target_link_libraries(xiew_backend_test PRIVATE xiew_backend)
-target_compile_options(xiew_backend_test PRIVATE -Wall -Wextra)
+target_compile_options(xiew_backend_test PRIVATE
+	$<$<CXX_COMPILER_ID:MSVC>:/W4>
+	$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>)
 if(WIN32)
 	target_compile_definitions(xiew_backend_test PRIVATE
 		_WIN32_WINNT=0x0501 WINVER=0x0501)

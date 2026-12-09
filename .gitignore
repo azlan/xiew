@@ -1,4 +1,5 @@
 build/
+build-msvc/
 build-win/
 build-win32/
 *.bin
