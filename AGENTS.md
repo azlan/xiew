@@ -412,15 +412,24 @@ until F3. Stray keystrokes must never corrupt bytes.
   Edit-mode F4/F5/F6 enter BitsEdit (bit cursor, F2 invert, F3
   restore original bit, F9 leave bits mode, Backspace restore
   previous bit) — typing is always byte-wise.
-- Assembler/Crypt/macros: CodeEdit Enter/F2 (or typing in asm focus)
-  opens the Assembler dialog (F2 opcode size, F4 command-select by
-  mnemonic prefix; Enter assembles at the cursor, and from search
-  context Enter searches instead); `Alt+F3`/edit `F7` opens Crypt
-  (program list editor: Enter edit line, Ins insert, Del delete,
-  +/− move IP, F2 size, F3 direction, F4 clear, F5 clear registers,
-  F6 next error, F7 apply, F9/F10 store/load, F11 trace one command);
+- Assembler/Crypt/macros: CodeEdit Tab/Enter/F2 (or typing in asm
+  focus) opens the Assembler dialog with the current instruction
+  prefilled-and-selected (first typed char replaces it; F2 opcode
+  size, F4 command-select by mnemonic prefix; Enter assembles at
+  the cursor, and from search context Enter searches instead);
+  edit `F7` opens Crypt (grey panel: `[ Size/Dir ]` header,
+  program lines, rax..r15 dump at right; Enter edit line, Ins
+  insert, Del delete, +/− move IP, F2 size, F3 direction, F4
+  clear, F5 clear registers, F6 next error, F7 apply/exit,
+  F9/F10 store/load, F11 trace one command). Read-mode `Alt+F3`
+  is CryBlk (apply the crypt program to the marked block, no
+  editor; no block = no-op); edit-mode `Alt+F3`/`Alt+F4` edit the
+  dword/qword under the cursor as a hex value (prefilled,
+  first-typed-char replaces, writes LE + advances).
   `Ctrl+.` records Macro0, `Ctrl+0..8` plays, `Ctrl+-` opens the
-  macro manager (rename/delay/FailSr/loop/store/load/reorder).
+  macro manager (`# LS Keys Delay(ms) Name` list; Macro0 defaults
+  FailSr on + 400 ms delay; rename/delay/FailSr/loop/store/load/
+  reorder; bar F2 "From0" copies Macro0).
 - Blocks: `*` sets the shared selection anchor (same anchor as
   Shift-selection, so rendering/`Ctrl+C` are shared); `Ctrl+*`
   extends to the whole file, `Alt+*` resizes the start to the
@@ -658,13 +667,14 @@ record. Remaining work, roughly in suggested order:
   MSVC-focused changes (Fedora 45 `mingw32-gcc-c++` 16.2.1: PE32,
   subsystem 5.01, XP import audit clean, Wine backend test and GUI
   smoke pass with the 32-bit `capstone.dll` beside the exes).
-- Live-check the TLS page contents (find a PE with real TLS
-  callbacks; SysWOW64 kernel32's is empty) and audit F8/dialog
-  bottom-bar placeholders against the original (wire
-  `handleDialogKey`, `dialogKeyBar()`, and tests together).
-- Live-compare edit-mode Code view, the Crypt editor, and the
-  Macro manager vs hiew32 (implemented from hiew.txt, not yet
-  screenshot-checked).
+- Audit F8/dialog bottom-bar placeholders against the original
+  (wire `handleDialogKey`, `dialogKeyBar()`, and tests together).
+  (TLS page live-checked and fixed: inset list, single-callback
+  direct Code jump, none = silent no-op. Edit-mode Code, Crypt
+  and Macro manager live-compared and fixed: Tab opens the
+  assembler prefilled-selected, Alt+F3 = CryBlk/Dword gating,
+  Crypt grey panel with register dump, Macro `# LS Keys
+  Delay(ms) Name` list with Macro0 defaults FailSr on + 400 ms.)
 - Real-world ELF comparison (only synthetic fixtures so far);
   16-bit disassembly operand formatting (disp16 padding);
   Mach-O/NE/LE/LX/NLM pages live-check if sample files appear.

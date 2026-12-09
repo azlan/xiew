@@ -40,6 +40,7 @@ enum class Dialog {
 	Files,
 	FileFilter,
 	XorValue,
+	ValueEdit,
 	FillBlock,
 	ReadBlock,
 	InsertBytes,
@@ -431,6 +432,7 @@ private:
 	bool findCodeRef(bool fromCursor);
 	bool followOffsetAtCursor(); // Shift+F9
 	void applyXor(const std::string& input);
+	std::string valueEditPrefill() const;
 	void applyFill(const std::string& input);
 	void applyReadBlock(const std::string& path);
 	void applyInsertBytes(const std::string& input);
@@ -620,6 +622,7 @@ private:
 	int xlatChartFg_ = 15; // chart foreground colour index (DOS palette)
 	int xlatChartBg_ = 1; // chart background colour index
 	int asmContext_ = 0; // Assembler dialog: 0 = assemble at cursor, 1 = search
+	bool asmReplaceAll_ = false; // assembler prefill selected: first char replaces it
 	bool searchFailed_ = false; // set by runSearch miss (macro FailSr)
 	// Crypt dialog state (program lines are plain text, parsed on apply).
 	std::vector<std::string> cryptProgram_;
@@ -628,6 +631,7 @@ private:
 	int cryptSize_ = 1; // unit size bytes: 1/2/4/8 (F2)
 	bool cryptForward_ = true; // F3 direction
 	bool cryptFileStore_ = true; // CryptFile dialog mode
+	int valueEditBytes_ = 4; // ValueEdit dialog: 4 = Dword, 8 = Qword
 	uint64_t cryptRegs_[16] = {};
 	// Keyboard macros (9 slots; slot 0 is the recording target).
 	Macro macros_[9];

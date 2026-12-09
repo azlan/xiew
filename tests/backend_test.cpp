@@ -2926,7 +2926,15 @@ int main(int argc, char** argv) {
 		xiew::KeyEvent af3 = key(xiew::Key::F3);
 		af3.alt = true;
 		cy.handleKey(af3);
-		check(cy.dialog() == xiew::Dialog::Crypt, "Alt+F3 opens Crypt");
+		// Read-mode Alt+F3 is CryBlk: with an empty program
+		// it applies nothing and opens no editor (verified
+		// live vs hiew32). The editor opens via edit-mode F7.
+		check(cy.dialog() == xiew::Dialog::None,
+			"Alt+F3 CryBlk in read mode opens no editor");
+		cy.handleKey(key(xiew::Key::F3)); // enter edit mode
+		cy.handleKey(key(xiew::Key::F7)); // Crypt editor
+		check(cy.dialog() == xiew::Dialog::Crypt,
+			"edit-mode F7 opens Crypt");
 		cy.handleKey(key(xiew::Key::Enter)); // edit first line
 		for (char c2 : std::string("mov al, cl"))
 			cy.handleKey(ch(static_cast<char32_t>(c2)));
@@ -2942,7 +2950,9 @@ int main(int argc, char** argv) {
 		check(cy.dialog() == xiew::Dialog::Crypt &&
 			fs::exists("crypt.txt", ec), "Crypt F9 stores the program");
 		cy.handleKey(key(xiew::Key::F4)); // Clear
-		check(cy.dialogText().find("(empty") != std::string::npos,
+		check(cy.dialogText().find("mov al, cl") == std::string::npos &&
+			cy.dialogText().find("[ Byte/Forward ]") != std::string::npos &&
+			cy.dialogText().find("rax=00000000`00000000") != std::string::npos,
 			"Crypt F4 clears the program");
 		cy.handleKey(key(xiew::Key::F10)); // Load
 		cy.handleKey(key(xiew::Key::Enter));
@@ -2960,6 +2970,39 @@ int main(int argc, char** argv) {
 			cy.byteAt(2) == 2 && cy.byteAt(3) == 3,
 			"Crypt fills the block 00 01 02 03");
 		fs::remove("crypt.txt", ec);
+	}
+
+	// Alt+F3 Dword edit (edit mode): prompt prefilled with the
+	// dword under the cursor (big-endian hex); typing replaces
+	// it and Enter writes the little-endian value + advances.
+	{
+		xiew::Editor ve;
+		ve.setViewport(16, 24);
+		check(ve.openFile(samplePath), "open file for dword edit");
+		ve.setCursorOffset(0);
+		ve.handleKey(key(xiew::Key::F3)); // edit mode
+		xiew::KeyEvent af3 = key(xiew::Key::F3);
+		af3.alt = true;
+		ve.handleKey(af3);
+		check(ve.dialog() == xiew::Dialog::ValueEdit,
+			"Alt+F3 opens the Dword editor");
+		uint32_t expect = static_cast<uint32_t>(ve.byteAt(0)) |
+			(static_cast<uint32_t>(ve.byteAt(1)) << 8) |
+			(static_cast<uint32_t>(ve.byteAt(2)) << 16) |
+			(static_cast<uint32_t>(ve.byteAt(3)) << 24);
+		char expBuf[16];
+		std::snprintf(expBuf, sizeof(expBuf), "%08X", expect);
+		check(ve.dialogInput() == expBuf,
+			"Dword prompt prefilled with current value");
+		ve.handleKey(ch(U'F'));
+		ve.handleKey(ch(U'F'));
+		ve.handleKey(key(xiew::Key::Enter));
+		check(ve.dialog() == xiew::Dialog::None &&
+			ve.byteAt(0) == 0xFF && ve.byteAt(1) == 0 &&
+			ve.byteAt(2) == 0 && ve.byteAt(3) == 0 &&
+			ve.cursorOffset() == 4,
+			"Dword edit writes value and advances");
+		ve.handleKey(key(xiew::Key::Escape)); // discard session
 	}
 
 	// Keyboard macros: record to Macro0, play with Ctrl+0, FailSr
@@ -2984,6 +3027,10 @@ int main(int argc, char** argv) {
 		xiew::KeyEvent c0 = ch(U'0');
 		c0.ctrl = true;
 		m.handleKey(c0);
+		// Macro0's default delay is 400 ms (verified live),
+		// so playback is timed: pump the tick queue.
+		m.tickMacros(0);
+		m.tickMacros(400);
 		check(m.cursorOffset() == 2, "Ctrl+0 plays Macro0");
 		// Timed playback: set delay=100 via the manager, play,
 		// and drive tickMacros manually.
@@ -3028,7 +3075,8 @@ int main(int argc, char** argv) {
 			m.handleKey(key(xiew::Key::Enter));
 			m.handleKey(key(xiew::Key::Escape));
 		}
-		// Record a failing search into Macro0, enable FailSr.
+		// Record a failing search into Macro0. FailSr is on
+		// by default for Macro0 (verified live: LS ".S").
 		ctrlDot();
 		m.handleKey(key(xiew::Key::F7));
 		for (char c2 : std::string("zzzz"))
@@ -3041,9 +3089,6 @@ int main(int argc, char** argv) {
 		m.handleKey(cMinus);
 		check(m.dialog() == xiew::Dialog::MacroManager,
 			"Ctrl+- opens the macro manager");
-		xiew::KeyEvent af2 = key(xiew::Key::F2);
-		af2.alt = true;
-		m.handleKey(af2); // FailSr on
 		m.handleKey(key(xiew::Key::Escape));
 		m.setCursorOffset(0);
 		m.handleKey(c0);

@@ -1348,6 +1348,10 @@ bool filterMatches(const std::string& name, const std::string& mask) {
 Editor::Editor() {
 	for (int i = 0; i < 9; ++i)
 		macros_[i].name = "Macro" + std::to_string(i);
+	// Hiew defaults (verified live): Macro0 has FailSr on
+	// (LS ".S") and a 400 ms playback delay.
+	macros_[0].failSr = true;
+	macros_[0].delayMs = 400;
 }
 
 std::string Editor::bufferKeyFor(const std::string& path) const {
@@ -1929,6 +1933,7 @@ std::string Editor::dialogTitle() const {
 		? "File history" : filesDir_;
 	case Dialog::FileFilter: return "Filter";
 	case Dialog::XorValue: return "XOR";
+	case Dialog::ValueEdit: return valueEditBytes_ == 8 ? "Qword" : "Dword";
 	case Dialog::FillBlock: return "Fill block";
 	case Dialog::ReadBlock: return "Read block";
 	case Dialog::InsertBytes: return "Insert bytes";
@@ -1999,6 +2004,10 @@ std::string Editor::dialogPrompt() const {
 		return "File mask (e.g. *.txt), Enter=apply, Esc=cancel: ";
 	case Dialog::XorValue:
 		return "XOR value (hex bytes, e.g. FF), Enter=apply: ";
+	case Dialog::ValueEdit:
+		return valueEditBytes_ == 8
+			? "Qword value (hex), Enter=apply: "
+			: "Dword value (hex), Enter=apply: ";
 	case Dialog::FillBlock:
 		return "Fill pattern (hex bytes), Enter=fill: ";
 	case Dialog::ReadBlock:
@@ -3069,43 +3078,67 @@ std::string Editor::dialogText() const {
 		return out;
 	}
 	if (dialog_ == Dialog::Crypt) {
+		// Hiew Crypt panel (verified live): "[ Size/Dir ]"
+		// header, program lines at left (numbered in the
+		// original; ours keeps >/IP markers), register dump
+		// at the right in rax..r15 order as hi`lo values.
 		const char* sizeName = cryptSize_ == 1 ? "Byte"
 			: cryptSize_ == 2 ? "Word"
 			: cryptSize_ == 4 ? "Dword" : "Qword";
-		std::string out = std::string("Size: ") + sizeName
-			+ "  Direction: " + (cryptForward_ ? "Forward" : "Backward")
-			+ "  IP: " + std::to_string(cryptIp_ + 1) + "\n\n";
-		if (cryptProgram_.empty()) {
-			out += "(empty program - Enter to add a command)\n";
-			return out;
+		std::string out = std::string("[ ") + sizeName + "/"
+			+ (cryptForward_ ? "Forward" : "Backward") + " ]\n";
+		static const int kDispReg[16] = {
+			0, 3, 1, 2, 6, 7, 5, 4, 8, 9, 10, 11, 12, 13, 14, 15,
+		};
+		static const char* kDispName[16] = {
+			"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
+			"r8 ", "r9 ", "r10", "r11", "r12", "r13", "r14", "r15",
+		};
+		size_t lines = std::max<size_t>(cryptProgram_.size(), 16);
+		for (size_t i = 0; i < lines; ++i) {
+			std::string left;
+			if (i < cryptProgram_.size()) {
+				char pfx[8];
+				std::snprintf(pfx, sizeof(pfx), "%c%c ",
+					i == cryptSelect_ ? '>' : ' ',
+					i == cryptIp_ ? '*' : ' ');
+				left = pfx + cryptProgram_[i];
+			} else if (cryptProgram_.empty() && i == 0) {
+				left = ">  1";
+			}
+			if (left.size() < 36)
+				left += std::string(36 - left.size(), ' ');
+			char buf[128];
+			if (i < 16) {
+				uint64_t v = cryptRegs_[kDispReg[i]];
+				std::snprintf(buf, sizeof(buf), "%s=%08llX`%08llX",
+					kDispName[i],
+					static_cast<unsigned long long>(v >> 32),
+					static_cast<unsigned long long>(v & 0xFFFFFFFFull));
+			} else {
+				buf[0] = '\0';
+			}
+			out += left + buf + "\n";
 		}
-		for (size_t i = 0; i < cryptProgram_.size(); ++i) {
-			char buf[512];
-			std::snprintf(buf, sizeof(buf), "%c%c %s\n",
-				i == cryptSelect_ ? '>' : ' ',
-				i == cryptIp_ ? '*' : ' ',
-				cryptProgram_[i].empty() ? "(empty)"
-					: cryptProgram_[i].c_str());
-			out += buf;
-		}
-		out += "\nEnter edit, Ins insert, Del delete, F7 apply, Esc close";
 		return out;
 	}
 	if (dialog_ == Dialog::MacroManager) {
-		std::string out;
+		// Hiew macro list (verified live): "# LS Keys
+		// Delay(ms) Name" — LS flags are L (loop, Alt+F1)
+		// and S (fail-on-search-fail, Alt+F2), '.' when off.
+		// Default slot names print blank.
+		std::string out = "# LS Keys Delay(ms) Name\n";
 		for (int i = 0; i < 9; ++i) {
 			const Macro& m = macros_[i];
-			std::string label = m.name.empty()
-				? "Macro" + std::to_string(i) : m.name;
+			std::string label = m.name ==
+				"Macro" + std::to_string(i) ? std::string() : m.name;
 			char buf[256];
-			std::snprintf(buf, sizeof(buf), "%c Macro%d %-18s %4zu keys delay=%d%s%s\n",
+			std::snprintf(buf, sizeof(buf), "%c %d %c%c %4zu %8d %s\n",
 				static_cast<size_t>(i) == macroIndex_ ? '>' : ' ', i,
-				label.c_str(), m.events.size(), m.delayMs,
-				m.loop ? " LOOP" : "", m.failSr ? " FAILSR" : "");
+				m.loop ? 'L' : '.', m.failSr ? 'S' : '.',
+				m.events.size(), m.delayMs, label.c_str());
 			out += buf;
 		}
-		out += "\nEnter play, F2 copy Macro0, F4 delay, F5 rename, "
-			"F8 unload, Alt+F1 loop, Alt+F2 fail-search";
 		return out;
 	}
 	if (dialog_ == Dialog::XlatChart) {
@@ -4874,6 +4907,21 @@ void Editor::moveBlock() {
 	cursor_ = dest;
 	ensureVisible();
 	message_ = "Block moved";
+}
+
+std::string Editor::valueEditPrefill() const {
+	// Current dword/qword at the cursor as big-endian hex
+	// (zero-padded past EOF), the Dword/Qword prompt prefill.
+	uint64_t v = 0;
+	for (int k = valueEditBytes_ - 1; k >= 0; --k) {
+		size_t at = cursor_ + static_cast<size_t>(k);
+		v = (v << 8) | (at < doc_.size() ? doc_.byteAt(at) : 0);
+	}
+	char buf[24];
+	std::snprintf(buf, sizeof(buf),
+		valueEditBytes_ == 8 ? "%016llX" : "%08llX",
+		static_cast<unsigned long long>(v));
+	return buf;
 }
 
 void Editor::applyXor(const std::string& input) {
@@ -6826,6 +6874,7 @@ void Editor::openDialog(Dialog kind, const std::string& initial) {
 void Editor::closeDialog() {
 	dialog_ = Dialog::None;
 	dialogInput_.clear();
+	asmReplaceAll_ = false;
 }
 
 void Editor::runGoto(const std::string& input) {
@@ -7766,6 +7815,47 @@ void Editor::submitDialog() {
 	case Dialog::XorValue:
 		applyXor(input);
 		break;
+	case Dialog::ValueEdit: {
+		// Alt+F3/F4 in edit mode (verified live): write the
+		// entered hex value as a little-endian dword/qword
+		// at the cursor and advance past it.
+		std::string digits;
+		for (char c : input)
+			if (c != ' ' && c != '\t')
+				digits += c;
+		if (digits.size() > 2 && digits[0] == '0' &&
+			(digits[1] == 'x' || digits[1] == 'X'))
+			digits = digits.substr(2);
+		uint64_t v = 0;
+		bool ok = !digits.empty();
+		for (char c : digits) {
+			int d;
+			if (c >= '0' && c <= '9')
+				d = c - '0';
+			else if (c >= 'a' && c <= 'f')
+				d = c - 'a' + 10;
+			else if (c >= 'A' && c <= 'F')
+				d = c - 'A' + 10;
+			else {
+				ok = false;
+				break;
+			}
+			v = (v << 4) | static_cast<uint64_t>(d);
+		}
+		if (ok && !doc_.empty()) {
+			size_t at = cursor_;
+			int n = std::min<int>(valueEditBytes_,
+				static_cast<int>(doc_.size() - at));
+			for (int k = 0; k < n; ++k)
+				doc_.setByte(at + static_cast<size_t>(k),
+					static_cast<uint8_t>(v >> (8 * k)));
+			invalidateDisasmFrom(at);
+			cursor_ = std::min(at + static_cast<size_t>(valueEditBytes_),
+				doc_.size() - 1);
+			ensureVisible();
+		}
+		break;
+	}
 	case Dialog::FillBlock:
 		applyFill(input);
 		break;
@@ -9790,6 +9880,15 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		}
 	}
 	if (dialog_ == Dialog::Assembler) {
+		// Orig opens the assembler with the current text
+		// selected: the first typed character replaces it.
+		if (asmReplaceAll_ && event.key == Key::Char) {
+			dialogInput_.clear();
+			asmReplaceAll_ = false;
+		} else if (asmReplaceAll_ &&
+			event.key == Key::Backspace) {
+			asmReplaceAll_ = false;
+		}
 		switch (event.key) {
 		case Key::F2:
 			// Code size toggle 16 -> 32 -> 64 -> 16.
@@ -10194,6 +10293,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		// consumes the key instead of cycling focus.
 		return;
 	case Key::Backspace:
+		if (asmReplaceAll_ && dialog_ == Dialog::ValueEdit) {
+			dialogInput_.clear();
+			asmReplaceAll_ = false;
+			return;
+		}
 		if (!dialogInput_.empty()) {
 			// Pop one UTF-8 codepoint (lead + continuations).
 			size_t i = dialogInput_.size() - 1;
@@ -10207,6 +10311,13 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		uint32_t cp = static_cast<uint32_t>(event.ch);
 		if (cp < 0x20 || cp == 0x7F)
 			return;
+		// ValueEdit opens with the current value selected:
+		// the first typed character replaces it (like the
+		// assembler prefill).
+		if (asmReplaceAll_ && dialog_ == Dialog::ValueEdit) {
+			dialogInput_.clear();
+			asmReplaceAll_ = false;
+		}
 		// Hiew goto prompt silently filters its charset:
 		// hex digits, h/t/o/i suffixes, x, '.', '+', '-'.
 		if (dialog_ == Dialog::Goto && cp < 0x80) {
@@ -10509,16 +10620,32 @@ void Editor::handleKey(const KeyEvent& event) {
 			if (mode_ == Mode::Disasm) {
 				asmContext_ = 0;
 				openDialog(Dialog::Assembler, currentDisasmText());
+				asmReplaceAll_ = true;
 			}
 			return;
 		case Key::F3:
-			if (event.ctrl)
+			if (event.alt) {
+				// Alt+F3 Dword (verified live): edit the
+				// dword under the cursor as a hex value.
+				valueEditBytes_ = 4;
+				openDialog(Dialog::ValueEdit,
+					valueEditPrefill());
+				asmReplaceAll_ = true;
+			} else if (event.ctrl)
 				openDialog(Dialog::Replace);
 			else
 				undoEdit();
 			return;
 		case Key::F4:
-			enterBitsEdit(1);
+			if (event.alt) {
+				// Alt+F4 Qword (hiew.txt [HexEdit]).
+				valueEditBytes_ = 8;
+				openDialog(Dialog::ValueEdit,
+					valueEditPrefill());
+				asmReplaceAll_ = true;
+			} else {
+				enterBitsEdit(1);
+			}
 			return;
 		case Key::F5:
 			enterBitsEdit(2);
@@ -10649,7 +10776,12 @@ void Editor::handleKey(const KeyEvent& event) {
 		return;
 	case Key::F3:
 		if (event.alt) {
-			openDialog(Dialog::Crypt); // Alt+F3 CryBlk
+			// Alt+F3 CryBlk (read mode, verified live):
+			// execute the crypt program on the marked
+			// block; no block = silent no-op. (The Crypt
+			// editor itself is edit-mode F7.)
+			if (anchor_)
+				applyCryptProgram();
 		} else if (event.shift) {
 			openDialog(Dialog::InsertBytes);
 		} else if (event.ctrl) {
@@ -10801,6 +10933,7 @@ void Editor::handleKey(const KeyEvent& event) {
 		if (editMode_ && mode_ == Mode::Disasm) {
 			asmContext_ = 0;
 			openDialog(Dialog::Assembler, currentDisasmText());
+			asmReplaceAll_ = true;
 		} else if (!editMode_) {
 			toggleMode();
 		}
@@ -11026,10 +11159,18 @@ void Editor::handleKey(const KeyEvent& event) {
 	}
 	case Key::Tab:
 		// Hiew: Tab switches the edit focus (hex pane <-> ascii pane;
-		// in code view between opcode hex and assembler text). In
+		// in code view between opcode hex and assembler text — the
+		// assembler panel opens immediately, verified live). In
 		// read mode Tab opens the next file from the buffer list.
 		if (editMode_) {
-			asciiFocus_ = !asciiFocus_;
+			if (mode_ == Mode::Disasm && !asciiFocus_) {
+				asciiFocus_ = true;
+				asmContext_ = 0;
+				openDialog(Dialog::Assembler, currentDisasmText());
+				asmReplaceAll_ = true;
+			} else {
+				asciiFocus_ = !asciiFocus_;
+			}
 		} else if (bufferOrder_.size() > 1) {
 			size_t idx = 0;
 			for (size_t i = 0; i < bufferOrder_.size(); ++i)

@@ -957,7 +957,9 @@ void drawDialog(App& app, HDC dc) {
 		dialog == Dialog::SaveConfirm;
 	bool isEntryEdit = dialog == Dialog::HeaderEntryEdit;
 	bool isSearch = dialog == Dialog::Search;
-	bool isStrings = dialog == Dialog::Strings;
+	// Macro manager shares the Strings light-blue panel.
+	bool isStrings = dialog == Dialog::Strings ||
+		dialog == Dialog::MacroManager;
 	// Prompt dialogs drawn as grey panels (hiew32 style), except
 	// Goto which is a bare top-line prompt (handled below).
 	bool isGrey = !isTextDialog && dialog != Dialog::Quit &&
@@ -990,10 +992,15 @@ void drawDialog(App& app, HDC dc) {
 	if (isSearch)
 		isTextDialog = true;
 	int boxW, boxH;
-	if (isImport || isFiles || isStrings) {
+	if (isImport || isFiles ||
+		(isStrings && dialog != Dialog::MacroManager)) {
 		boxW = std::min(app.width - spx(40), spx(980));
 		boxH = std::min(app.height - spx(90), spx(620));
-	} else if (isHeader || isHelp) {
+	} else if (dialog == Dialog::MacroManager) {
+		boxW = std::min(app.width - spx(40), spx(760));
+		boxH = std::min(app.height - spx(80),
+			spx(36) + 12 * rowH);
+	} else if (isHeader || isHelp || dialog == Dialog::Crypt) {
 		boxW = std::min(app.width - spx(40), spx(1080));
 		boxH = std::min(app.height - spx(110), spx(520));
 	} else if (isMessage) {
@@ -1049,7 +1056,7 @@ void drawDialog(App& app, HDC dc) {
 	bool isPanel = isHeader || isImport || isFiles || isStrings ||
 		isHelp || isMessage || isSearch || isGrey ||
 		dialog == Dialog::Flags || isEntryEdit ||
-		dialog == Dialog::Replace;
+		dialog == Dialog::Replace || dialog == Dialog::Crypt;
 	if (!isPanel)
 		fillRect(dc, 0, 0, app.width, app.height, RGB(0, 0, 0));
 	if (isPanel) {
@@ -1106,7 +1113,7 @@ void drawDialog(App& app, HDC dc) {
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
 			RGB(0, 0, 0));
 	} else if (isSearch || isGrey || dialog == Dialog::Flags ||
-			dialog == Dialog::Replace) {
+			dialog == Dialog::Replace || dialog == Dialog::Crypt) {
 		const COLORREF kGrey = RGB(191, 191, 191);
 		fillRect(dc, boxX, boxY, boxW, boxH, kGrey);
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
@@ -1195,7 +1202,11 @@ void drawDialog(App& app, HDC dc) {
 			const std::string& lineText = allLines[li];
 			bool selected = !lineText.empty() && lineText[0] == '>';
 			std::string shown = selected ? lineText.substr(1) : lineText;
-			if (selected && (isImport || isHeader)) {
+			if (selected && dialog == Dialog::Crypt) {
+				// Crypt program selection: steel-blue bar.
+				fillRect(dc, boxX + spx(8), lineY - spx(14),
+					boxW - spx(16), rowH - spx(2), RGB(58, 123, 213));
+			} else if (selected && (isImport || isHeader)) {
 				// Hiew header/import tables: selected row
 				// is black with white text.
 				fillRect(dc, boxX + spx(8), lineY - spx(14),
@@ -1207,14 +1218,15 @@ void drawDialog(App& app, HDC dc) {
 			}
 			COLORREF col = (isHeader || isImport || isFiles ||
 					isStrings || isSearch ||
-					dialog == Dialog::Flags)
+					dialog == Dialog::Flags ||
+					dialog == Dialog::Crypt)
 				? RGB(0, 0, 0) : kFg;
 			if (isHelp)
 				col = RGB(192, 255, 192);
 			if (isMessage)
 				col = RGB(255, 255, 200);
 			if (selected && (isHelp || isImport || isHeader ||
-					isEntryEdit))
+					isEntryEdit || dialog == Dialog::Crypt))
 				col = RGB(255, 255, 255);
 			else if (selected && (isFiles || isStrings))
 				col = kFg;
