@@ -60,6 +60,7 @@ constexpr int kTopBarH = 28; // taller strip: air above/below header text
 constexpr int kRulerH = 22;
 constexpr int kStatusH = 24;
 constexpr int kMarginX = 12;
+constexpr uint64_t kMessageIdleMs = 3000; // transient msg auto-hide
 
 constexpr COLORREF kBlue = RGB(0, 0, 168);
 constexpr COLORREF kCursor = RGB(0, 168, 168);
@@ -132,6 +133,9 @@ struct App {
 	std::vector<StatusBarHit> statusHits; // from the last drawStatus()
 	DialogHitInfo dialogHit; // from the last drawDialog()
 	std::string lastTitle;
+	uint64_t lastActivityMs = 0; // last key/mouse activity (msg expiry)
+	bool messageExpired = false; // transient msg idle >3s: show bar
+	std::string seenMessage; // last message text serviceMessage saw
 };
 
 App g_app;
@@ -238,6 +242,31 @@ uint64_t tickCountMs64() {
 	}
 	last = now;
 	return high | static_cast<uint64_t>(now);
+}
+
+// Transient-message idle expiry (polled from WM_TIMER): after
+// kMessageIdleMs without stamped key/mouse activity the
+// message stops being drawn and the F-key bar returns.
+void noteActivity(App& app) {
+	app.lastActivityMs = tickCountMs64();
+	app.messageExpired = false;
+}
+
+bool serviceMessage(App& app) {
+	if (app.lastActivityMs == 0)
+		app.lastActivityMs = tickCountMs64();
+	const std::string& msg = app.editor.message();
+	if (msg != app.seenMessage) {
+		app.seenMessage = msg;
+		if (!msg.empty())
+			noteActivity(app);
+	}
+	if (!msg.empty() && !app.messageExpired &&
+		tickCountMs64() - app.lastActivityMs > kMessageIdleMs) {
+		app.messageExpired = true;
+		return true;
+	}
+	return false;
 }
 
 char hexDigitChar(unsigned int nibble) {
@@ -803,7 +832,8 @@ void drawStatus(App& app, HDC dc) {
 	// against hiew32.exe live). Read mode keeps the transient
 	// message-over-bar behaviour.
 	if (bar.empty() &&
-		(app.editor.message().empty() || app.editor.editMode())) {
+		(app.editor.message().empty() || app.messageExpired ||
+			app.editor.editMode())) {
 		shownMod = app.altHeld
 			? Editor::BarModifier::Alt
 			: app.ctrlHeld ? Editor::BarModifier::Ctrl
@@ -888,7 +918,8 @@ void drawStatus(App& app, HDC dc) {
 		checkerboard(x);
 		return;
 	}
-	std::string text = app.editor.message().empty()
+	std::string text = (app.editor.message().empty() ||
+		app.messageExpired)
 		? app.editor.statusLine()
 		: app.editor.message();
 	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 6), text,
@@ -1385,6 +1416,7 @@ void finishEvent(App& app) {
 }
 
 void handleKeyEvent(App& app, const KeyEvent& ev) {
+	noteActivity(app);
 	app.editor.handleKey(ev);
 	finishEvent(app);
 }
@@ -1568,6 +1600,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		return 0;
 	}
 	case WM_MOUSEWHEEL: {
+		noteActivity(app);
 		int delta = GET_WHEEL_DELTA_WPARAM(wParam);
 		POINT pt{ static_cast<short>(LOWORD(lParam)),
 			static_cast<short>(HIWORD(lParam)) };
@@ -1605,12 +1638,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		return 0;
 	}
 	case WM_MBUTTONDOWN: {
+		noteActivity(app);
 		KeyEvent bk;
 		bk.key = Key::Backspace;
 		handleKeyEvent(app, bk);
 		return 0;
 	}
 	case WM_RBUTTONDOWN:
+		noteActivity(app);
 		// Right-click exits the current dialog/secondary view
 		// (Escape there); in the main view it does nothing, so it
 		// can never quit the app or discard an edit session.
@@ -1622,6 +1657,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		}
 		return 0;
 	case WM_LBUTTONDOWN: {
+		noteActivity(app);
 		int x = static_cast<short>(LOWORD(lParam));
 		int y = static_cast<short>(HIWORD(lParam));
 		Layout layout = computeLayout(app);
@@ -1730,6 +1766,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 	case WM_MOUSEMOVE: {
 		if (!app.dragPending && !app.dragging)
 			return 0;
+		noteActivity(app);
 		if ((wParam & MK_LBUTTON) == 0) {
 			app.dragPending = app.dragging = false;
 			return 0;
@@ -1788,8 +1825,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		return 0;
 	}
 	case WM_TIMER:
-		// Timed macro playback pump (16 ms timer, see xiewWinMain).
-		if (app.editor.tickMacros(tickCountMs64()))
+		// Timed macro playback pump (16 ms timer, see xiewWinMain)
+		// plus transient-message idle expiry.
+		if (app.editor.tickMacros(tickCountMs64())) {
+			noteActivity(app);
+			InvalidateRect(hwnd, nullptr, FALSE);
+		}
+		if (serviceMessage(app))
 			InvalidateRect(hwnd, nullptr, FALSE);
 		return 0;
 	case WM_DESTROY:

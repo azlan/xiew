@@ -146,6 +146,7 @@ constexpr Style kNumBox{ 97, 40 }; // white on black
 constexpr Style kMsg{ 93, 46 }; // yellow on teal
 constexpr int kBlockBg[16] = { 40, 44, 42, 46, 41, 45, 43, 47,
 	100, 104, 102, 106, 101, 105, 103, 107 };
+constexpr uint64_t kMessageIdleMs = 3000; // transient msg auto-hide
 
 // --- app state -----------------------------------------------------------
 
@@ -192,7 +193,35 @@ struct App {
 	DialogHitInfo dialogHit;
 	std::string lastTitle;
 	bool dirty = true;
+	uint64_t lastActivityMs = 0; // last key/mouse activity (msg expiry)
+	bool messageExpired = false; // transient msg idle >3s: show bar
+	std::string seenMessage; // last message text serviceMessage saw
 };
+
+// Transient-message idle expiry (polled in main's loop): after
+// kMessageIdleMs without stamped key/mouse activity the
+// message stops being drawn and the F-key bar returns.
+void noteActivity(App& app) {
+	app.lastActivityMs = nowMsMono();
+	app.messageExpired = false;
+}
+
+bool serviceMessage(App& app) {
+	if (app.lastActivityMs == 0)
+		app.lastActivityMs = nowMsMono();
+	const std::string& msg = app.editor.message();
+	if (msg != app.seenMessage) {
+		app.seenMessage = msg;
+		if (!msg.empty())
+			noteActivity(app);
+	}
+	if (!msg.empty() && !app.messageExpired &&
+		nowMsMono() - app.lastActivityMs > kMessageIdleMs) {
+		app.messageExpired = true;
+		return true;
+	}
+	return false;
+}
 
 // --- color output --------------------------------------------------------
 // Styles in this frontend are ANSI-16 codes, but terminals remap
@@ -686,7 +715,8 @@ void drawStatus(App& app, Frame& fr) {
 	// Edit mode always shows the edit bar (message must not
 	// suppress it), matching hiew32.exe.
 	if (bar.empty() &&
-		(app.editor.message().empty() || app.editor.editMode())) {
+		(app.editor.message().empty() || app.messageExpired ||
+			app.editor.editMode())) {
 		shownMod = app.altHeld
 			? Editor::BarModifier::Alt
 			: app.ctrlHeld ? Editor::BarModifier::Ctrl
@@ -749,7 +779,8 @@ void drawStatus(App& app, Frame& fr) {
 		}
 		return;
 	}
-	std::string text = app.editor.message().empty()
+	std::string text = (app.editor.message().empty() ||
+		app.messageExpired)
 		? app.editor.statusLine()
 		: app.editor.message();
 	fr.drawAt(y, 1, kMsg, text, app.width);
@@ -1551,12 +1582,14 @@ int main(int argc, char** argv) {
 		}
 		for (const auto& ev : events) {
 			if (ev.isMouse) {
+				noteActivity(app);
 				handleMouse(app, ev.mouse);
 				drainClipboard(app);
 				continue;
 			}
 			if (ev.isKittyQuery)
 				continue; // late negotiation reply: ignore
+			noteActivity(app);
 			if (ev.isKittyModifier) {
 				// Bare modifier press/repeat/release: the
 				// protocol modifier bits are the post-event
@@ -1600,7 +1633,11 @@ int main(int argc, char** argv) {
 			if (app.editor.quitRequested())
 				break;
 		}
-		if (app.editor.tickMacros(nowMsMono()))
+		if (app.editor.tickMacros(nowMsMono())) {
+			noteActivity(app);
+			app.dirty = true;
+		}
+		if (serviceMessage(app))
 			app.dirty = true;
 		syncTitle(app);
 		if (app.dirty) {

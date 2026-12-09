@@ -48,6 +48,7 @@ constexpr int kTopBarH = 28; // taller strip: air above/below header text
 constexpr int kRulerH = 22;
 constexpr int kStatusH = 24;
 constexpr int kMarginX = 12;
+constexpr uint64_t kMessageIdleMs = 3000; // transient msg auto-hide
 
 constexpr double kBlueR = 0.00, kBlueG = 0.00, kBlueB = 0.66;
 constexpr double kCursorR = 0.00, kCursorG = 0.66, kCursorB = 0.66;
@@ -114,6 +115,9 @@ struct App {
 	bool shiftHeld = false;
 	std::vector<StatusBarHit> statusHits; // from the last drawStatus()
 	DialogHitInfo dialogHit; // from the last drawDialog()
+	uint64_t lastActivityMs = 0; // last key/mouse activity (msg expiry)
+	bool messageExpired = false; // transient msg idle >3s: show bar
+	std::string seenMessage; // last message text serviceMessage saw
 };
 
 char hexDigitChar(unsigned int nibble) {
@@ -675,7 +679,8 @@ void drawStatus(App& app, cairo_t* cr) {
 	// Edit mode always shows the edit bar (see drawStatus in
 	// the Win32 frontend; matches hiew32.exe).
 	if (bar.empty() &&
-		(app.editor.message().empty() || app.editor.editMode())) {
+		(app.editor.message().empty() || app.messageExpired ||
+			app.editor.editMode())) {
 		shownMod = app.altHeld
 			? Editor::BarModifier::Alt
 			: app.ctrlHeld ? Editor::BarModifier::Ctrl
@@ -755,7 +760,8 @@ void drawStatus(App& app, cairo_t* cr) {
 		checkerboard();
 		return;
 	}
-	std::string text = app.editor.message().empty()
+	std::string text = (app.editor.message().empty() ||
+		app.messageExpired)
 		? app.editor.statusLine()
 		: app.editor.message();
 	drawText(cr, 6, y + kStatusH - 6, text, 1, 1, 0);
@@ -1281,8 +1287,17 @@ void finishEvent(App& app) {
 		wgui_window_request_redraw(app.window);
 }
 
+// Transient-message idle expiry: noteActivity stamps key/mouse
+// input; serviceMessage (polled in main's loop) flips
+// messageExpired after kMessageIdleMs without activity so the
+// F-key bar replaces the message. Defined below (needs
+// nowMsMono); declared here for onKey.
+void noteActivity(App& app);
+bool serviceMessage(App& app);
+
 void onKey(const wgui_key_event* event, void* userdata) {
 	App& app = *static_cast<App*>(userdata);
+	noteActivity(app);
 	KeyEvent translated = translateKey(event);
 	// Ctrl+C arrives as Char 'c' with ctrl from xkbcommon; some layouts
 	// report the raw control byte instead, so accept both.
@@ -1318,6 +1333,33 @@ uint64_t nowMsMono() {
 	return static_cast<uint64_t>(
 		duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
 			.count());
+}
+
+void noteActivity(App& app) {
+	app.lastActivityMs = nowMsMono();
+	app.messageExpired = false;
+}
+
+// Poll for transient-message expiry. A newly appeared message
+// restarts the idle clock; after kMessageIdleMs without any
+// stamped activity the message stops being drawn (the F-key
+// bar returns) until the next activity/message. Returns true
+// on the expiry transition so the caller redraws.
+bool serviceMessage(App& app) {
+	if (app.lastActivityMs == 0)
+		app.lastActivityMs = nowMsMono();
+	const std::string& msg = app.editor.message();
+	if (msg != app.seenMessage) {
+		app.seenMessage = msg;
+		if (!msg.empty())
+			noteActivity(app);
+	}
+	if (!msg.empty() && !app.messageExpired &&
+		nowMsMono() - app.lastActivityMs > kMessageIdleMs) {
+		app.messageExpired = true;
+		return true;
+	}
+	return false;
 }
 
 // Map a pointer position to a document offset (hex/text) or pass the row
@@ -1399,6 +1441,7 @@ bool pointerToOffset(App& app, int x, int y, size_t* offset, bool* ascii,
 
 void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 	App& app = *static_cast<App*>(userdata);
+	noteActivity(app);
 
 	if (event->wheel != 0) {
 		int delta = event->wheel > 0 ? 1 : -1;
@@ -1634,6 +1677,7 @@ void onPointerMotion(const wgui_pointer_event* event, void* userdata) {
 	App& app = *static_cast<App*>(userdata);
 	if (!app.dragPending && !app.dragging)
 		return;
+	noteActivity(app);
 	size_t offset = app.editor.cursorOffset();
 	bool ascii = app.editor.asciiFocus();
 	int row = -1;
@@ -1755,9 +1799,14 @@ int main(int argc, char** argv) {
 				delayMs > 0 ? static_cast<uint64_t>(delayMs) : 0,
 				intervalMs);
 		}
-		if (app.editor.tickRepeat(nowMsMono()) ||
-			app.editor.tickMacros(nowMsMono()))
+		bool ticked = app.editor.tickRepeat(nowMsMono()) ||
+			app.editor.tickMacros(nowMsMono());
+		if (ticked) {
+			noteActivity(app);
 			finishEvent(app);
+		}
+		if (serviceMessage(app))
+			wgui_window_request_redraw(app.window);
 	}
 	wgui_window_destroy(app.window);
 	return result;
