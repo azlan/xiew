@@ -270,10 +270,10 @@ void drawTopBar(App& app, cairo_t* cr, const Layout& layout) {
 	if (app.editor.mode() == Mode::Disasm && !app.editor.hasExecutable())
 		right += std::string(" (") + app.editor.archName() + ")";
 	right += " ";
-	drawText(cr, 0, y + kTopBarH - 8, left, fgR, fgG, fgB);
+	drawText(cr, 0, y + kTopBarH - 6, left, fgR, fgG, fgB);
 	cairo_text_extents_t extents;
 	cairo_text_extents(cr, right.c_str(), &extents);
-	drawText(cr, app.width - extents.x_advance - 8, y + kTopBarH - 8,
+	drawText(cr, app.width - extents.x_advance - 8, y + kTopBarH - 6,
 		right, fgR, fgG, fgB);
 	(void)layout;
 }

@@ -390,10 +390,10 @@ void drawTopBar(App& app, HDC dc, const Layout& layout) {
 	if (app.editor.mode() == Mode::Disasm && !app.editor.hasExecutable())
 		right += std::string(" (") + app.editor.archName() + ")";
 	right += " ";
-	drawText(dc, 0, y + topBarH - scaledPx(app, 8), left, fg);
+	drawText(dc, 0, y + topBarH - scaledPx(app, 6), left, fg);
 	float rw = textWidth(dc, right);
 	drawText(dc, static_cast<int>(app.width - rw - scaledPx(app, 8)),
-		y + topBarH - scaledPx(app, 8), right, fg);
+		y + topBarH - scaledPx(app, 6), right, fg);
 	(void)layout;
 }
 
