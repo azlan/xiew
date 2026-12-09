@@ -55,6 +55,7 @@ using CsDisasmFn = size_t (*)(void* handle, const uint8_t* code,
 	size_t codeSize, uint64_t address, size_t count, CsInsn** insn);
 using CsCloseFn = int (*)(void** handle);
 using CsFreeFn = void (*)(CsInsn* insn, size_t count);
+using CsVersionFn = unsigned (*)(int* major, int* minor);
 
 struct CapstoneApi {
 	void* library = nullptr;
@@ -132,6 +133,18 @@ CapstoneApi loadCapstone() {
 		api.close = reinterpret_cast<CsCloseFn>(symOf(library, "cs_close"));
 		api.freeInsn = reinterpret_cast<CsFreeFn>(symOf(library, "cs_free"));
 		api.ok = api.open && api.disasm && api.close && api.freeInsn;
+		if (api.ok) {
+			// The CsInsn layout above is Capstone 5's. A
+			// Capstone 4/6 library dropped next to the exe
+			// would mis-decode (or crash) instead of falling
+			// back, so require the matching major version.
+			auto version = reinterpret_cast<CsVersionFn>(
+				symOf(library, "cs_version"));
+			int major = 0, minor = 0;
+			if (!version || version(&major, &minor) == 0 ||
+				major != 5)
+				api.ok = false;
+		}
 		if (api.ok)
 			return api;
 		freeLib(library);

@@ -6678,6 +6678,9 @@ void Editor::setMode(Mode mode) {
 			disasmStartOffset_ = topOffset_;
 		disasmCache_.clear();
 		topInstr_ = 0;
+		if (!disassembler_.available())
+			message_ = "Capstone library not loaded "
+				"(Code view shows .byte rows)";
 		if (cursor_ < disasmStartOffset_)
 			cursor_ = disasmStartOffset_;
 	}

@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <new>
+#include <stdexcept>
 
 namespace xiew {
 
@@ -39,38 +41,51 @@ bool Document::load(const std::string& path, std::string* error) {
 	// append loop afterwards covers files that grew during
 	// the read and streams whose size is unknown (devices).
 	std::vector<uint8_t> data;
-	{
-		std::error_code sec;
-		uintmax_t fileSize = std::filesystem::file_size(path, sec);
-		if (!sec &&
-			fileSize <= std::numeric_limits<size_t>::max())
-			data.resize(static_cast<size_t>(fileSize));
-	}
-	size_t off = 0;
-	while (off < data.size()) {
-		size_t want = data.size() - off;
-		in.read(reinterpret_cast<char*>(data.data() + off),
-			static_cast<std::streamsize>(
-				std::min(want, static_cast<size_t>(
-					std::numeric_limits<std::streamsize>::max()))));
-		std::streamsize got = in.gcount();
-		if (got <= 0)
-			break;
-		off += static_cast<size_t>(got);
-	}
-	if (!in.bad()) {
-		data.resize(off); // file shrank (or exact size)
-		std::array<char, 64 * 1024> buf;
-		while (in) {
-			in.read(buf.data(),
-				static_cast<std::streamsize>(buf.size()));
+	try {
+		{
+			std::error_code sec;
+			uintmax_t fileSize =
+				std::filesystem::file_size(path, sec);
+			if (!sec &&
+				fileSize <= std::numeric_limits<size_t>::max())
+				data.resize(static_cast<size_t>(fileSize));
+		}
+		size_t off = 0;
+		while (off < data.size()) {
+			size_t want = data.size() - off;
+			in.read(reinterpret_cast<char*>(data.data() + off),
+				static_cast<std::streamsize>(
+					std::min(want, static_cast<size_t>(
+						std::numeric_limits<
+							std::streamsize>::max()))));
 			std::streamsize got = in.gcount();
 			if (got <= 0)
 				break;
-			data.insert(data.end(),
-				reinterpret_cast<uint8_t*>(buf.data()),
-				reinterpret_cast<uint8_t*>(buf.data() + got));
+			off += static_cast<size_t>(got);
 		}
+		if (!in.bad()) {
+			data.resize(off); // file shrank (or exact size)
+			std::array<char, 64 * 1024> buf;
+			while (in) {
+				in.read(buf.data(),
+					static_cast<std::streamsize>(buf.size()));
+				std::streamsize got = in.gcount();
+				if (got <= 0)
+					break;
+				data.insert(data.end(),
+					reinterpret_cast<uint8_t*>(buf.data()),
+					reinterpret_cast<uint8_t*>(
+						buf.data() + got));
+			}
+		}
+	} catch (const std::bad_alloc&) {
+		setError(error,
+			"Cannot read file (out of memory): " + path);
+		return false;
+	} catch (const std::length_error&) {
+		setError(error,
+			"Cannot read file (file too large): " + path);
+		return false;
 	}
 	if (in.bad()) {
 		setError(error, "Cannot read file: " + path);
