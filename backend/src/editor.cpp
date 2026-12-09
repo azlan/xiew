@@ -2385,11 +2385,13 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 		};
 	}
 	if (headerPage_ == 4) {
+		// TLS callbacks inset (Hiew F8 -> F11 Tls): the
+		// original's inset bar is numbers-only (blank labels).
 		return {
-			{ 1, "Help", true }, { 2, "", false }, { 3, "", false },
-			{ 4, "", false }, { 5, "Entry", true }, { 6, "", false },
+			{ 1, "", false }, { 2, "", false }, { 3, "", false },
+			{ 4, "", false }, { 5, "", false }, { 6, "", false },
 			{ 7, "", false }, { 8, "", false }, { 9, "", false },
-			{ 10, "", false }, { 11, "Tls", true }, { 12, "", false },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
 		};
 	}
 	if (headerPage_ == 5) {
@@ -3465,17 +3467,20 @@ std::string Editor::dialogText() const {
 			return out;
 		}
 		if (headerPage_ == 4) {
+			// TLS callbacks inset: bare VA rows (8-digit
+			// for PE32, 16-digit for PE32+).
 			if (executable_.tlsCallbacks.empty())
 				return "No TLS callbacks\n";
-			std::string out = "TLS callbacks\n\n";
+			std::string out = "Tls callbacks\n";
 			for (size_t i = 0; i < executable_.tlsCallbacks.size(); ++i) {
-				std::snprintf(buf, sizeof(buf), "%c %016llX\n",
+				std::snprintf(buf, sizeof(buf),
+					executable_.is64Bit ? "%c %016llX\n"
+						: "%c %08llX\n",
 					i == sectionsDialogIndex_ ? '>' : ' ',
 					static_cast<unsigned long long>(
 						executable_.tlsCallbacks[i]));
 				out += buf;
 			}
-			out += "\nEnter jump, Esc close";
 			return out;
 		}
 		if (headerPage_ == 5) {
@@ -8017,6 +8022,10 @@ void Editor::submitDialog() {
 				cursor_ = *target;
 				topOffset_ = cursor_;
 				colShift_ = 0;
+				// TLS callback jumps land in Code view
+				// (verified vs hiew32).
+				if (headerPage_ == 4)
+					mode_ = Mode::Disasm;
 				disasmStartOffset_ = cursor_;
 				disasmCache_.clear();
 				topInstr_ = 0;
@@ -8947,6 +8956,33 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			}
 			if (executable_.format == ExecutableFormat::Pecoff) {
+				// Tls (verified vs hiew32): no callbacks
+				// = silent no-op; exactly one jumps
+				// straight to it in Code view; more
+				// open the callbacks inset (page 4).
+				if (executable_.tlsCallbacks.empty())
+					return;
+				if (executable_.tlsCallbacks.size() == 1) {
+					auto off = addressToFileOffset(
+						executable_,
+						executable_.tlsCallbacks[0]);
+					if (off && *off < doc_.size()) {
+						closeDialog();
+						pushHistory(cursor_);
+						cursor_ = *off;
+						topOffset_ = cursor_;
+						colShift_ = 0;
+						mode_ = Mode::Disasm;
+						disasmStartOffset_ = cursor_;
+						disasmCache_.clear();
+						topInstr_ = 0;
+						clearSelection();
+						ensureVisible();
+						message_ = "Jumped to " +
+							hexOffset(cursor_);
+					}
+					return;
+				}
 				headerPage_ = 4; // Tls callbacks
 				sectionsDialogIndex_ = 0;
 				return;

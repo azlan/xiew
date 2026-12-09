@@ -262,7 +262,8 @@ std::vector<uint8_t> makePe64(const std::string& path) {
 	put32(d, opt + 188, 40);
 	put64(d, 0x3F8 + 24, 0x140001220ULL); // AddressOfCallBacks
 	put64(d, 0x420, 0x140001000ULL);
-	put64(d, 0x428, 0);
+	put64(d, 0x428, 0x140001006ULL);
+	put64(d, 0x430, 0);
 	writeBytes(path, d);
 	return d;
 }
@@ -2661,8 +2662,9 @@ int main(int argc, char** argv) {
 			info.exports[1].name.empty() &&
 			info.exports[1].ordinal == 2,
 			"PE exports parsed (named + ordinal-only)");
-		check(info.tlsCallbacks.size() == 1 &&
-			info.tlsCallbacks[0] == 0x140001000ULL,
+		check(info.tlsCallbacks.size() == 2 &&
+			info.tlsCallbacks[0] == 0x140001000ULL &&
+			info.tlsCallbacks[1] == 0x140001006ULL,
 			"PE TLS callbacks parsed");
 		check(!info.loadConfig.present && info.relocations.empty(),
 			"PE without dirs 5/10 has no reloc/loadcfg");
@@ -2777,10 +2779,20 @@ int main(int argc, char** argv) {
 		check(pe.dialog() == xiew::Dialog::None &&
 			pe.cursorOffset() == 0x200, "Export Enter jumps to function");
 		pe.handleKey(key(xiew::Key::F8));
-		pe.handleKey(key(xiew::Key::F11)); // Tls view
+		pe.handleKey(key(xiew::Key::F11)); // Tls callbacks inset
 		check(pe.headerPage() == 4 &&
-			pe.dialogText().find("140001000") != std::string::npos,
-			"F8 F11 opens the TLS view");
+			pe.dialogText().find("Tls callbacks") != std::string::npos &&
+			pe.dialogText().find("0000000140001000") != std::string::npos &&
+			pe.dialogText().find("0000000140001006") != std::string::npos &&
+			pe.dialogKeyBar()[0].label.empty(),
+			"F8 F11 opens the TLS callbacks inset");
+		pe.handleKey(key(xiew::Key::Down));
+		pe.handleKey(key(xiew::Key::Enter));
+		check(pe.dialog() == xiew::Dialog::None &&
+			pe.mode() == xiew::Mode::Disasm &&
+			pe.cursorOffset() == 0x206,
+			"TLS Enter jumps to callback in Code view");
+		pe.handleKey(key(xiew::Key::F8));
 		pe.handleKey(key(xiew::Key::Escape));
 
 		// Import name filter + delay toggle + Refer to the IAT call.
