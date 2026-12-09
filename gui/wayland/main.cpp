@@ -740,10 +740,10 @@ void drawStatus(App& app, cairo_t* cr) {
 			double step = uniform ? pitch : nw + lw + app.cellW;
 			(void)item.active; // Hiew's bar has no per-item highlight
 			fillRect(cr, x, y, nw, kStatusH, 0.0, 0.0, 0.0);
-			drawText(cr, x, y + kStatusH - 3, num, 1, 1, 1);
+			drawText(cr, x, y + kStatusH - 6, num, 1, 1, 1);
 			// White labels on DOS teal: bright cyan on teal is
 			// only ~3.8:1 contrast; white reaches ~4.8:1.
-			drawText(cr, x + nw, y + kStatusH - 3, label, 0, 0, 0);
+			drawText(cr, x + nw, y + kStatusH - 6, label, 0, 0, 0);
 			app.statusHits.push_back({
 				x, x + static_cast<float>(step),
 				item.number,
@@ -758,7 +758,7 @@ void drawStatus(App& app, cairo_t* cr) {
 	std::string text = app.editor.message().empty()
 		? app.editor.statusLine()
 		: app.editor.message();
-	drawText(cr, 6, y + kStatusH - 3, text, 1, 1, 0);
+	drawText(cr, 6, y + kStatusH - 6, text, 1, 1, 0);
 	checkerboard();
 	(void)app;
 }

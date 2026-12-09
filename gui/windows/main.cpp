@@ -869,14 +869,14 @@ void drawStatus(App& app, HDC dc) {
 			fillRect(dc, static_cast<int>(x), y,
 				static_cast<int>(nw), statusH, RGB(0, 0, 0));
 			drawText(dc, static_cast<int>(x),
-				y + statusH - scaledPx(app, 3), num, kFg);
+				y + statusH - scaledPx(app, 6), num, kFg);
 			// Steel-blue label segment (Hiew) filling the
 			// rest of this item's slot, black label text.
 			fillRect(dc, static_cast<int>(x + nw), y,
 				static_cast<int>(step - nw), statusH,
 				RGB(58, 150, 221));
 			drawText(dc, static_cast<int>(x + nw),
-				y + statusH - scaledPx(app, 3), label, RGB(0, 0, 0));
+				y + statusH - scaledPx(app, 6), label, RGB(0, 0, 0));
 			app.statusHits.push_back({
 				x, x + static_cast<float>(step),
 				item.number,
@@ -891,7 +891,7 @@ void drawStatus(App& app, HDC dc) {
 	std::string text = app.editor.message().empty()
 		? app.editor.statusLine()
 		: app.editor.message();
-	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 3), text,
+	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 6), text,
 		RGB(255, 255, 0));
 	checkerboard(app.width - app.cellW * 3);
 }
