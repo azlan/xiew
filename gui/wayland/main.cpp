@@ -712,6 +712,11 @@ void drawStatus(App& app, cairo_t* cr) {
 					item.label.size());
 			pitch = std::max(pitch, itemW);
 		}
+		// Floor the pitch at the normal bar's slot width
+		// (1-char number + 6-char label segment): number-only
+		// dialog bars (e.g. Goto) have all-blank labels and
+		// would otherwise collapse every slot to its number box.
+		pitch = std::max(pitch, 7.0 * app.cellW);
 		bool uniform = pitch > 0 &&
 			pitch * static_cast<double>(bar.size()) <=
 				app.width - 3 * app.cellW;

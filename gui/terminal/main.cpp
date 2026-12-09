@@ -741,6 +741,11 @@ void drawStatus(App& app, Frame& fr) {
 				strWidth(item.label);
 			pitch = std::max(pitch, itemW);
 		}
+		// Floor the pitch at the normal bar's slot width
+		// (1-char number + 6-char label segment): number-only
+		// dialog bars (e.g. Goto) have all-blank labels and
+		// would otherwise collapse every slot to its number box.
+		pitch = std::max(pitch, 7);
 		bool uniform = pitch > 0 &&
 			pitch * static_cast<int>(bar.size()) <= app.width - 3;
 		int fit = 0;
