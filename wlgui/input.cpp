@@ -550,10 +550,12 @@ void pointerWarp(void*, wl_pointer*, wl_fixed_t, wl_fixed_t) {
 wl_pointer_listener pointerListener = {
 	pointerEnter, pointerLeave, pointerMotion, pointerButton, pointerAxis,
 	pointerFrame, pointerAxisSource, pointerAxisStop, pointerAxisDiscrete,
-#if WAYLAND_VERSION_AT_LEAST(1, 24, 0)
+#if (WAYLAND_VERSION_MAJOR > 1) || \
+	(WAYLAND_VERSION_MAJOR == 1 && WAYLAND_VERSION_MINOR >= 24)
 	pointerAxisValue120, pointerAxisRelativeDirection,
 #endif
-#if WAYLAND_VERSION_AT_LEAST(1, 25, 0)
+#if (WAYLAND_VERSION_MAJOR > 1) || \
+	(WAYLAND_VERSION_MAJOR == 1 && WAYLAND_VERSION_MINOR >= 25)
 	pointerWarp,
 #endif
 };
