@@ -759,7 +759,13 @@ void drawDialog(App& app, cairo_t* cr) {
 		app.dialogHit.boxH = kRowH;
 		std::string input = app.editor.dialogInput();
 		int y = layout.firstRowY + kRowH - 5;
-		drawText(cr, 0, y, input, kFgR, kFgG, kFgB);
+		// Console-style prompt: replace the cells under the
+		// input and cursor with the editor background first.
+		cairo_text_extents_t ext0;
+		cairo_text_extents(cr, input.c_str(), &ext0);
+		fillRect(cr, 0, layout.firstRowY,
+			ext0.x_advance + app.cellW, kRowH, kBlueR, kBlueG, kBlueB);
+		drawText(cr, 0, y, input, 0.33, 1.0, 1.0);
 		cairo_text_extents_t ext;
 		cairo_text_extents(cr, input.c_str(), &ext);
 		fillRect(cr, ext.x_advance, y - 2, app.cellW, 3, 1, 1, 0);

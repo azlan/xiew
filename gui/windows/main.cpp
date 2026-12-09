@@ -878,8 +878,13 @@ void drawDialog(App& app, HDC dc) {
 		app.dialogHit.boxH = rowH;
 		std::string input = app.editor.dialogInput();
 		int y = layout.firstRowY + rowH - spx(5);
-		drawText(dc, 0, y, input, kFg);
+		// Console-style prompt: replace the cells under the
+		// input and cursor with the editor background first, so
+		// the row glyphs underneath don't show through.
 		float cursorX = textWidth(dc, input);
+		fillRect(dc, 0, layout.firstRowY,
+			static_cast<int>(cursorX + app.cellW), rowH, kBlue);
+		drawText(dc, 0, y, input, kMainFg);
 		fillRect(dc, static_cast<int>(cursorX), y - spx(2),
 			static_cast<int>(app.cellW), spx(3), RGB(255, 255, 0));
 		return;
