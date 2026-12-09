@@ -259,7 +259,8 @@ bool isHexNumberToken(const std::string& t, std::string* digits) {
 
 // Format one "[...]" memory operand's inner text. RIP-relative
 // forms stay in the internal "[rip+<hex>]" shape for the editor.
-std::string formatBracketInner(const std::string& inner) {
+std::string formatBracketInner(const std::string& inner,
+	int addrSize = 4) {
 	std::string t = trimSpaces(inner);
 	if (t.compare(0, 3, "rip") == 0) {
 		size_t i = 3;
@@ -329,7 +330,12 @@ std::string formatBracketInner(const std::string& inner) {
 			out += "[";
 			if (term.sign == '-')
 				out += "-";
-			out += formatMagnitude(v, digits.size());
+			// 16-bit addressing displacements pad to
+			// 5 digits ("[bx][01234]"); others by tier.
+			if (addrSize == 2 && digits.size() >= 3 && v > 9)
+				out += padHexValue(v, 5);
+			else
+				out += formatMagnitude(v, digits.size());
 			out += "]";
 		} else {
 			out += "[" + term.text + "]";
@@ -457,7 +463,7 @@ std::string formatPlainOperand(const std::string& text,
 
 std::string formatHiewOperands(DisasmArch arch,
 	const std::string& mnemonic, const std::string& ops,
-	uint64_t immRaw = 0, int immSize = 0) {
+	uint64_t immRaw = 0, int immSize = 0, int addrSize = 4) {
 	if (arch != DisasmArch::X86 || ops.empty())
 		return ops;
 	// Split operands on top-level commas.
@@ -552,7 +558,7 @@ std::string formatHiewOperands(DisasmArch arch,
 			size_t e = t.find(']');
 			if (e != std::string::npos) {
 				operand = seg + formatBracketInner(
-					t.substr(1, e - 1));
+					t.substr(1, e - 1), addrSize);
 				// (Hiew shows no size letter on nop hints.)
 				if (first && !sizeLetter.empty()
 					&& mnemonic != "nop")
@@ -837,6 +843,7 @@ struct X86Fields {
 	size_t dispOffset = 0;
 	int dispSize = 0;
 	uint64_t dispValue = 0;
+	int addrSize = 4; // effective address size (2/4/8)
 };
 
 void parseX86Fields(const uint8_t* code, size_t length,
@@ -869,6 +876,7 @@ void parseX86Fields(const uint8_t* code, size_t length,
 	}
 	int addrSize = addr67 ? (mode64 ? 4 : (mode16 ? 4 : 2))
 		: (mode64 ? 8 : (mode16 ? 2 : 4));
+	f->addrSize = addrSize;
 	int opSize = op66 ? (mode16 ? 4 : 2) : (mode16 ? 2 : 4);
 	auto clampLen = [&](size_t v) {
 		return std::min(v, length);
@@ -1189,7 +1197,8 @@ Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
 		}
 	}
 	instruction.operands = formatHiewOperands(arch,
-		instruction.mnemonic, insns[0].op_str, immRaw, immSize);
+		instruction.mnemonic, insns[0].op_str, immRaw, immSize,
+		fields.addrSize);
 	if (arch == DisasmArch::X86 && fields.hasDisp
 		&& fields.dispSize > 0 && fields.dispValue == 0
 		&& fields.dispOffset + static_cast<size_t>(fields.dispSize)

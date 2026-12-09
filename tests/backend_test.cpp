@@ -1890,6 +1890,11 @@ int main(int argc, char** argv) {
 				check(nop0.operands == "[rax][rax][0]" ||
 					nop0.operands == "[eax][eax][0]",
 					"encoded disp0 shows [0] bracket");
+				auto disp16 = dis.decodeArch(
+					std::vector<uint8_t>{ 0x8B, 0x87, 0x34, 0x12 }.data(),
+					4, 0, xiew::DisasmArch::X86, 16, false);
+				check(disp16.operands == "ax,[bx][01234]",
+					"16-bit disp16 pads to 5 digits");
 				auto im64a = dis.decodeArch(
 					std::vector<uint8_t>{ 0x48, 0xB8, 0x34, 0x12,
 						0, 0, 0, 0, 0, 0 }.data(), 10, 0,

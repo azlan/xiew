@@ -674,7 +674,12 @@ record. Remaining work, roughly in suggested order:
   and Macro manager live-compared and fixed: Tab opens the
   assembler prefilled-selected, Alt+F3 = CryBlk/Dword gating,
   Crypt grey panel with register dump, Macro `# LS Keys
-  Delay(ms) Name` list with Macro0 defaults FailSr on + 400 ms.)
+  Delay(ms) Name` list with Macro0 defaults FailSr on + 400 ms.
+  Placeholder audit done: blank-label bar keys (ELF fields
+  F9/F10/F12, Files F11/F12) are silent no-ops — ours previously
+  popped messages and quit on ELF F10. 16-bit disp16 pads to
+  5 digits. Mach-O: orig hiew32 does not recognize it (shows
+  the MZ page); ours parses Mach-O (deliberate divergence).)
 - Real-world ELF comparison (only synthetic fixtures so far);
   16-bit disassembly operand formatting (disp16 padding);
   Mach-O/NE/LE/LX/NLM pages live-check if sample files appear.

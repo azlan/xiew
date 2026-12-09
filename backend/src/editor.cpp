@@ -8955,8 +8955,8 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				sectionsDialogIndex_ = 0;
 				return;
 			}
-			showMessage("Original header view");
-			return;
+			return; // no OldHdr page for this format: silent
+				// no-op (blank/unbound bar key)
 		case Key::F9:
 			if (headerPage_ == 2) {
 				importFilterDll_ = false; // FlName
@@ -8981,8 +8981,8 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				sectionsDialogIndex_ = 0;
 				return;
 			}
-			showMessage("No export directory");
-			return;
+			return; // no export directory: silent no-op
+				// (F9 is a blank bar label here)
 		case Key::F10:
 			if (headerPage_ == 2) {
 				importFilterDll_ = true; // FlDLL
@@ -9003,6 +9003,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				sectionsDialogIndex_ = 0;
 				return;
 			}
+			if (headerPage_ == 0)
+				return; // fields page, other formats: F10
+					// unbound (blank bar label; silent
+					// no-op verified live on ELF)
 			closeDialog();
 			requestQuit();
 			return;
@@ -9131,8 +9135,9 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			else if (executable_.format == ExecutableFormat::Pecoff) {
 				headerPage_ = 6; // Resour
 				sectionsDialogIndex_ = 0;
-			} else
-				showMessage("No resource directory");
+			}
+			// no resource directory: silent no-op (F12 is a
+			// blank bar label for non-PE formats)
 			return;
 		case Key::PageUp:
 			if (headerPage_ == 2) {
@@ -9434,10 +9439,9 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			openDialog(Dialog::FileFilter, filesFilter_);
 			return;
 		case Key::F11:
-			showMessage("Not wired yet");
-			return;
 		case Key::F12:
-			showMessage("Not wired yet");
+			// Files bar F11/F12 are blank in hiew32:
+			// silent no-ops (verified live).
 			return;
 		case Key::Insert:
 			if (!filesHistoryMode_) {
