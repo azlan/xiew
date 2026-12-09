@@ -716,7 +716,7 @@ void drawStatus(App& app, Frame& fr) {
 			int lw = strWidth(item.label);
 			int step = uniform ? pitch : nw + lw + 1;
 			fr.drawAt(y, x, kNumBox, num, app.width);
-			fr.drawAt(y, x + nw, kStatus, item.label, app.width);
+			fr.drawAt(y, x + nw, Style{ 30, 46 }, item.label, app.width);
 			app.statusHits.push_back({
 				x, x + step, item.number,
 				shownMod == Editor::BarModifier::Alt,

@@ -64,6 +64,9 @@ constexpr int kMarginX = 12;
 constexpr COLORREF kBlue = RGB(0, 0, 168);
 constexpr COLORREF kCursor = RGB(0, 168, 168);
 constexpr COLORREF kFg = RGB(255, 255, 255);
+// DOS Hiew main-screen text (hex bytes, ASCII pane, Text view):
+// bright cyan on blue, as in hiew32.exe.
+constexpr COLORREF kMainFg = RGB(85, 255, 255);
 constexpr COLORREF kOff = RGB(140, 217, 255);
 constexpr COLORREF kSel = RGB(0, 115, 217);
 constexpr COLORREF kBar = RGB(168, 0, 0);
@@ -440,7 +443,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 		// text starting at the left margin (verified live).
 		if (mode == Mode::Hex) {
 			drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
-				rowBottom - baseGap, offsetText, kOff);
+				rowBottom - baseGap, offsetText, kMainFg);
 		}
 
 		if (mode == Mode::Disasm) {
@@ -523,11 +526,8 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 					" ;" + line.comment, kOff);
 			}
 			{
-				double gr = isCursor ? 1.0 : 0.55;
-				double gg = isCursor ? 1.0 : 0.85;
-				double gb = isCursor ? 1.0 : 1.0;
-				COLORREF gc = RGB(static_cast<int>(gr * 255),
-					static_cast<int>(gg * 255), static_cast<int>(gb * 255));
+				COLORREF gc = isCursor ? RGB(255, 255, 255)
+					: kMainFg;
 				drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
 					rowBottom - baseGap, offsetText, gc);
 			}
@@ -583,7 +583,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				}
 			}
 			drawText(dc, static_cast<int>(layout.textX * app.cellW),
-				rowBottom - baseGap, rowText, kFg);
+				rowBottom - baseGap, rowText, kMainFg);
 			// Cursor glyph overdrawn dark on its white box.
 			if (cursor >= static_cast<size_t>(line.offset)
 				&& cursor < static_cast<size_t>(line.offset)
@@ -607,9 +607,10 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			bool isCursor = offset == cursor;
 			int bc = colorAt(i);
 			if (isCursor) {
-				// Hiew cursor: white box, dark byte.
+				// Hiew cursor: white box tightly wrapping
+				// the two hex chars, dark byte.
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowY + 1, static_cast<int>(app.cellW * 3 - 1),
+					rowY + 1, static_cast<int>(app.cellW * 2 + 1),
 					rowH - 2, RGB(255, 255, 255));
 			} else if (bc >= 0) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
@@ -623,7 +624,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				hexDigitChar(byte & 0xF), '\0' };
 			drawText(dc, static_cast<int>(cellX * app.cellW),
 				rowBottom - baseGap, text,
-				isCursor ? RGB(0, 0, 168) : kFg);
+				isCursor ? RGB(0, 0, 168) : kMainFg);
 			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
 				float dashX = (cellX + 2) * app.cellW;
 				drawText(dc, static_cast<int>(dashX), rowBottom - baseGap,
@@ -651,7 +652,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				app.editor.byteAt(offset));
 			drawText(dc, static_cast<int>(cellX * app.cellW),
 				rowBottom - baseGap, glyph,
-				isCursor ? RGB(0, 0, 168) : kFg);
+				isCursor ? RGB(0, 0, 168) : kMainFg);
 		}
 	}
 
@@ -809,7 +810,7 @@ void drawStatus(App& app, HDC dc) {
 			// White on DOS teal (~4.8:1) instead of bright cyan
 			// on teal (~3.8:1) for label readability.
 			drawText(dc, static_cast<int>(x + nw),
-				y + statusH - scaledPx(app, 7), label, kFg);
+				y + statusH - scaledPx(app, 7), label, RGB(0, 0, 0));
 			app.statusHits.push_back({
 				x, x + static_cast<float>(step),
 				item.number,

@@ -1766,30 +1766,31 @@ std::string Editor::topBarLeft() const {
 		: doc_.path().size() <= 40 ? doc_.path()
 		: baseName(doc_.path());
 	std::string out = " " + name;
-	// Hiew flags (hiew32.exe top bar "?FRO --------"): F always,
-	// R/W = read/write mode, O/I = overwrite/insert, and the word
-	// EDITMODE in edit mode; '+' = modified. Verified live.
-	out += searchReverse_ ? " B" : " F";
-	out += editMode_ ? " W" : " R";
-	out += insertMode_ ? " I" : " O";
+	// Hiew flags (hiew32.exe top bar "↓FRO --------"): search
+	// direction arrow (↑ forward / ↓ backward), F, R/W =
+	// read/write mode, O/I = overwrite/insert, and the word
+	// EDITMODE in edit mode. Verified live against the original
+	// with a CP437-capable font.
+	out += searchReverse_ ? " \u2193F" : " \u2191F";
+	out += editMode_ ? "W" : "R";
+	out += insertMode_ ? "I" : "O";
 	if (editMode_)
 		out += " EDITMODE";
+	// Bookmark slot field for this view: 8 positions ('-' =
+	// empty slot, '■' = saved bookmark). Verified live.
+	{
+		const auto& bm = bookmarks_[mode_ == Mode::Hex ? 0
+			: mode_ == Mode::Disasm ? 1 : 2];
+		out += " ";
+		for (size_t i = 0; i < 8; ++i)
+			out += i < bm.size() ? "\u25A0" : "-";
+	}
 	if (recording_)
 		out += " REC";
 	if (anchor_)
 		out += " *";
 	if (doc_.modified())
 		out += " [+]";
-	// Bookmark stack dashes for this view, one per saved location.
-	{
-		const auto& bm = bookmarks_[mode_ == Mode::Hex ? 0
-			: mode_ == Mode::Disasm ? 1 : 2];
-		if (!bm.empty()) {
-			out += "  ";
-			for (size_t i = 0; i < bm.size(); ++i)
-				out += "-";
-		}
-	}
 	return out;
 }
 
@@ -5582,22 +5583,33 @@ void Editor::clampCursor() {
 	cursor_ = std::min(cursor_, doc_.size() - 1);
 }
 
-void Editor::scrollCursorToTop() {
-	if (doc_.empty())
+void Editor::centerCursor() {
+	// Hiew goto/search landing: the target row is placed in the
+	// middle of the viewport (verified live in hiew32.exe; the
+	// cursor highlight sits mid-screen after F5 goto).
+	if (doc_.empty() || visibleRows_ <= 0) {
+		ensureVisible();
 		return;
+	}
+	int half = std::max(0, visibleRows_ / 2);
 	if (mode_ == Mode::Disasm) {
 		ensureDisasmVisible();
-		topInstr_ = instrIndexForOffset(cursor_);
+		size_t index = instrIndexForOffset(cursor_);
+		topInstr_ = index > static_cast<size_t>(half)
+			? index - static_cast<size_t>(half) : 0;
 		ensureDisasmCount(topInstr_ +
-			static_cast<size_t>(std::max(0, visibleRows_)));
+			static_cast<size_t>(visibleRows_));
 		return;
 	}
 	if (mode_ == Mode::Text) {
-		topOffset_ = textRowStartFor(cursor_);
+		topOffset_ = textRowAdvance(textRowStartFor(cursor_), -half);
 		return;
 	}
 	size_t bpr = static_cast<size_t>(std::max(1, bytesPerRow_));
-	topOffset_ = (cursor_ / bpr) * bpr;
+	size_t row = cursor_ / bpr;
+	size_t topRow = row > static_cast<size_t>(half)
+		? row - static_cast<size_t>(half) : 0;
+	topOffset_ = topRow * bpr;
 }
 
 void Editor::ensureVisible() {
@@ -6158,7 +6170,7 @@ void Editor::runGoto(const std::string& input) {
 		if (auto off = addressToFileOffset(executable_, value)) {
 			cursor_ = std::min(*off, doc_.size() - 1);
 			clearSelection();
-			scrollCursorToTop();
+			centerCursor();
 			message_ = "VA " + hexU64(value, true);
 			return;
 		}
@@ -6166,7 +6178,7 @@ void Editor::runGoto(const std::string& input) {
 	cursor_ = static_cast<size_t>(std::min<uint64_t>(value,
 		static_cast<uint64_t>(doc_.size() - 1)));
 	clearSelection();
-	scrollCursorToTop();
+	centerCursor();
 	message_ = "Offset " + hexOffset(cursor_);
 }
 
@@ -6256,7 +6268,7 @@ void Editor::runGotoInput(const std::string& input) {
 			target = static_cast<long long>(doc_.size() - 1);
 		cursor_ = static_cast<size_t>(target);
 		clearSelection();
-		scrollCursorToTop();
+		centerCursor();
 		message_ = "Offset " + hexOffset(cursor_);
 		return;
 	}
@@ -6270,7 +6282,7 @@ void Editor::runGotoInput(const std::string& input) {
 			if (auto off = addressToFileOffset(executable_, va)) {
 				cursor_ = std::min(*off, doc_.size() - 1);
 				clearSelection();
-				scrollCursorToTop();
+				centerCursor();
 				message_ = "VA " + hexU64(va, true);
 				return;
 			}
@@ -6488,7 +6500,7 @@ void Editor::runSearchMode(const std::string& input, int mode) {
 		anchor_ = *found + foundSpan - 1;
 	else
 		clearSelection();
-	ensureVisible();
+	centerCursor();
 	message_ = "Found at " + hexOffset(cursor_);
 }
 

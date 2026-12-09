@@ -331,7 +331,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 		} else if (mode == Mode::Hex) {
 			// Text view is gutterless in Hiew.
 			drawText(cr, layout.offsetX * app.cellW, rowBottom - 5,
-				offsetText, kOffR, kOffG, kOffB);
+				offsetText, 0.33, 1.0, 1.0);
 		}
 
 		if (mode == Mode::Disasm) {
@@ -426,9 +426,9 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			// Redraw gutter last (bright on cursor row) so the
 			// selection highlight never covers ".VA:".
 			{
-				double gr = isCursor ? 1.0 : kOffR;
-				double gg = isCursor ? 1.0 : kOffG;
-				double gb = isCursor ? 1.0 : kOffB;
+				double gr = isCursor ? 1.0 : 0.33;
+				double gg = isCursor ? 1.0 : 1.0;
+				double gb = isCursor ? 1.0 : 1.0;
 				drawText(cr, layout.offsetX * app.cellW, rowBottom - 5,
 					offsetText, gr, gg, gb);
 			}
@@ -482,7 +482,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				}
 			}
 			drawText(cr, layout.textX * app.cellW, rowBottom - 5,
-				rowText, kFgR, kFgG, kFgB);
+				rowText, 0.33, 1.0, 1.0);
 			continue;
 		}
 
@@ -495,9 +495,10 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			bool isCursor = offset == cursor;
 			int bc = i < line.colors.size() ? line.colors[i] : -1;
 			if (isCursor) {
-				// Hiew cursor: white box, dark byte.
+				// Hiew cursor: white box tightly wrapping
+				// the two hex chars, dark byte.
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
-					app.cellW * 3 - 1, kRowH - 2,
+					app.cellW * 2 + 1, kRowH - 2,
 					1.0, 1.0, 1.0);
 			} else if (bc >= 0) {
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
@@ -511,8 +512,8 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			char text[3] = { hexDigitChar(byte >> 4),
 				hexDigitChar(byte & 0xF), '\0' };
 			drawText(cr, cellX * app.cellW, rowBottom - 5, text,
-				isCursor ? 0.0 : kFgR, isCursor ? 0.0 : kFgG,
-				isCursor ? 0.66 : kFgB);
+				isCursor ? 0.0 : 0.33, isCursor ? 0.0 : 1.0,
+				isCursor ? 0.66 : 1.0);
 			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
 				float dashX = (cellX + 2) * app.cellW;
 				drawText(cr, dashX, rowBottom - 5, "-",
@@ -541,8 +542,8 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			std::string glyph = app.editor.cp437Glyph(
 				app.editor.byteAt(offset));
 			drawText(cr, cellX * app.cellW, rowBottom - 5, glyph,
-				isCursor ? 0.0 : kFgR, isCursor ? 0.0 : kFgG,
-				isCursor ? 0.66 : kFgB);
+				isCursor ? 0.0 : 0.33, isCursor ? 0.0 : 1.0,
+				isCursor ? 0.66 : 1.0);
 		}
 		(void)asciiFocus;
 	}
@@ -695,7 +696,7 @@ void drawStatus(App& app, cairo_t* cr) {
 			drawText(cr, x, y + kStatusH - 7, num, 1, 1, 1);
 			// White labels on DOS teal: bright cyan on teal is
 			// only ~3.8:1 contrast; white reaches ~4.8:1.
-			drawText(cr, x + nw, y + kStatusH - 7, label, 1, 1, 1);
+			drawText(cr, x + nw, y + kStatusH - 7, label, 0, 0, 0);
 			app.statusHits.push_back({
 				x, x + static_cast<float>(step),
 				item.number,

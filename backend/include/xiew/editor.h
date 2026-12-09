@@ -364,7 +364,7 @@ private:
 	// field, 1 = hex field (search dialog focus).
 	void runSearchMode(const std::string& input, int mode);
 	void toggleSearchField();
-	void scrollCursorToTop(); // goto landing: target row at viewport top
+	void centerCursor(); // goto/search landing: target row centered
 	void runSearchAssembler(const std::string& input);
 	void runGoto(const std::string& input);
 	void runGotoInput(const std::string& input);

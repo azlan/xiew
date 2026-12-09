@@ -526,10 +526,14 @@ until F3. Stray keystrokes must never corrupt bytes.
   plain F4 is a no-op; top bar shows `aXX` + format only in Code
   (`PE+` for PE32+), full path when it fits. Text view is always
   line-aware (Wrap only continues long lines) with Wrap/Tab
-  "Auto" per file type (heuristic in `resetAfterOpen`).
+  "Auto" per file type (heuristic in `resetAfterOpen`). Main-screen
+  colors: bright-cyan hex/ascii/text on blue, tight white cursor
+  box, black-on-teal F-bar labels; top-bar flags are
+  `↑FRO`/`↓FRO` (direction arrow + F + R/W + O/I) followed by the
+  8-slot bookmark field (`-` empty, `■` saved).
 - Dialogs vs hiew32.exe (live): Goto is a bare top-line prompt
-  (empty field, charset-filtered; landing is top-aligned by user
-  preference — the original centers it); Search is a dual
+  (empty field, charset-filtered, landing centered like the
+  original); Search is a dual
   ASCII/Hex-field grey panel with `[Forward][File][Case][Even]`
   title toggles (F2/F4/F6, Tab/Up/Down field switch; ASCII field
   searches literal text, Hex field searches hex — no sniffing);
