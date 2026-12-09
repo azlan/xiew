@@ -135,9 +135,9 @@ struct Style {
 };
 
 constexpr Style kDefault{ 97, 44 }; // white on blue (editor bg)
-constexpr Style kOff{ 96, 44 }; // bright cyan on blue
+constexpr Style kOff{ 96, 44 }; // bright cyan on blue (main text/gutter)
 constexpr Style kCursorCell{ 30, 47 }; // black on white (Hiew cursor box)
-constexpr Style kSelCell{ 97, 105 }; // white on bright magenta (Hiew selection)
+constexpr Style kSelCell{ 96, 105 }; // bright cyan on bright magenta (Hiew selection)
 constexpr Style kTopBar{ 30, 47 }; // black on light grey
 constexpr Style kTopBarNoFile{ 97, 41 }; // white on red
 constexpr Style kRuler{ 97, 46 }; // white on teal (contrast)
@@ -459,11 +459,11 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 			return kCursorCell;
 		int bc = i < line.colors.size() ? line.colors[i] : -1;
 		if (bc >= 0)
-			return Style{ 97, kBlockBg[std::max(0, std::min(15, bc))] };
+			return Style{ 96, kBlockBg[std::max(0, std::min(15, bc))] };
 		if (app.editor.isSelected(offset))
 			return app.editor.mode() == Mode::Text
 				? Style{ 30, 47 } : kSelCell;
-		return kDefault;
+		return kOff;
 	};
 
 	for (size_t row = 0; row < lines.size(); ++row) {
@@ -488,7 +488,7 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 			if (bc >= 0 && !isCursor)
 				rowStyle = Style{ 96, kBlockBg[std::max(0, std::min(15, bc))] };
 			else if (selected && !isCursor)
-				rowStyle = Style{ 96, 104 };
+				rowStyle = Style{ 96, 105 };
 			if (rowStyle.bg != kDefault.bg)
 				fr.fillRow(y, rowStyle);
 			std::string padded = line.opcodes;
@@ -606,7 +606,7 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 			}
 			if (i > 0) {
 				const char* sep = ((i % 4) == 0) ? "-" : " ";
-				fr.drawAt(y, cx - 1, kDefault, sep, app.width);
+				fr.drawAt(y, cx - 1, kOff, sep, app.width);
 			}
 			uint8_t byte = app.editor.byteAt(offset);
 			char two[3] = { "0123456789ABCDEF"[byte >> 4],
@@ -820,7 +820,7 @@ void drawDialog(App& app, Frame& fr) {
 		app.dialogHit.boxW = app.width;
 		app.dialogHit.boxH = 1;
 		std::string input = app.editor.dialogInput();
-		fr.drawAt(layout.firstRowY, 0, kDefault, input, app.width);
+		fr.drawAt(layout.firstRowY, 0, kOff, input, app.width);
 		int iw = strWidth(input);
 		if (iw < app.width)
 			fr.drawAt(layout.firstRowY, iw, Style{ 30, 43 }, " ",
@@ -859,7 +859,7 @@ void drawDialog(App& app, Frame& fr) {
 				++boxH;
 	} else if (isSearch || dialog == Dialog::Replace) {
 		boxW = std::min(app.width - 4, 96);
-		boxH = dialog == Dialog::Replace ? 10 : 8;
+		boxH = dialog == Dialog::Replace ? 12 : 8;
 	} else if (isGrey) {
 		boxW = std::min(app.width - 4, 88);
 		boxH = 6;
@@ -909,7 +909,8 @@ void drawDialog(App& app, Frame& fr) {
 	drawBoxBorder(fr, boxX, boxY, boxW, boxH,
 		Style{ panelStyle.fg, panelStyle.bg });
 	if (isImport || isFiles || isHeader || isStrings || isSearch ||
-		isGrey || dialog == Dialog::Flags) {
+		isGrey || dialog == Dialog::Flags ||
+		dialog == Dialog::Replace) {
 		// Inner double border, as in the GUI frontends.
 		if (boxW > 8 && boxH > 6)
 			drawBoxBorder(fr, boxX + 1, boxY + 1, boxW - 2,
@@ -941,8 +942,10 @@ void drawDialog(App& app, Frame& fr) {
 			std::string(static_cast<size_t>(tw + 1), ' '),
 			boxX + boxW);
 		fr.drawAt(boxY, tx, panelStyle, title, boxX + boxW);
-	} else if (!isMessage) {
-		// Maroon title strip.
+	} else if (!isPanel) {
+		// Maroon title strip (non-panel dialogs only; panels
+		// without a branch above, e.g. EntryEdit/Message, get
+		// no strip like the GUI frontends).
 		for (int cx = boxX + 1; cx < boxX + boxW - 1; ++cx)
 			fr.drawAt(boxY + 1, cx, Style{ 97, 41 }, " ",
 				boxX + boxW);

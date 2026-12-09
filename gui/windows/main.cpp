@@ -993,7 +993,7 @@ void drawDialog(App& app, HDC dc) {
 	} else if (isSearch || dialog == Dialog::Replace) {
 		boxW = std::min(app.width - spx(40), spx(760));
 		boxH = dialog == Dialog::Replace
-			? std::min(app.height - spx(80), spx(36) + 6 * rowH)
+			? std::min(app.height - spx(80), spx(52) + 6 * rowH)
 			: spx(210);
 	} else if (isGrey) {
 		boxW = std::min(app.width - spx(40), spx(700));
@@ -1109,7 +1109,8 @@ void drawDialog(App& app, HDC dc) {
 		drawText(dc, boxX + boxW - spx(36), boxY + spx(20), "[x]", xc);
 	}
 	int textY = (isHeader || isImport || isFiles || isStrings ||
-			isHelp || isMessage || isSearch || isGrey)
+			isHelp || isMessage || isSearch || isGrey ||
+			dialog == Dialog::Replace)
 		? boxY + spx(34) : boxY + spx(48);
 	if (isMessage)
 		textY = boxY + boxH / 2 + spx(6);

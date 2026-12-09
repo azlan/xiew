@@ -858,7 +858,7 @@ void drawDialog(App& app, cairo_t* cr) {
 	} else if (isSearch || dialog == Dialog::Replace) {
 		boxW = std::min(app.width - 40, 760);
 		boxH = dialog == Dialog::Replace
-			? std::min(app.height - 80, 36 + 6 * kRowH) : 210;
+			? std::min(app.height - 80, 52 + 6 * kRowH) : 210;
 	} else if (isGrey) {
 		boxW = std::min(app.width - 40, 700);
 		boxH = 150;
@@ -988,7 +988,8 @@ void drawDialog(App& app, cairo_t* cr) {
 		drawText(cr, boxX + boxW - 36, boxY + 20, "[x]", xr, xg, xb);
 	}
 	int textY = (isHeader || isImport || isFiles || isStrings ||
-			isHelp || isMessage || isSearch || isGrey)
+			isHelp || isMessage || isSearch || isGrey ||
+			dialog == Dialog::Replace)
 		? boxY + 34 : boxY + 48;
 	if (isMessage)
 		textY = boxY + boxH / 2 + 6;

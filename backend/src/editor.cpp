@@ -1966,6 +1966,9 @@ std::string Editor::dialogTitle() const {
 			return mode_ == Mode::Disasm ? "[CodeEdit]" : "[HexEdit]";
 		return mode_ == Mode::Text ? "[Text]"
 			: mode_ == Mode::Disasm ? "[Code]" : "[Hex]";
+	case Dialog::Flags: return "Flags";
+	case Dialog::SaveConfirm: return "Save changes";
+	case Dialog::HeaderEntryEdit: return "Header entry";
 	case Dialog::Quit: return "Quit";
 	case Dialog::None: return "";
 	}
