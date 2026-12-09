@@ -867,11 +867,11 @@ void drawStatus(App& app, HDC dc) {
 			fillRect(dc, static_cast<int>(x), y,
 				static_cast<int>(nw), statusH, RGB(0, 0, 0));
 			drawText(dc, static_cast<int>(x),
-				y + statusH - scaledPx(app, 5), num, kFg);
+				y + statusH - scaledPx(app, 3), num, kFg);
 			// White on DOS teal (~4.8:1) instead of bright cyan
 			// on teal (~3.8:1) for label readability.
 			drawText(dc, static_cast<int>(x + nw),
-				y + statusH - scaledPx(app, 5), label, RGB(0, 0, 0));
+				y + statusH - scaledPx(app, 3), label, RGB(0, 0, 0));
 			app.statusHits.push_back({
 				x, x + static_cast<float>(step),
 				item.number,
@@ -886,7 +886,7 @@ void drawStatus(App& app, HDC dc) {
 	std::string text = app.editor.message().empty()
 		? app.editor.statusLine()
 		: app.editor.message();
-	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 5), text,
+	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 3), text,
 		RGB(255, 255, 0));
 	checkerboard();
 }
