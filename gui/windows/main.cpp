@@ -288,6 +288,12 @@ std::wstring utf8ToWide(const std::string& s) {
 }
 
 // y is a baseline, matching the Cairo frontend's drawText convention.
+// Note it is NOT the glyph baseline: TextOut's top is
+// yBaseline - fontHeight, so glyphs land tmDescent above the
+// nominal baseline. The parameter is the font line box's bottom
+// edge; boxes around text must anchor to that line box
+// (top = yBaseline - fontHeight) or center it, never to the
+// nominal baseline with a fixed pixel offset.
 void drawText(HDC dc, int x, int yBaseline, const std::string& text,
 	COLORREF color) {
 	SetTextColor(dc, color);
@@ -295,6 +301,12 @@ void drawText(HDC dc, int x, int yBaseline, const std::string& text,
 	std::wstring w = utf8ToWide(text);
 	TextOutW(dc, x, yBaseline - g_app.fontHeight, w.c_str(),
 		static_cast<int>(w.size()));
+}
+
+// Baseline parameter for drawText that centers the font line
+// box vertically in [boxTop, boxTop + boxH).
+int centeredBaseline(const App& app, int boxTop, int boxH) {
+	return boxTop + (boxH + app.fontHeight) / 2;
 }
 
 float textWidth(HDC dc, const std::string& text) {
@@ -419,10 +431,10 @@ void drawTopBar(App& app, HDC dc, const Layout& layout) {
 	if (app.editor.mode() == Mode::Disasm && !app.editor.hasExecutable())
 		right += std::string(" (") + app.editor.archName() + ")";
 	right += " ";
-	drawText(dc, 0, y + topBarH - scaledPx(app, 6), left, fg);
+	drawText(dc, 0, centeredBaseline(app, y, topBarH), left, fg);
 	float rw = textWidth(dc, right);
 	drawText(dc, static_cast<int>(app.width - rw - scaledPx(app, 8)),
-		y + topBarH - scaledPx(app, 6), right, fg);
+		centeredBaseline(app, y, topBarH), right, fg);
 	(void)layout;
 }
 
@@ -456,9 +468,15 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 		const LineView& line = lines[row];
 		int rowY = layout.firstRowY + static_cast<int>(row) * rowH;
 		int rowBottom = rowY + rowH;
+		// Cell boxes wrap the glyph line box (top at the
+		// baseline parameter minus fontHeight), like the
+		// cursor boxes below; rowY+1 anchored them a descent
+		// too low, leaving glyph tops poking out above.
 		auto paintSelection = [&](float x0, float x1) {
-			fillRect(dc, static_cast<int>(x0 * app.cellW), rowY + 1,
-				static_cast<int>((x1 - x0) * app.cellW), rowH - 2, kSel);
+			fillRect(dc, static_cast<int>(x0 * app.cellW),
+				rowBottom - baseGap - app.fontHeight,
+				static_cast<int>((x1 - x0) * app.cellW),
+				app.fontHeight, kSel);
 		};
 		auto colorAt = [&](size_t i) -> int {
 			return i < line.colors.size() ? line.colors[i] : -1;
@@ -489,9 +507,9 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			if (bc >= 0 && !isCursor) {
 				fillRect(dc,
 					static_cast<int>((layout.disasmX - 1) * app.cellW),
-					rowY + 1,
-					static_cast<int>((hexW + 31) * app.cellW), rowH - 2,
-					blockColorRef(bc));
+					rowBottom - baseGap - app.fontHeight,
+					static_cast<int>((hexW + 31) * app.cellW),
+					app.fontHeight, blockColorRef(bc));
 			} else if (selected && !isCursor) {
 				paintSelection(layout.disasmX - 1,
 					layout.disasmX + hexW + 30);
@@ -619,21 +637,25 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				if (isCursor) {
 					fillRect(dc,
 						static_cast<int>(cellX * app.cellW - 1),
-						rowY + 1, static_cast<int>(app.cellW + 1),
-						rowH - 2, RGB(255, 255, 255));
+						rowBottom - baseGap - app.fontHeight +
+							scaledPx(app, 1),
+						static_cast<int>(app.cellW + 1),
+						app.fontHeight, RGB(255, 255, 255));
 				} else if (bc >= 0) {
 					fillRect(dc,
 						static_cast<int>(cellX * app.cellW - 1),
-						rowY + 1, static_cast<int>(app.cellW + 1),
-						rowH - 2, blockColorRef(bc));
+						rowBottom - baseGap - app.fontHeight,
+						static_cast<int>(app.cellW + 1),
+						app.fontHeight, blockColorRef(bc));
 				} else if (app.editor.isSelected(offset)) {
 					// Text selection: light-grey cells
 					// (glyphs overdrawn dark below), like
 					// Hiew's highlighted match in Text view.
 					fillRect(dc,
 						static_cast<int>(cellX * app.cellW - 1),
-						rowY + 1, static_cast<int>(app.cellW + 1),
-						rowH - 2, RGB(192, 192, 192));
+						rowBottom - baseGap - app.fontHeight,
+						static_cast<int>(app.cellW + 1),
+						app.fontHeight, RGB(192, 192, 192));
 				}
 			}
 			drawText(dc, static_cast<int>(layout.textX * app.cellW),
@@ -686,8 +708,9 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 					g_app.fontHeight, RGB(192, 192, 192));
 			} else if (bc >= 0) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowY + 1, static_cast<int>(app.cellW * 3 - 1),
-					rowH - 2, blockColorRef(bc));
+					rowBottom - baseGap - app.fontHeight,
+					static_cast<int>(app.cellW * 3 - 1),
+					app.fontHeight, blockColorRef(bc));
 			} else if (app.editor.isSelected(offset)) {
 				paintSelection(cellX, cellX + 3);
 			}
@@ -717,8 +740,9 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 					g_app.fontHeight, RGB(192, 192, 192));
 			} else if (bc >= 0) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowY + 1, static_cast<int>(app.cellW + 1),
-					rowH - 2, blockColorRef(bc));
+					rowBottom - baseGap - app.fontHeight,
+					static_cast<int>(app.cellW + 1),
+					app.fontHeight, blockColorRef(bc));
 			} else if (app.editor.isSelected(offset)) {
 				paintSelection(cellX, cellX + 1);
 			}
@@ -793,14 +817,8 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 void drawStatus(App& app, HDC dc) {
 	int statusH = scaledPx(app, kStatusH);
 	int y = app.height - statusH;
-	// Vertically center the font line box in the bar.
-	// drawText's baseline parameter is offset by the descent
-	// (TextOut's top is baseline - tmHeight, so glyphs land
-	// `descent` above the nominal baseline); anchoring a fixed
-	// 6px above the bar bottom pushed the whole line box above
-	// the bar top at high DPI, hugging the text to the top with
-	// a deep empty strip below the baseline.
-	int barBaseline = y + (statusH + app.fontHeight) / 2;
+	// Center the font line box in the bar (see drawText).
+	int barBaseline = centeredBaseline(app, y, statusH);
 	// Hiew F-bar background is black; label cells are steel
 	// blue (sampled from hiew32.exe: RGB(58,150,221)).
 	fillRect(dc, 0, y, app.width, statusH, RGB(0, 0, 0));
@@ -818,20 +836,41 @@ void drawStatus(App& app, HDC dc) {
 		fillRect(dc, app.width - bw, y - bh, bw, bh,
 			RGB(255, 255, 255));
 		drawText(dc, app.width - bw + scaledPx(app, 4),
-			y - scaledPx(app, 5), buf, RGB(0, 0, 0));
+			centeredBaseline(app, y - bh, bh), buf, RGB(0, 0, 0));
 	}
 	// Dithered remainder of the bottom line (Hiew's
 	// checkerboard segment fills whatever the F-key items
-	// leave at the right; dark grey squares on black).
+	// leave at the right; dark grey squares on black). One
+	// pattern-brush fill instead of a fillRect (brush
+	// create/delete) per square: at 200% DPI the remainder
+	// is ~1500 squares, ~3ms of GDI calls per paint.
 	auto checkerboard = [&](float fromX) {
 		int x0 = std::max(0, static_cast<int>(fromX));
+		if (x0 >= app.width)
+			return;
 		int sq = scaledPx(app, 2);
-		for (int yy = y; yy < y + statusH; yy += sq)
-			for (int xx = x0; xx < app.width; xx += sq) {
-				bool dark = ((xx - x0) / sq + (yy - y) / sq) % 2 == 0;
-				fillRect(dc, xx, yy, sq, sq,
-					dark ? RGB(0, 0, 0) : RGB(58, 58, 58));
-			}
+		// 2x2-sq tile, dark squares on the diagonal; brush
+		// origin at (x0, y) keeps the old parity (the square
+		// at (x0, y) is dark).
+		HDC mem = CreateCompatibleDC(dc);
+		HBITMAP tile = CreateCompatibleBitmap(dc, sq * 2, sq * 2);
+		HGDIOBJ oldTile = SelectObject(mem, tile);
+		fillRect(mem, 0, 0, sq, sq, RGB(0, 0, 0));
+		fillRect(mem, sq, 0, sq, sq, RGB(58, 58, 58));
+		fillRect(mem, 0, sq, sq, sq, RGB(58, 58, 58));
+		fillRect(mem, sq, sq, sq, sq, RGB(0, 0, 0));
+		SelectObject(mem, oldTile);
+		HBRUSH pattern = CreatePatternBrush(tile);
+		HGDIOBJ oldBrush = SelectObject(dc, pattern);
+		POINT prevOrg{};
+		SetBrushOrgEx(dc, x0, y, &prevOrg);
+		RECT rc{ x0, y, app.width, y + statusH };
+		FillRect(dc, &rc, pattern);
+		SetBrushOrgEx(dc, prevOrg.x, prevOrg.y, nullptr);
+		SelectObject(dc, oldBrush);
+		DeleteObject(pattern);
+		DeleteObject(tile);
+		DeleteDC(mem);
 	};
 	auto bar = app.editor.dialogKeyBar();
 	Editor::BarModifier shownMod = Editor::BarModifier::None;
@@ -872,6 +911,11 @@ void drawStatus(App& app, HDC dc) {
 					item.label.size());
 			pitch = std::max(pitch, itemW);
 		}
+		// Floor the pitch at the normal bar's slot width
+		// (1-char number + 6-char label segment): number-only
+		// dialog bars (e.g. Goto) have all-blank labels and
+		// would otherwise collapse every slot to its number box.
+		pitch = std::max(pitch, 7.0 * app.cellW);
 		bool uniform = pitch > 0 &&
 			pitch * static_cast<double>(bar.size()) <=
 				app.width - 3 * app.cellW;
@@ -1057,6 +1101,10 @@ void drawDialog(App& app, HDC dc) {
 	}
 	int boxX = std::max(0, (app.width - boxW) / 2);
 	int boxY = std::max(0, (app.height - boxH) / 2);
+	// Title-on-border strips are spx(20) tall at boxY-spx(3)
+	// (Files path, Help/grey titles): center the line box in
+	// the strip instead of anchoring to its nominal baseline.
+	int stripBaseline = centeredBaseline(app, boxY - spx(3), spx(20));
 
 	app.dialogHit = DialogHitInfo();
 	app.dialogHit.active = true;
@@ -1102,7 +1150,7 @@ void drawDialog(App& app, HDC dc) {
 			fillRect(dc, boxX + spx(12), boxY - spx(3),
 				static_cast<int>(tw + spx(8)), spx(20),
 				kPanelBlue);
-			drawText(dc, boxX + spx(16), boxY + spx(12), shown,
+			drawText(dc, boxX + spx(16), stripBaseline, shown,
 				RGB(0, 0, 89));
 		}
 	} else if (isHelp) {
@@ -1114,7 +1162,7 @@ void drawDialog(App& app, HDC dc) {
 		int tx = boxX + (boxW - static_cast<int>(tw)) / 2;
 		fillRect(dc, tx - spx(4), boxY - spx(3),
 			static_cast<int>(tw + spx(8)), spx(20), kHelpGreen);
-		drawText(dc, tx, boxY + spx(12), title, RGB(192, 255, 192));
+		drawText(dc, tx, stripBaseline, title, RGB(192, 255, 192));
 	} else if (isMessage) {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(168, 0, 0));
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
@@ -1137,7 +1185,7 @@ void drawDialog(App& app, HDC dc) {
 			int tx = boxX + (boxW - static_cast<int>(tw)) / 2;
 			fillRect(dc, tx - spx(4), boxY - spx(3),
 				static_cast<int>(tw + spx(8)), spx(20), kGrey);
-			drawText(dc, tx, boxY + spx(12), title, RGB(0, 0, 0));
+			drawText(dc, tx, stripBaseline, title, RGB(0, 0, 0));
 		}
 	} else if (isHeader) {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(191, 191, 191));
@@ -1148,7 +1196,8 @@ void drawDialog(App& app, HDC dc) {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(0, 0, 184));
 		frameRect(boxX, boxY, boxW - 1, boxH - 1, kFg);
 		fillRect(dc, boxX + 1, boxY + 1, boxW - 2, spx(24), kBar);
-		drawText(dc, boxX + spx(8), boxY + spx(19), title, kFg);
+		drawText(dc, boxX + spx(8),
+			centeredBaseline(app, boxY + 1, spx(24)), title, kFg);
 	}
 
 	// "[x]" close hint at the top-right inside panel dialogs
@@ -1156,14 +1205,17 @@ void drawDialog(App& app, HDC dc) {
 	if (isPanel) {
 		COLORREF xc = isMessage ? RGB(255, 255, 200)
 			: isHelp ? RGB(192, 255, 192) : RGB(110, 110, 110);
-		drawText(dc, boxX + boxW - spx(36), boxY + spx(20), "[x]", xc);
+		drawText(dc, boxX + boxW - spx(36), stripBaseline + spx(8),
+			"[x]", xc);
 	}
 	int textY = (isHeader || isImport || isFiles || isStrings ||
 			isHelp || isMessage || isSearch || isGrey ||
 			dialog == Dialog::Replace)
 		? boxY + spx(34) : boxY + spx(48);
 	if (isMessage)
-		textY = boxY + boxH / 2 + spx(6);
+		// Center the (first) line box on the panel center:
+		// the parameter is the line-box bottom.
+		textY = boxY + boxH / 2 + app.fontHeight / 2;
 	if (dialog == Dialog::Quit) {
 		drawText(dc, boxX + spx(10), textY,
 			"Save changes before quitting? (Y/N)", kFg);
@@ -1214,18 +1266,21 @@ void drawDialog(App& app, HDC dc) {
 			const std::string& lineText = allLines[li];
 			bool selected = !lineText.empty() && lineText[0] == '>';
 			std::string shown = selected ? lineText.substr(1) : lineText;
+			// Highlight boxes below anchor to the glyph line
+			// box (top = baseline parameter - fontHeight), not
+			// a fixed offset above the nominal baseline.
 			if (selected && dialog == Dialog::Crypt) {
 				// Crypt program selection: steel-blue bar.
-				fillRect(dc, boxX + spx(8), lineY - spx(14),
+				fillRect(dc, boxX + spx(8), lineY - app.fontHeight,
 					boxW - spx(16), rowH - spx(2), RGB(58, 123, 213));
 			} else if (selected && (isImport || isHeader)) {
 				// Hiew header/import tables: selected row
 				// is black with white text.
-				fillRect(dc, boxX + spx(8), lineY - spx(14),
+				fillRect(dc, boxX + spx(8), lineY - app.fontHeight,
 					boxW - spx(16), rowH - spx(2), RGB(0, 0, 0));
 			} else if (selected && (isFiles || isStrings || isHelp ||
 					isEntryEdit)) {
-				fillRect(dc, boxX + spx(8), lineY - spx(14),
+				fillRect(dc, boxX + spx(8), lineY - app.fontHeight,
 					boxW - spx(16), rowH - spx(2), RGB(0, 0, 0));
 			}
 			COLORREF col = (isHeader || isImport || isFiles ||
@@ -1263,7 +1318,7 @@ void drawDialog(App& app, HDC dc) {
 				bool focused = true;
 				int fieldX = drawX + static_cast<int>(7 * app.cellW);
 				if (focused) {
-					fillRect(dc, fieldX, lineY - spx(14),
+					fillRect(dc, fieldX, lineY - app.fontHeight,
 						boxX + boxW - spx(14) - fieldX,
 						rowH - spx(2), RGB(58, 123, 213));
 					col = RGB(255, 255, 255);
@@ -1276,7 +1331,7 @@ void drawDialog(App& app, HDC dc) {
 					float curX = fieldX +
 						textWidth(dc, fieldText);
 					fillRect(dc, static_cast<int>(curX),
-						lineY - spx(12),
+						lineY - app.fontHeight + spx(2),
 						static_cast<int>(app.cellW),
 						rowH - spx(6), RGB(255, 255, 0));
 				}
@@ -1301,7 +1356,7 @@ void drawDialog(App& app, HDC dc) {
 	if (isGrey) {
 		// Grey panels: full-width blue input field (hiew32
 		// Name-edit style), white text, yellow cursor block.
-		fillRect(dc, boxX + spx(12), inputY - spx(14),
+		fillRect(dc, boxX + spx(12), inputY - app.fontHeight,
 			boxW - spx(24), rowH - spx(2), RGB(58, 123, 213));
 		drawText(dc, boxX + spx(14), inputY, input,
 			RGB(255, 255, 255));
@@ -1312,7 +1367,7 @@ void drawDialog(App& app, HDC dc) {
 		textWidth(dc, input);
 	fillRect(dc, static_cast<int>(cursorX),
 		inputY - g_app.fontHeight + spx(2),
-		static_cast<int>(app.cellW), rowH - spx(4), RGB(255, 255, 0));
+		static_cast<int>(app.cellW), rowH - spx(6), RGB(255, 255, 0));
 }
 
 void onPaint(App& app, HDC dc) {
@@ -1650,14 +1705,19 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 			&& pt.y < layout.firstRowY + layout.visibleRows * app.rowH;
 		if (onPercentBar) {
 			KeyEvent page;
-			page.key = delta > 0 ? Key::PageDown : Key::PageUp;
+			// delta>0 is wheel-away (up): page up, as in
+			// the dialog-list branch above.
+			page.key = delta > 0 ? Key::PageUp : Key::PageDown;
 			handleKeyEvent(app, page);
 			return 0;
 		}
 		int notches = std::abs(delta) / WHEEL_DELTA;
 		if (notches == 0)
 			notches = 1;
-		app.editor.scrollLines((delta > 0 ? 1 : -1) * notches * 3);
+		// scrollLines(+): view toward EOF (down). Windows
+		// delta>0 is wheel-away (up), so negate (unlike the
+		// Wayland/terminal frontends, whose wheel+ is down).
+		app.editor.scrollLines((delta > 0 ? -1 : 1) * notches * 3);
 		InvalidateRect(hwnd, nullptr, FALSE);
 		return 0;
 	}
