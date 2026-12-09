@@ -158,6 +158,7 @@ void wgui_window_move(wgui_window* window, uint32_t serial);
 void wgui_window_minimize(wgui_window* window);
 void wgui_window_toggle_maximize(wgui_window* window);
 void wgui_window_close(wgui_window* window);
+bool wgui_window_running(const wgui_window* window);
 bool wgui_window_is_maximized(const wgui_window* window);
 bool wgui_window_server_decorated(const wgui_window* window);
 int wgui_window_width(const wgui_window* window);

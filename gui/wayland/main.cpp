@@ -1175,6 +1175,27 @@ void onDraw(cairo_t* cr, int width, int height, void* userdata) {
 		cairo_text_extents(cr, title.c_str(), &extents);
 		drawText(cr, (width - extents.width) / 2.0 - extents.x_bearing,
 			23, title, 1, 1, 1);
+		// Minimize/maximize/close glyphs in the three 40px
+		// cells at the right edge (the click targets in
+		// onPointerButton). Drawn as strokes so no glyph
+		// font support is needed; previously the targets
+		// were invisible, so the buttons looked absent.
+		cairo_set_source_rgb(cr, 0.85, 0.85, 0.85);
+		cairo_set_line_width(cr, 2);
+		double cy = kTitleH / 2.0;
+		double minCx = width - 120 + 20;
+		cairo_move_to(cr, minCx - 7, cy);
+		cairo_line_to(cr, minCx + 7, cy);
+		cairo_stroke(cr);
+		double maxCx = width - 80 + 20;
+		cairo_rectangle(cr, maxCx - 7, cy - 7, 14, 14);
+		cairo_stroke(cr);
+		double closeCx = width - 40 + 20;
+		cairo_move_to(cr, closeCx - 7, cy - 7);
+		cairo_line_to(cr, closeCx + 7, cy + 7);
+		cairo_move_to(cr, closeCx - 7, cy + 7);
+		cairo_line_to(cr, closeCx + 7, cy - 7);
+		cairo_stroke(cr);
 	}
 	(void)titleRect;
 
@@ -1451,8 +1472,18 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 		int closeX = app.width - 40;
 		int maxX = closeX - 40;
 		int minX = maxX - 40;
-		if (event->x >= closeX)
-			wgui_window_request_redraw(app.window), wgui_window_close(app.window);
+		if (event->x >= closeX) {
+			// Close button: backend quit flow (like Esc), so
+			// modified files prompt Y/N instead of closing
+			// silently. (wgui_window_close alone also never
+			// reached the loop exit — dispatch ignores
+			// `running`; see the loop condition in main().)
+			KeyEvent esc;
+			esc.key = Key::Escape;
+			esc.pressed = true;
+			app.editor.handleKey(esc);
+			finishEvent(app);
+		}
 		else if (event->x >= maxX)
 			wgui_window_toggle_maximize(app.window);
 		else if (event->x >= minX)
@@ -1510,6 +1541,27 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 			ev.pressed = true;
 			app.editor.handleKey(ev);
 		};
+		// Quit prompt ("Save changes before quitting? (Y/N)"):
+		// left half of the box = Y (save+quit), right half = N
+		// (quit discarding); right-click cancels (handled
+		// above). This completes the mouse-only close flow
+		// (✕ / Alt+F4 / 10Quit) when a modified file blocks
+		// quitting.
+		if (app.editor.dialog() == Dialog::Quit) {
+			if (hit.active && event->x >= hit.boxX &&
+				event->x < hit.boxX + hit.boxW &&
+				event->y >= hit.boxY &&
+				event->y < hit.boxY + hit.boxH) {
+				KeyEvent ev;
+				ev.key = Key::Char;
+				ev.ch = event->x < hit.boxX + hit.boxW / 2
+					? U'y' : U'n';
+				ev.pressed = true;
+				app.editor.handleKey(ev);
+				finishEvent(app);
+			}
+			return;
+		}
 		if (hit.active && hit.isList && hit.selectedLine >= 0 &&
 			event->x >= hit.boxX &&
 			event->x < hit.boxX + hit.boxW &&
@@ -1601,7 +1653,18 @@ void onPointerMotion(const wgui_pointer_event* event, void* userdata) {
 }
 
 void onClose(void* userdata) {
-	(void)userdata;
+	// Compositor close request (server-decoration ✕, Alt+F4,
+	// taskbar close): route through the backend like Esc (the
+	// Win32 WM_CLOSE path) so modified files prompt instead of
+	// being discarded. wlgui leaves `running` set on close
+	// requests; finishEvent closes the window only if the
+	// backend actually quits.
+	App& app = *static_cast<App*>(userdata);
+	KeyEvent esc;
+	esc.key = Key::Escape;
+	esc.pressed = true;
+	app.editor.handleKey(esc);
+	finishEvent(app);
 }
 
 } // namespace
@@ -1651,7 +1714,8 @@ int main(int argc, char** argv) {
 	int result = 0;
 	int appliedRepeatRate = -2; // != any real rate, forces first apply
 	int appliedRepeatDelay = -1;
-	while (!app.editor.quitRequested()) {
+	while (!app.editor.quitRequested() &&
+		wgui_window_running(app.window)) {
 		if (!wgui_window_dispatch(app.window)) {
 			result = 1;
 			break;

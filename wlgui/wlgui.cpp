@@ -196,8 +196,12 @@ void toplevelConfigure(void* data, xdg_toplevel*, int width, int height,
 }
 
 void toplevelClose(void* data, xdg_toplevel*) {
+	// Do not clear `running` here: the close callback decides
+	// whether the window actually closes (it may prompt first,
+	// e.g. unsaved-changes confirmation, and only then call
+	// wgui_window_close). Clearing it unconditionally made
+	// compositor close requests impossible to intercept.
 	wgui_window* window = static_cast<wgui_window*>(data);
-	window->running = false;
 	if (window->callbacks.close)
 		window->callbacks.close(window->userdata);
 }
@@ -659,6 +663,10 @@ void wgui_window_close(wgui_window* window) {
 	if (!window)
 		return;
 	window->running = false;
+}
+
+bool wgui_window_running(const wgui_window* window) {
+	return window && window->running;
 }
 
 bool wgui_window_is_maximized(const wgui_window* window) {
