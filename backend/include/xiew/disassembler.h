@@ -18,6 +18,11 @@ struct Instruction {
 	std::string mnemonic; // e.g. "mov"
 	std::string operands; // e.g. "rbp, rsp"
 	bool valid = false; // false for the .byte fallback
+	// Immediate field location (x86 only, 0 when none): offset
+	// from the instruction start + field size in bytes. Used
+	// for Hiew immediate formatting and ;'str' comments.
+	size_t immOffset = 0;
+	size_t immSize = 0;
 };
 
 // Target machine for decodeArch (Hiew's Shift+F1 machine toggle).

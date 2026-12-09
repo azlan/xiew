@@ -3366,10 +3366,28 @@ std::string Editor::dialogText() const {
 				std::string nameLabel = r.nameIsString
 					? r.name : std::to_string(r.id);
 				uint32_t langId = r.lang | (r.sublang << 10);
+				// Hiew quirk (verified): a DLL's Manifest
+				// size drops the trailing CRLF (and up to
+				// two preceding spaces); EXE manifests
+				// print the raw entry size.
+				uint32_t dispSize = r.size;
+				if (r.typeId == 24 && executable_.isDynamic &&
+					r.hasFileOffset && r.size >= 2 &&
+					r.fileOffset + r.size <= doc_.size() &&
+					doc_.byteAt(r.fileOffset + r.size - 2) == 0x0D &&
+					doc_.byteAt(r.fileOffset + r.size - 1) == 0x0A) {
+					dispSize -= 2;
+					int stripped = 0;
+					while (dispSize > 0 && stripped < 2 &&
+						doc_.byteAt(r.fileOffset + dispSize - 1) == ' ') {
+						--dispSize;
+						++stripped;
+					}
+				}
 				std::snprintf(buf, sizeof(buf),
 					"%c %-13s| %9u| %4u|%s\n",
 					pos == sectionsDialogIndex_ ? '>' : ' ',
-					typeLabel.c_str(), r.size, langId,
+					typeLabel.c_str(), dispSize, langId,
 					nameLabel.c_str());
 				out += buf;
 			}
@@ -5818,12 +5836,40 @@ std::vector<LineView> Editor::visibleLines() {
 				&& (instruction.mnemonic.empty()
 					|| instruction.mnemonic[0] != 'j')
 				&& instruction.mnemonic.rfind("loop", 0) != 0) {
-				// Hiew also shows a full-width immediate as
-				// a quoted string of its big-endian bytes
-				// ("push 070207369 ;'p si'"), CP437 glyphs.
+				// Hiew also shows an immediate as a quoted
+				// string of its big-endian field bytes
+				// ("push 012345678 ;'..4Vx'"), CP437 glyphs.
+				// Shown when the field is wider than a byte
+				// and the value exceeds 9, or any field byte
+				// is >= 0x7F (verified live for imm8/16/32).
 				std::string immComment;
+				if (instruction.immSize > 0
+					&& instruction.immOffset + instruction.immSize
+						<= instruction.size
+					&& instruction.offset + instruction.immOffset
+						+ instruction.immSize <= doc_.size()) {
+					uint64_t raw = 0;
+					bool anyHi = false;
+					for (size_t k = 0; k < instruction.immSize; ++k) {
+						uint8_t byte = doc_.byteAt(
+							instruction.offset +
+							instruction.immOffset + k);
+						raw |= static_cast<uint64_t>(byte) << (8 * k);
+						if (byte >= 0x7F)
+							anyHi = true;
+					}
+					if (anyHi || (instruction.immSize >= 2 && raw > 9)) {
+						immComment = "'";
+						for (size_t k = instruction.immSize; k-- > 0;)
+							immComment += cp437Glyph(doc_.byteAt(
+								instruction.offset +
+								instruction.immOffset + k));
+						immComment += "'";
+					}
+				}
 				int depth = 0;
-				for (size_t i = 0; i < dispOps.size(); ++i) {
+				for (size_t i = 0; immComment.empty() &&
+					i < dispOps.size(); ++i) {
 					char c = dispOps[i];
 					if (c == '[') { ++depth; continue; }
 					if (c == ']') { if (depth > 0) --depth; continue; }

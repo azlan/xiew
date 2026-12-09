@@ -764,7 +764,9 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 void drawStatus(App& app, HDC dc) {
 	int statusH = scaledPx(app, kStatusH);
 	int y = app.height - statusH;
-	fillRect(dc, 0, y, app.width, statusH, kStatusBg);
+	// Hiew F-bar background is black; label cells are steel
+	// blue (sampled from hiew32.exe: RGB(58,150,221)).
+	fillRect(dc, 0, y, app.width, statusH, RGB(0, 0, 0));
 	// Block indicator (Hiew): white box just above the bar at
 	// the right edge showing "<end>/<length>" of the selection.
 	if (app.editor.hasSelectionAnchor() &&
@@ -781,17 +783,17 @@ void drawStatus(App& app, HDC dc) {
 		drawText(dc, app.width - bw + scaledPx(app, 4),
 			y - scaledPx(app, 5), buf, RGB(0, 0, 0));
 	}
-	// Dithered end-cap block at the far right of the bottom line
-	// (the checkerboard segment in Hiew's F-key bar).
-	auto checkerboard = [&]() {
-		int cw = static_cast<int>(app.cellW * 3);
-		int x0 = app.width - cw;
+	// Dithered remainder of the bottom line (Hiew's
+	// checkerboard segment fills whatever the F-key items
+	// leave at the right; dark grey squares on black).
+	auto checkerboard = [&](float fromX) {
+		int x0 = std::max(0, static_cast<int>(fromX));
 		int sq = scaledPx(app, 2);
 		for (int yy = y; yy < y + statusH; yy += sq)
 			for (int xx = x0; xx < app.width; xx += sq) {
 				bool dark = ((xx - x0) / sq + (yy - y) / sq) % 2 == 0;
 				fillRect(dc, xx, yy, sq, sq,
-					dark ? RGB(0, 0, 0) : kFg);
+					dark ? RGB(0, 0, 0) : RGB(58, 58, 58));
 			}
 	};
 	auto bar = app.editor.dialogKeyBar();
@@ -812,13 +814,13 @@ void drawStatus(App& app, HDC dc) {
 	app.statusHits.clear();
 	if (!bar.empty()) {
 		// Hiew exact style: black full-height number box (white
-		// digit), bright-cyan label tight against it, one cell
-		// of teal between items. Blank labels still draw their
-		// black number box. Each drawn item is recorded in
+		// digit), steel-blue label segment tight against it.
+		// Blank labels still draw their number box + empty
+		// blue segment. Each drawn item is recorded in
 		// statusHits for mouse clicks.
 		// Hiew lays the bar out in uniform-width slots: every
 		// F-key gets the same pitch (the widest item), so a
-		// blank-label slot keeps a full slot of teal instead
+		// blank-label slot keeps a full slot instead
 		// of collapsing to the number box. When the bar does
 		// not fit at uniform pitch, fall back to tight
 		// per-item packing truncated at item boundaries (no
@@ -868,8 +870,11 @@ void drawStatus(App& app, HDC dc) {
 				static_cast<int>(nw), statusH, RGB(0, 0, 0));
 			drawText(dc, static_cast<int>(x),
 				y + statusH - scaledPx(app, 3), num, kFg);
-			// White on DOS teal (~4.8:1) instead of bright cyan
-			// on teal (~3.8:1) for label readability.
+			// Steel-blue label segment (Hiew) filling the
+			// rest of this item's slot, black label text.
+			fillRect(dc, static_cast<int>(x + nw), y,
+				static_cast<int>(step - nw), statusH,
+				RGB(58, 150, 221));
 			drawText(dc, static_cast<int>(x + nw),
 				y + statusH - scaledPx(app, 3), label, RGB(0, 0, 0));
 			app.statusHits.push_back({
@@ -880,7 +885,7 @@ void drawStatus(App& app, HDC dc) {
 				shownMod == Editor::BarModifier::Shift });
 			x += static_cast<float>(step);
 		}
-		checkerboard();
+		checkerboard(x);
 		return;
 	}
 	std::string text = app.editor.message().empty()
@@ -888,7 +893,7 @@ void drawStatus(App& app, HDC dc) {
 		: app.editor.message();
 	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 3), text,
 		RGB(255, 255, 0));
-	checkerboard();
+	checkerboard(app.width - app.cellW * 3);
 }
 
 void drawDialog(App& app, HDC dc) {

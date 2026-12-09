@@ -1858,6 +1858,43 @@ int main(int argc, char** argv) {
 				auto salc = dec32({ 0xD6 });
 				check(salc.mnemonic == "setalc",
 					"D6 is setalc");
+				// Immediate field formatting (verified
+				// vs hiew32: only [-9,-1] prints negative;
+				// padding follows the encoding field size).
+				auto im16a = dec32({ 0x66, 0xB8, 0x34, 0x12 });
+				check(im16a.operands == "ax,01234" &&
+					im16a.immSize == 2,
+					"imm16 pads to 5");
+				auto im16b = dec32({ 0x66, 0xB8, 0xF0, 0xFF });
+				check(im16b.operands == "ax,0FFF0",
+					"imm16 -16 prints unsigned");
+				auto im16c = dec32({ 0x66, 0xB8, 0x00, 0x80 });
+				check(im16c.operands == "ax,08000",
+					"imm16 0x8000 prints unsigned");
+				auto im32a = dec32({ 0xB8, 0xF0, 0xFF, 0xFF, 0xFF });
+				check(im32a.operands == "eax,0FFFFFFF0" &&
+					im32a.immSize == 4,
+					"imm32 -16 prints unsigned");
+				auto im32b = dec32({ 0xB8, 0xFF, 0xFF, 0xFF, 0xFF });
+				check(im32b.operands == "eax,-1",
+					"imm32 -1 prints negative");
+				auto im8a = dec32({ 0x83, 0xC0, 0xF4 });
+				check(im8a.operands == "eax,0F4",
+					"imm8 sign-extended -12 prints unsigned byte");
+				auto im8b = dec32({ 0xB0, 0xF8 });
+				check(im8b.operands == "al,-8",
+					"imm8 -8 prints negative");
+				auto nop0 = dec32({ 0x66, 0x0F, 0x1F, 0x84, 0x00,
+					0x00, 0x00, 0x00, 0x00 });
+				check(nop0.operands == "[rax][rax][0]" ||
+					nop0.operands == "[eax][eax][0]",
+					"encoded disp0 shows [0] bracket");
+				auto im64a = dis.decodeArch(
+					std::vector<uint8_t>{ 0x48, 0xB8, 0x34, 0x12,
+						0, 0, 0, 0, 0, 0 }.data(), 10, 0,
+					xiew::DisasmArch::X86, 64, false);
+				check(im64a.operands == "rax,000001234",
+					"imm64 small pads to 9");
 				}
 			}
 			arm.handleKey(sf1); // ARM -> x86 (toggle, size kept)

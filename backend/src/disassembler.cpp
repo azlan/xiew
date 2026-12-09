@@ -338,13 +338,47 @@ std::string formatBracketInner(const std::string& inner) {
 	return out;
 }
 
+// Format an immediate from its raw encoding field (Hiew rule,
+// verified live for imm8/16/32/64): the signed value prints
+// negative only in [-9,-1]; otherwise the unsigned field value
+// prints minimal (<=9) or zero-padded to field-width+1 digits
+// (imm64 small values pad to 9; imm64 >= 2^32 prints hi`lo).
+std::string formatImmValue(uint64_t raw, int fieldBytes) {
+	if (fieldBytes <= 0)
+		return hexUpperValue(raw);
+	if (fieldBytes < 8)
+		raw &= (1ull << (fieldBytes * 8)) - 1;
+	int64_t sv;
+	if (fieldBytes >= 8) {
+		sv = static_cast<int64_t>(raw);
+	} else if ((raw >> (fieldBytes * 8 - 1)) & 1ull) {
+		sv = static_cast<int64_t>(raw) -
+			static_cast<int64_t>(1ull << (fieldBytes * 8));
+	} else {
+		sv = static_cast<int64_t>(raw);
+	}
+	if (sv < 0 && sv >= -9)
+		return "-" + std::to_string(-sv);
+	if (fieldBytes == 8 && raw >= 0x100000000ull)
+		return formatVaValue(raw);
+	if (raw <= 9)
+		return hexUpperValue(raw);
+	size_t width = fieldBytes == 8 ? 9
+		: static_cast<size_t>(fieldBytes * 2 + 1);
+	return padHexValue(raw, width);
+}
+
 // Format a non-memory operand (register/immediate): bare hex
 // with Hiew's padding rule; a leading '-' before a 0x token is
 // the value's sign (Capstone prints signed immediates that way).
+// When immSize > 0 the caller also passes the encoding's raw
+// immediate field, which replaces the last hex token's text.
 std::string formatPlainOperand(const std::string& text,
-	bool wordImm = false) {
+	bool wordImm = false, uint64_t immRaw = 0, int immSize = 0) {
 	std::string out;
 	out.reserve(text.size() + 4);
+	size_t immSpanStart = std::string::npos;
+	size_t immSpanEnd = 0;
 	for (size_t i = 0; i < text.size();) {
 		char c = text[i];
 		if (c == '0' && i + 1 < text.size()
@@ -361,25 +395,53 @@ std::string formatPlainOperand(const std::string& text,
 				uint64_t v = parseHexValue(digits);
 				bool neg = i > 0 && text[i - 1] == '-'
 					&& !out.empty() && out.back() == '-';
-				if (neg)
+				size_t tokStart = out.size();
+				if (neg) {
+					tokStart = out.size() - 1;
 					out.pop_back();
-				if (!neg && digits.size() >= 7
-					&& v >= 0x80000000ull
+				}
+				// Fallback signed conversion (used when
+				// no encoding field is known): Hiew
+				// prints -1..-9 only ("test cx,-1",
+				// "mov eax,-1"); wider negatives print
+				// as the unsigned field value.
+				bool converted = false;
+				if (!neg && wordImm
+					&& digits.size() == 4
+					&& v >= 0xFFF6ull && v <= 0xFFFFull) {
+					neg = true;
+					v = 0x10000ull - v;
+					converted = true;
+				} else if (!neg && !wordImm
+					&& digits.size() >= 7
+					&& digits.size() <= 8
+					&& v >= 0xFFFFFFF6ull
 					&& v <= 0xFFFFFFFFull) {
 					neg = true;
 					v = 0x100000000ull - v;
-				} else if (!neg && wordImm
-					&& digits.size() == 4
-					&& v >= 0x8000ull && v <= 0xFFFFull) {
-					// 16-bit immediates print signed
-					// ("test cx,-1").
+					converted = true;
+				} else if (!neg && digits.size() >= 13
+					&& v >= 0xFFFFFFFFFFFFFFF7ull) {
 					neg = true;
-					v = 0x10000ull - v;
+					v = ~v + 1;
+					converted = true;
 				}
 				if (neg)
 					out += "-";
-				out += formatMagnitude(v,
-					hexUpperValue(v).size());
+				if (converted) {
+					out += hexUpperValue(v);
+				} else if (!neg && v >= 0x100000000ull) {
+					out += formatVaValue(v);
+				} else if (!neg && wordImm
+					&& digits.size() >= 3) {
+					out += v <= 9 ? hexUpperValue(v)
+						: padHexValue(v, 5);
+				} else {
+					out += formatMagnitude(v,
+						hexUpperValue(v).size());
+				}
+				immSpanStart = tokStart;
+				immSpanEnd = out.size();
 				i = j;
 				continue;
 			}
@@ -387,11 +449,15 @@ std::string formatPlainOperand(const std::string& text,
 		out += c;
 		++i;
 	}
+	if (immSize > 0 && immSpanStart != std::string::npos)
+		out.replace(immSpanStart, immSpanEnd - immSpanStart,
+			formatImmValue(immRaw, immSize));
 	return out;
 }
 
 std::string formatHiewOperands(DisasmArch arch,
-	const std::string& mnemonic, const std::string& ops) {
+	const std::string& mnemonic, const std::string& ops,
+	uint64_t immRaw = 0, int immSize = 0) {
 	if (arch != DisasmArch::X86 || ops.empty())
 		return ops;
 	// Split operands on top-level commas.
@@ -428,10 +494,13 @@ std::string formatHiewOperands(DisasmArch arch,
 			for (const char* r : kWordRegs)
 				if (t == r)
 					wordCtx = true;
+			if (t.compare(0, 5, "word ") == 0)
+				wordCtx = true;
 		}
 	}
 	std::string out;
 	bool first = true;
+	size_t partIndex = 0;
 	for (const std::string& part : parts) {
 		std::string t = trimSpaces(part);
 		// Leading size word ("dword ptr "..): dropped, but
@@ -515,12 +584,17 @@ std::string formatHiewOperands(DisasmArch arch,
 			operand = "." + formatVaValue(
 				parseHexValue(digits));
 		} else {
-			operand = seg + formatPlainOperand(t, wordCtx);
+			// The encoding's immediate field (if known)
+			// belongs to the last operand's last token.
+			bool lastPart = partIndex + 1 == parts.size();
+			operand = seg + formatPlainOperand(t, wordCtx,
+				immRaw, lastPart ? immSize : 0);
 		}
 		if (!out.empty())
 			out += ",";
 		out += operand;
 		first = false;
+		++partIndex;
 	}
 	return out;
 }
@@ -750,6 +824,247 @@ size_t x86InstructionLength(const uint8_t* code, size_t length,
 	return std::max<size_t>(i, 1);
 }
 
+// Encoding field locator: mirrors the length decoder's opcode
+// tables but records the displacement and true immediate (not
+// rel/moffs) field positions/sizes, used by the Hiew operand
+// formatter (disp0 brackets, immediate padding) and by the
+// editor's immediate string comments.
+struct X86Fields {
+	bool hasImm = false;
+	size_t immOffset = 0;
+	int immSize = 0;
+	bool hasDisp = false;
+	size_t dispOffset = 0;
+	int dispSize = 0;
+	uint64_t dispValue = 0;
+};
+
+void parseX86Fields(const uint8_t* code, size_t length,
+	int modeBits, X86Fields* f) {
+	if (!code || !f || length == 0)
+		return;
+	bool mode64 = modeBits == 64;
+	bool mode16 = modeBits == 16;
+	bool op66 = false, addr67 = false, rexW = false;
+	size_t i = 0;
+	while (i < length) {
+		uint8_t b = code[i];
+		if (b == 0x66) {
+			op66 = !op66;
+			++i;
+		} else if (b == 0x67) {
+			addr67 = !addr67;
+			++i;
+		} else if (b == 0xF0 || b == 0xF2 || b == 0xF3
+			|| b == 0x2E || b == 0x36 || b == 0x3E
+			|| b == 0x26 || b == 0x64 || b == 0x65) {
+			++i;
+		} else {
+			break;
+		}
+	}
+	if (mode64 && i < length && code[i] >= 0x40 && code[i] <= 0x4F) {
+		rexW = (code[i] & 8) != 0;
+		++i;
+	}
+	int addrSize = addr67 ? (mode64 ? 4 : (mode16 ? 4 : 2))
+		: (mode64 ? 8 : (mode16 ? 2 : 4));
+	int opSize = op66 ? (mode16 ? 4 : 2) : (mode16 ? 2 : 4);
+	auto clampLen = [&](size_t v) {
+		return std::min(v, length);
+	};
+	auto recordDisp = [&](size_t off, int sz) {
+		if (sz <= 0 || off + static_cast<size_t>(sz) > length)
+			return;
+		f->hasDisp = true;
+		f->dispOffset = off;
+		f->dispSize = sz;
+		uint64_t v = 0;
+		for (int k = sz - 1; k >= 0; --k)
+			v = (v << 8) | code[off + static_cast<size_t>(k)];
+		f->dispValue = v;
+	};
+	auto consumeModrm = [&](size_t pos, uint8_t* regOut) {
+		if (pos >= length)
+			return length;
+		uint8_t m = code[pos++];
+		if (regOut)
+			*regOut = static_cast<uint8_t>((m >> 3) & 7);
+		int mod = m >> 6;
+		int rm = m & 7;
+		if (addrSize == 2) {
+			if (mod == 0 && rm == 6) {
+				recordDisp(pos, 2);
+				pos += 2;
+			} else if (mod == 1) {
+				recordDisp(pos, 1);
+				pos += 1;
+			} else if (mod == 2) {
+				recordDisp(pos, 2);
+				pos += 2;
+			}
+		} else if (mod != 3 && rm == 4) {
+			if (pos >= length)
+				return length;
+			uint8_t sib = code[pos++];
+			int base = sib & 7;
+			if (mod == 0 && base == 5) {
+				recordDisp(pos, 4);
+				pos += 4;
+			} else if (mod == 1) {
+				recordDisp(pos, 1);
+				pos += 1;
+			} else if (mod == 2) {
+				recordDisp(pos, 4);
+				pos += 4;
+			}
+		} else if (mod == 0 && rm == 5) {
+			recordDisp(pos, 4);
+			pos += 4;
+		} else if (mod == 1) {
+			recordDisp(pos, 1);
+			pos += 1;
+		} else if (mod == 2) {
+			recordDisp(pos, 4);
+			pos += 4;
+		}
+		return clampLen(pos);
+	};
+	if (i >= length)
+		return;
+	// VEX/EVEX: record displacement only, no immediate field.
+	if (code[i] == 0xC4 && (mode64
+		|| (i + 1 < length && (code[i + 1] & 0xC0) == 0xC0))) {
+		i = clampLen(i + 3);
+		if (i >= length)
+			return;
+		++i;
+		consumeModrm(i, nullptr);
+		return;
+	}
+	if (code[i] == 0xC5 && (mode64
+		|| (i + 1 < length && (code[i + 1] & 0xC0) == 0xC0))) {
+		i = clampLen(i + 2);
+		if (i >= length)
+			return;
+		++i;
+		consumeModrm(i, nullptr);
+		return;
+	}
+	if (code[i] == 0x62 && mode64) {
+		i = clampLen(i + 4);
+		if (i >= length)
+			return;
+		++i;
+		consumeModrm(i, nullptr);
+		return;
+	}
+	uint8_t op = code[i++];
+	bool hasModrm = false;
+	int immField = 0; // true immediate size (0 = none/rel/moffs)
+	auto accImm = [&](uint8_t o) {
+		return (o & 7) <= 5 && (o & 7) >= 4 && o < 0x40;
+	};
+	if (op == 0x0F) {
+		if (i >= length)
+			return;
+		uint8_t op2 = code[i++];
+		if (op2 == 0x38) {
+			if (i < length)
+				++i;
+			hasModrm = true;
+		} else if (op2 == 0x3A) {
+			if (i < length)
+				++i;
+			hasModrm = true;
+			immField = 1;
+		} else if (op2 >= 0x80 && op2 <= 0x8F) {
+			// jcc rel: not an immediate field.
+		} else {
+			bool noModrm = op2 == 0xFF || op2 == 0x0B
+				|| op2 == 0x05 || op2 == 0x07
+				|| op2 == 0x0E || op2 == 0xA2
+				|| op2 == 0xAA
+				|| (op2 >= 0x30 && op2 <= 0x37)
+				|| (op2 >= 0xC8 && op2 <= 0xCF);
+			hasModrm = !noModrm;
+			if (op2 == 0x70 || op2 == 0x71 || op2 == 0x72
+				|| op2 == 0x73 || op2 == 0xA4 || op2 == 0xAC
+				|| op2 == 0xBA || op2 == 0xC2 || op2 == 0xC4
+				|| op2 == 0xC6)
+				immField = 1;
+		}
+	} else if (op < 0x40) {
+		if ((op & 7) <= 3) {
+			hasModrm = true;
+		} else if (accImm(op)) {
+			immField = opSize;
+		}
+	} else if (op >= 0x60 && op <= 0x6F) {
+		if (op == 0x63 || op == 0x69 || op == 0x6B
+			|| (op == 0x62 && !mode64)) {
+			hasModrm = true;
+			if (op == 0x69)
+				immField = opSize;
+			else if (op == 0x6B)
+				immField = 1;
+		} else if (op == 0x68) {
+			immField = opSize;
+		} else if (op == 0x6A) {
+			immField = 1;
+		}
+	} else if (op >= 0x80 && op <= 0x83) {
+		hasModrm = true;
+		immField = op == 0x81 ? opSize : 1;
+	} else if (op >= 0x84 && op <= 0x8F) {
+		hasModrm = true;
+	} else if ((op >= 0xA0 && op <= 0xA3)) {
+		// moffs address: not an immediate field.
+	} else if (op == 0xA8 || op == 0xA9) {
+		immField = opSize;
+	} else if (op >= 0xB0 && op <= 0xB7) {
+		immField = 1;
+	} else if (op >= 0xB8 && op <= 0xBF) {
+		immField = rexW ? 8 : opSize;
+	} else if (op == 0xC0 || op == 0xC1) {
+		hasModrm = true;
+		immField = 1;
+	} else if (op == 0xC2 || op == 0xCA) {
+		immField = 2;
+	} else if (op == 0xC4 || op == 0xC5 || op == 0xC6
+		|| op == 0xC7) {
+		hasModrm = true;
+		if (op == 0xC6)
+			immField = 1;
+		else if (op == 0xC7)
+			immField = opSize;
+	} else if (op == 0xCD || op == 0xD4 || op == 0xD5) {
+		immField = 1;
+	} else if (op >= 0xD0 && op <= 0xD3) {
+		hasModrm = true;
+	} else if (op >= 0xD8 && op <= 0xDF) {
+		hasModrm = true;
+	} else if (op >= 0xE4 && op <= 0xE7) {
+		immField = 1;
+	} else if (op == 0xF6 || op == 0xF7) {
+		hasModrm = true; // field set below when reg <= 1
+	} else if (op == 0xFE || op == 0xFF) {
+		hasModrm = true;
+	}
+	uint8_t reg = 0;
+	if (hasModrm)
+		i = consumeModrm(i, &reg);
+	if (op == 0xF6 && reg <= 1)
+		immField = 1;
+	else if (op == 0xF7 && reg <= 1)
+		immField = opSize;
+	if (immField > 0 && i + static_cast<size_t>(immField) <= length) {
+		f->hasImm = true;
+		f->immOffset = i;
+		f->immSize = immField;
+	}
+}
+
 } // namespace
 
 Disassembler::~Disassembler() {
@@ -853,8 +1168,70 @@ Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
 		else if (instruction.mnemonic == "ljmp")
 			instruction.mnemonic = "jmpf";
 	}
+	// Encoding fields (immediate + displacement) for Hiew's
+	// immediate padding, disp0 brackets and ;'str' comments.
+	X86Fields fields;
+	uint64_t immRaw = 0;
+	int immSize = 0;
+	if (arch == DisasmArch::X86) {
+		parseX86Fields(code, length, modeBits, &fields);
+		if (fields.hasImm
+			&& fields.immOffset + static_cast<size_t>(fields.immSize)
+				<= instruction.size
+			&& fields.immOffset + static_cast<size_t>(fields.immSize)
+				<= length) {
+			for (int k = fields.immSize - 1; k >= 0; --k)
+				immRaw = (immRaw << 8) |
+					code[fields.immOffset + static_cast<size_t>(k)];
+			immSize = fields.immSize;
+			instruction.immOffset = fields.immOffset;
+			instruction.immSize = fields.immSize;
+		}
+	}
 	instruction.operands = formatHiewOperands(arch,
-		instruction.mnemonic, insns[0].op_str);
+		instruction.mnemonic, insns[0].op_str, immRaw, immSize);
+	if (arch == DisasmArch::X86 && fields.hasDisp
+		&& fields.dispSize > 0 && fields.dispValue == 0
+		&& fields.dispOffset + static_cast<size_t>(fields.dispSize)
+			<= instruction.size
+		&& instruction.operands.find("rip") == std::string::npos) {
+		// Encoded zero displacement: Hiew shows a [0]
+		// component ("nop [rax][rax][0]") that Capstone
+		// omits. Skip when the bracket already ends in a
+		// number (absolute [0]).
+		std::string& ops2 = instruction.operands;
+		size_t b = ops2.find('[');
+		if (b != std::string::npos) {
+			size_t e = b;
+			size_t lastOpen = b;
+			bool ok = true;
+			while (e < ops2.size() && ops2[e] == '[') {
+				size_t close = ops2.find(']', e);
+				if (close == std::string::npos) {
+					ok = false;
+					break;
+				}
+				lastOpen = e;
+				e = close + 1;
+			}
+			if (ok && e > b) {
+				std::string last = ops2.substr(lastOpen + 1,
+					e - lastOpen - 2);
+				bool numeric = !last.empty();
+				for (size_t k = 0; k < last.size(); ++k) {
+					char ch = last[k];
+					if (k == 0 && ch == '-')
+						continue;
+					if (!std::isxdigit(static_cast<unsigned char>(ch))) {
+						numeric = false;
+						break;
+					}
+				}
+				if (!numeric)
+					ops2.insert(e, "[0]");
+			}
+		}
+	}
 	instruction.valid = true;
 	api.freeInsn(insns, count);
 	return instruction;
