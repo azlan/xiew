@@ -56,7 +56,7 @@ using xiew::Mode;
 
 // Logical (96 dpi) sizes; multiply by dpi/96 via scaledPx() at use.
 constexpr int kFontPx = -16;
-constexpr int kTopBarH = 22;
+constexpr int kTopBarH = 28; // taller strip: air above/below header text
 constexpr int kRulerH = 22;
 constexpr int kStatusH = 24;
 constexpr int kMarginX = 12;
@@ -390,10 +390,10 @@ void drawTopBar(App& app, HDC dc, const Layout& layout) {
 	if (app.editor.mode() == Mode::Disasm && !app.editor.hasExecutable())
 		right += std::string(" (") + app.editor.archName() + ")";
 	right += " ";
-	drawText(dc, 0, y + topBarH - scaledPx(app, 6), left, fg);
+	drawText(dc, 0, y + topBarH - scaledPx(app, 8), left, fg);
 	float rw = textWidth(dc, right);
 	drawText(dc, static_cast<int>(app.width - rw - scaledPx(app, 8)),
-		y + topBarH - scaledPx(app, 6), right, fg);
+		y + topBarH - scaledPx(app, 8), right, fg);
 	(void)layout;
 }
 
