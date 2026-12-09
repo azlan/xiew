@@ -305,7 +305,9 @@ struct Layout {
 };
 
 float hexCellX(const Layout& layout, int column) {
-	int cells = column * 3 + column / 4;
+	// Hiew pitch: 3 cells per byte; the group '-' replaces the
+	// inter-byte space (no extra blank cell after it).
+	int cells = column * 3;
 	return layout.hexX + static_cast<float>(cells);
 }
 
@@ -344,12 +346,12 @@ Layout computeLayout(const App& app) {
 	int best = 8;
 	for (int candidate = 8; candidate <= 48; candidate += 4) {
 		float needed = layout.hexX +
-			candidate * 3 + (candidate - 1) / 4 + 2 + candidate;
+			candidate * 3 + 2 + candidate;
 		if (needed <= availableCells)
 			best = candidate;
 	}
 	layout.bytesPerRow = best;
-	int hexCells = best * 3 + (best - 1) / 4;
+	int hexCells = best * 3;
 	layout.asciiX = layout.hexX + hexCells + 2;
 	layout.disasmX = layout.offsetX + offsetCells + 2;
 	layout.textX = layout.offsetX; // Text starts at the margin
@@ -607,11 +609,14 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			bool isCursor = offset == cursor;
 			int bc = colorAt(i);
 			if (isCursor) {
-				// Hiew cursor: white box tightly wrapping
-				// the two hex chars, dark byte.
+				// Hiew cursor: light-grey box tightly
+				// wrapping the glyphs (font height,
+				// baseline-aligned), dark byte.
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowY + 1, static_cast<int>(app.cellW * 2 + 1),
-					rowH - 2, RGB(255, 255, 255));
+					rowBottom - baseGap - g_app.fontHeight +
+						scaledPx(app, 2),
+					static_cast<int>(app.cellW * 2 + 1),
+					g_app.fontHeight, RGB(192, 192, 192));
 			} else if (bc >= 0) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
 					rowY + 1, static_cast<int>(app.cellW * 3 - 1),
@@ -628,7 +633,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
 				float dashX = (cellX + 2) * app.cellW;
 				drawText(dc, static_cast<int>(dashX), rowBottom - baseGap,
-					"-", kFg);
+					"-", kMainFg);
 			}
 		}
 
@@ -639,8 +644,10 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			int bc = colorAt(i);
 			if (isCursor) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowY + 1, static_cast<int>(app.cellW + 1),
-					rowH - 2, RGB(255, 255, 255));
+					rowBottom - baseGap - g_app.fontHeight +
+						scaledPx(app, 2),
+					static_cast<int>(app.cellW + 1),
+					g_app.fontHeight, RGB(192, 192, 192));
 			} else if (bc >= 0) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
 					rowY + 1, static_cast<int>(app.cellW + 1),

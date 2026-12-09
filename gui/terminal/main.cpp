@@ -376,13 +376,12 @@ Layout computeLayout(const App& app) {
 	int available = std::max(0, app.width - marginX);
 	int best = 8;
 	for (int candidate = 8; candidate <= 48; candidate += 4) {
-		int needed = layout.hexX + candidate * 3 +
-			(candidate - 1) / 4 + 2 + candidate;
+		int needed = layout.hexX + candidate * 3 + 2 + candidate;
 		if (needed <= available)
 			best = candidate;
 	}
 	layout.bytesPerRow = best;
-	int hexCells = best * 3 + (best - 1) / 4;
+	int hexCells = best * 3;
 	layout.asciiX = layout.hexX + hexCells + 2;
 	layout.disasmX = layout.offsetX + offsetCells + 2;
 	layout.textX = layout.offsetX; // Text starts at the margin
@@ -401,7 +400,7 @@ void syncViewport(App& app) {
 }
 
 int hexCellX(const Layout& layout, int column) {
-	return layout.hexX + column * 3 + column / 4;
+	return layout.hexX + column * 3;
 }
 
 // --- drawing -------------------------------------------------------------

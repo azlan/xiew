@@ -527,8 +527,10 @@ until F3. Stray keystrokes must never corrupt bytes.
   (`PE+` for PE32+), full path when it fits. Text view is always
   line-aware (Wrap only continues long lines) with Wrap/Tab
   "Auto" per file type (heuristic in `resetAfterOpen`). Main-screen
-  colors: bright-cyan hex/ascii/text on blue, tight white cursor
-  box, black-on-teal F-bar labels; top-bar flags are
+  colors: bright-cyan hex/ascii/text on blue, tight light-grey
+  cursor box wrapping the glyphs, group '-' replacing the
+  inter-byte space (`00-03`), black-on-teal F-bar labels; top-bar
+  flags are
   `↑FRO`/`↓FRO` (direction arrow + F + R/W + O/I) followed by the
   8-slot bookmark field (`-` empty, `■` saved).
 - Dialogs vs hiew32.exe (live): Goto is a bare top-line prompt

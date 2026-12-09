@@ -167,7 +167,9 @@ struct Layout {
 
 float hexCellX(const Layout& layout, int column) {
 	// Two hex digits plus a space, with an extra gap every 4 bytes.
-	int cells = column * 3 + column / 4;
+	// Hiew pitch: 3 cells per byte; the group '-' replaces the
+	// inter-byte space (no extra blank cell after it).
+	int cells = column * 3;
 	return layout.hexX + static_cast<float>(cells);
 }
 
@@ -216,13 +218,13 @@ Layout computeLayout(const App& app) {
 	int best = 8;
 	for (int candidate = 8; candidate <= 48; candidate += 4) {
 		float needed = layout.hexX +
-			candidate * 3 + (candidate - 1) / 4 + 2 + candidate;
+			candidate * 3 + 2 + candidate;
 		if (needed <= availableCells)
 			best = candidate;
 	}
 	layout.bytesPerRow = best;
 
-	int hexCells = best * 3 + (best - 1) / 4;
+	int hexCells = best * 3;
 	layout.asciiX = layout.hexX + hexCells + 2;
 	layout.disasmX = layout.offsetX + offsetCells + 2;
 
@@ -495,11 +497,12 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			bool isCursor = offset == cursor;
 			int bc = i < line.colors.size() ? line.colors[i] : -1;
 			if (isCursor) {
-				// Hiew cursor: white box tightly wrapping
-				// the two hex chars, dark byte.
-				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
-					app.cellW * 2 + 1, kRowH - 2,
-					1.0, 1.0, 1.0);
+				// Hiew cursor: light-grey box tightly
+				// wrapping the glyphs, dark byte.
+				fillRect(cr, cellX * app.cellW - 1,
+					rowBottom - 5 - kFontSize + 2,
+					app.cellW * 2 + 1, kFontSize + 4,
+					0.75, 0.75, 0.75);
 			} else if (bc >= 0) {
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 					app.cellW * 3 - 1, kRowH - 2,
@@ -517,7 +520,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
 				float dashX = (cellX + 2) * app.cellW;
 				drawText(cr, dashX, rowBottom - 5, "-",
-					kFgR, kFgG, kFgB);
+					0.33, 1.0, 1.0);
 			}
 		}
 
@@ -528,9 +531,10 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			bool isCursor = offset == cursor;
 			int bc = i < line.colors.size() ? line.colors[i] : -1;
 			if (isCursor && mode != Mode::Disasm) {
-				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
-					app.cellW + 1, kRowH - 2,
-					1.0, 1.0, 1.0);
+				fillRect(cr, cellX * app.cellW - 1,
+					rowBottom - 5 - kFontSize + 2,
+					app.cellW + 1, kFontSize + 4,
+					0.75, 0.75, 0.75);
 			} else if (bc >= 0) {
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 					app.cellW + 1, kRowH - 2,
