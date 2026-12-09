@@ -53,7 +53,7 @@ constexpr double kBlueR = 0.00, kBlueG = 0.00, kBlueB = 0.66;
 constexpr double kCursorR = 0.00, kCursorG = 0.66, kCursorB = 0.66;
 constexpr double kFgR = 1.00, kFgG = 1.00, kFgB = 1.00;
 constexpr double kOffR = 0.55, kOffG = 0.85, kOffB = 1.00;
-constexpr double kSelR = 0.00, kSelG = 0.45, kSelB = 0.85;
+constexpr double kSelR = 1.00, kSelG = 0.00, kSelB = 1.00; // DOS magenta
 // DOS 16-colour palette for Alt+M block colours.
 constexpr double kBlockPalette[16][3] = {
 	{ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.66 }, { 0.0, 0.66, 0.0 },
@@ -636,6 +636,21 @@ void drawStatus(App& app, cairo_t* cr) {
 	int y = app.height - kStatusH;
 	// DOS teal status line, as in Hiew.
 	fillRect(cr, 0, y, app.width, kStatusH, 0.0, 0.5, 0.5);
+	// Block indicator (Hiew): white box just above the bar at
+	// the right edge showing "<end>/<length>" of the selection.
+	if (app.editor.hasSelectionAnchor() &&
+		app.editor.dialog() == Dialog::None) {
+		auto [lo, hi] = app.editor.anchorRange();
+		char buf[40];
+		std::snprintf(buf, sizeof(buf), "%08zX/%zu", hi + 1,
+			hi + 1 - lo);
+		cairo_text_extents_t ext;
+		cairo_text_extents(cr, buf, &ext);
+		int bw = static_cast<int>(ext.x_advance) + 8;
+		fillRect(cr, app.width - bw, y - kRowH, bw, kRowH,
+			1.0, 1.0, 1.0);
+		drawText(cr, app.width - bw + 4, y - 5, buf, 0.0, 0.0, 0.0);
+	}
 	// Dithered end-cap block at the far right of the bottom line
 	// (the checkerboard segment in Hiew's F-key bar).
 	auto checkerboard = [&]() {
@@ -728,7 +743,7 @@ void drawStatus(App& app, cairo_t* cr) {
 			drawText(cr, x, y + kStatusH - 7, num, 1, 1, 1);
 			// White labels on DOS teal: bright cyan on teal is
 			// only ~3.8:1 contrast; white reaches ~4.8:1.
-			drawText(cr, x + nw, y + kStatusH - 7, label, 0, 0, 0);
+			drawText(cr, x + nw, y + kStatusH - 5, label, 0, 0, 0);
 			app.statusHits.push_back({
 				x, x + static_cast<float>(step),
 				item.number,

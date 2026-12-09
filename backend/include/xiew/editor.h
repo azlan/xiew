@@ -16,6 +16,7 @@
 #include <optional>
 #include <utility>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "xiew/disassembler.h"
@@ -195,6 +196,14 @@ public:
 	bool editEnabled() const { return editMode_; }
 	bool editorModeReadOnly() const { return !editMode_; }
 	size_t cursorOffset() const { return cursor_; }
+	bool hasSelectionAnchor() const { return static_cast<bool>(anchor_); }
+	// Inclusive [lo, hi] of the current selection anchor..cursor.
+	std::pair<size_t, size_t> anchorRange() const {
+		if (!anchor_)
+			return { cursor_, cursor_ };
+		return { std::min(*anchor_, cursor_),
+			std::max(*anchor_, cursor_) };
+	}
 	bool isSelected(size_t offset) const;
 	bool disasm64() const { return disasmMode_ == 64; }
 	// Opcode size for disassembly: 16, 32 or 64 (Ctrl+F1 cycles).

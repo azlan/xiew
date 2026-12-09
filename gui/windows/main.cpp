@@ -68,7 +68,7 @@ constexpr COLORREF kFg = RGB(255, 255, 255);
 // bright cyan on blue, as in hiew32.exe.
 constexpr COLORREF kMainFg = RGB(85, 255, 255);
 constexpr COLORREF kOff = RGB(140, 217, 255);
-constexpr COLORREF kSel = RGB(0, 115, 217);
+constexpr COLORREF kSel = RGB(255, 0, 255); // DOS magenta selection
 constexpr COLORREF kBar = RGB(168, 0, 0);
 constexpr COLORREF kStatusBg = RGB(0, 128, 128); // DOS teal, as in Hiew
 constexpr double kBlockPalette[16][3] = {
@@ -765,6 +765,22 @@ void drawStatus(App& app, HDC dc) {
 	int statusH = scaledPx(app, kStatusH);
 	int y = app.height - statusH;
 	fillRect(dc, 0, y, app.width, statusH, kStatusBg);
+	// Block indicator (Hiew): white box just above the bar at
+	// the right edge showing "<end>/<length>" of the selection.
+	if (app.editor.hasSelectionAnchor() &&
+		app.editor.dialog() == Dialog::None) {
+		auto [lo, hi] = app.editor.anchorRange();
+		char buf[40];
+		std::snprintf(buf, sizeof(buf), "%08zX/%zu", hi + 1,
+			hi + 1 - lo);
+		float tw = textWidth(dc, buf);
+		int bw = static_cast<int>(tw) + scaledPx(app, 8);
+		int bh = app.rowH;
+		fillRect(dc, app.width - bw, y - bh, bw, bh,
+			RGB(255, 255, 255));
+		drawText(dc, app.width - bw + scaledPx(app, 4),
+			y - scaledPx(app, 5), buf, RGB(0, 0, 0));
+	}
 	// Dithered end-cap block at the far right of the bottom line
 	// (the checkerboard segment in Hiew's F-key bar).
 	auto checkerboard = [&]() {
@@ -851,11 +867,11 @@ void drawStatus(App& app, HDC dc) {
 			fillRect(dc, static_cast<int>(x), y,
 				static_cast<int>(nw), statusH, RGB(0, 0, 0));
 			drawText(dc, static_cast<int>(x),
-				y + statusH - scaledPx(app, 7), num, kFg);
+				y + statusH - scaledPx(app, 5), num, kFg);
 			// White on DOS teal (~4.8:1) instead of bright cyan
 			// on teal (~3.8:1) for label readability.
 			drawText(dc, static_cast<int>(x + nw),
-				y + statusH - scaledPx(app, 7), label, RGB(0, 0, 0));
+				y + statusH - scaledPx(app, 5), label, RGB(0, 0, 0));
 			app.statusHits.push_back({
 				x, x + static_cast<float>(step),
 				item.number,
@@ -870,7 +886,7 @@ void drawStatus(App& app, HDC dc) {
 	std::string text = app.editor.message().empty()
 		? app.editor.statusLine()
 		: app.editor.message();
-	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 7), text,
+	drawText(dc, scaledPx(app, 6), y + statusH - scaledPx(app, 5), text,
 		RGB(255, 255, 0));
 	checkerboard();
 }

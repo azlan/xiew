@@ -137,7 +137,7 @@ struct Style {
 constexpr Style kDefault{ 97, 44 }; // white on blue (editor bg)
 constexpr Style kOff{ 96, 44 }; // bright cyan on blue
 constexpr Style kCursorCell{ 30, 47 }; // black on white (Hiew cursor box)
-constexpr Style kSelCell{ 30, 47 }; // black on white (Hiew selection)
+constexpr Style kSelCell{ 97, 105 }; // white on bright magenta (Hiew selection)
 constexpr Style kTopBar{ 30, 47 }; // black on light grey
 constexpr Style kTopBarNoFile{ 97, 41 }; // white on red
 constexpr Style kRuler{ 97, 46 }; // white on teal (contrast)
@@ -461,7 +461,8 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 		if (bc >= 0)
 			return Style{ 97, kBlockBg[std::max(0, std::min(15, bc))] };
 		if (app.editor.isSelected(offset))
-			return kSelCell;
+			return app.editor.mode() == Mode::Text
+				? Style{ 30, 47 } : kSelCell;
 		return kDefault;
 	};
 
@@ -660,6 +661,19 @@ void drawStatus(App& app, Frame& fr) {
 	if (y < 0)
 		return;
 	fr.fillRow(y, kStatus);
+	// Block indicator (Hiew): "<end>/<length>" in a white box
+	// just above the status bar at the right edge.
+	if (app.editor.hasSelectionAnchor() &&
+		app.editor.dialog() == Dialog::None && y > 0) {
+		auto [lo, hi] = app.editor.anchorRange();
+		char buf[40];
+		std::snprintf(buf, sizeof(buf), "%08zX/%zu", hi + 1,
+			hi + 1 - lo);
+		std::string text = std::string(" ") + buf + " ";
+		int tw = strWidth(text);
+		fr.drawAt(y - 1, std::max(0, app.width - tw),
+			Style{ 30, 47 }, text, app.width);
+	}
 	// Dithered checkerboard end-cap (3 cells at the far right).
 	for (int cx = app.width - 3; cx < app.width; ++cx) {
 		if (cx < 0)

@@ -343,12 +343,15 @@ Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
 	instruction.offset = 0;
 	instruction.size = insns[0].size > 0 ? insns[0].size : 1;
 	instruction.mnemonic = insns[0].mnemonic;
-	// Hiew prints the carry branches as jc/jnc (Capstone: jb/jae).
+	// Hiew prints the carry branches as jc/jnc (Capstone: jb/jae)
+	// and the shift as shl (Capstone: sal).
 	if (arch == DisasmArch::X86) {
 		if (instruction.mnemonic == "jb")
 			instruction.mnemonic = "jc";
 		else if (instruction.mnemonic == "jae")
 			instruction.mnemonic = "jnc";
+		else if (instruction.mnemonic == "sal")
+			instruction.mnemonic = "shl";
 	}
 	instruction.operands = formatHiewOperands(arch,
 		instruction.mnemonic, insns[0].op_str);

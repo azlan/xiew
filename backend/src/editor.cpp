@@ -1787,8 +1787,6 @@ std::string Editor::topBarLeft() const {
 	}
 	if (recording_)
 		out += " REC";
-	if (anchor_)
-		out += " *";
 	if (doc_.modified())
 		out += " [+]";
 	return out;
