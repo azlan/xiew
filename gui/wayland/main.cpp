@@ -54,7 +54,10 @@ constexpr double kBlueR = 0.00, kBlueG = 0.00, kBlueB = 0.66;
 constexpr double kCursorR = 0.00, kCursorG = 0.66, kCursorB = 0.66;
 constexpr double kFgR = 1.00, kFgG = 1.00, kFgB = 1.00;
 constexpr double kOffR = 0.55, kOffG = 0.85, kOffB = 1.00;
-constexpr double kSelR = 1.00, kSelG = 0.00, kSelB = 1.00; // DOS magenta
+// Hiew marked-block colors (ColorMark 0x5E), sampled from
+// hiew32.exe rendering: bg #881798, fg #F9F1A5.
+constexpr double kSelR = 0.533, kSelG = 0.090, kSelB = 0.596;
+constexpr double kSelFgR = 0.976, kSelFgG = 0.945, kSelFgB = 0.647;
 // DOS 16-colour palette for Alt+M block colours.
 constexpr double kBlockPalette[16][3] = {
 	{ 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.66 }, { 0.0, 0.66, 0.0 },
@@ -546,9 +549,14 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			uint8_t byte = app.editor.byteAt(offset);
 			char text[3] = { hexDigitChar(byte >> 4),
 				hexDigitChar(byte & 0xF), '\0' };
+			double gr = 0.33, gg = 1.0, gb = 1.0;
+			if (isCursor) {
+				gr = 0.0; gg = 0.0; gb = 0.66;
+			} else if (bc < 0 && app.editor.isSelected(offset)) {
+				gr = kSelFgR; gg = kSelFgG; gb = kSelFgB;
+			}
 			drawText(cr, cellX * app.cellW, rowBottom - 5, text,
-				isCursor ? 0.0 : 0.33, isCursor ? 0.0 : 1.0,
-				isCursor ? 0.66 : 1.0);
+				gr, gg, gb);
 			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
 				float dashX = (cellX + 2) * app.cellW;
 				drawText(cr, dashX, rowBottom - 5, "-",
@@ -577,9 +585,14 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			}
 			std::string glyph = app.editor.cp437Glyph(
 				app.editor.byteAt(offset));
+			double gr = 0.33, gg = 1.0, gb = 1.0;
+			if (isCursor) {
+				gr = 0.0; gg = 0.0; gb = 0.66;
+			} else if (bc < 0 && app.editor.isSelected(offset)) {
+				gr = kSelFgR; gg = kSelFgG; gb = kSelFgB;
+			}
 			drawText(cr, cellX * app.cellW, rowBottom - 5, glyph,
-				isCursor ? 0.0 : 0.33, isCursor ? 0.0 : 1.0,
-				isCursor ? 0.66 : 1.0);
+				gr, gg, gb);
 		}
 		(void)asciiFocus;
 	}

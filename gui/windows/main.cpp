@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -69,7 +70,12 @@ constexpr COLORREF kFg = RGB(255, 255, 255);
 // bright cyan on blue, as in hiew32.exe.
 constexpr COLORREF kMainFg = RGB(85, 255, 255);
 constexpr COLORREF kOff = RGB(140, 217, 255);
-constexpr COLORREF kSel = RGB(255, 0, 255); // DOS magenta selection
+// Hiew marked-block colors (ColorMark 0x5E in hiew8.ini),
+// sampled from hiew32.exe on this machine's console palette:
+// bg index 5 = #881798, fg index 14 = #F9F1A5. (Pure DOS
+// magenta #FF00FF read as garish by comparison.)
+constexpr COLORREF kSel = RGB(136, 23, 152);
+constexpr COLORREF kSelFg = RGB(249, 241, 165);
 constexpr COLORREF kBar = RGB(168, 0, 0);
 constexpr COLORREF kStatusBg = RGB(0, 128, 128); // DOS teal, as in Hiew
 constexpr double kBlockPalette[16][3] = {
@@ -318,10 +324,16 @@ float textWidth(HDC dc, const std::string& text) {
 }
 
 void fillRect(HDC dc, int x, int y, int w, int h, COLORREF color) {
-	HBRUSH brush = CreateSolidBrush(color);
+	// Cache solid brushes by color (UI thread only): creating
+	// and deleting a brush per rect cost ~0.8us on top of the
+	// fill itself. The color set used is small; the cache
+	// lives for the process lifetime.
+	static std::map<COLORREF, HBRUSH> brushes;
+	auto it = brushes.find(color);
+	HBRUSH brush = it != brushes.end() ? it->second
+		: (brushes[color] = CreateSolidBrush(color));
 	RECT rc{ x, y, x + w, y + h };
 	FillRect(dc, &rc, brush);
-	DeleteObject(brush);
 }
 
 COLORREF blockColorRef(int idx) {
@@ -692,65 +704,157 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			continue;
 		}
 
-		for (size_t i = 0; i < line.length; ++i) {
-			size_t offset = static_cast<size_t>(line.offset) + i;
-			float cellX = hexCellX(layout, static_cast<int>(i));
-			bool isCursor = offset == cursor;
-			int bc = colorAt(i);
-			if (isCursor) {
-				// Hiew cursor: light-grey box tightly
-				// wrapping the glyphs (font height,
-				// baseline-aligned), dark byte.
-				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowBottom - baseGap - g_app.fontHeight +
-						scaledPx(app, 1),
-					static_cast<int>(app.cellW * 2 + 1),
-					g_app.fontHeight, RGB(192, 192, 192));
-			} else if (bc >= 0) {
-				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowBottom - baseGap - app.fontHeight,
-					static_cast<int>(app.cellW * 3 - 1),
-					app.fontHeight, blockColorRef(bc));
-			} else if (app.editor.isSelected(offset)) {
-				paintSelection(cellX, cellX + 3);
+		// Glyph color class per byte: 0 normal, 1 marked
+		// (Hiew ColorMark fg), 2 cursor.
+		auto glyphClass = [&](size_t idx) -> int {
+			size_t off = static_cast<size_t>(line.offset) + idx;
+			if (off == cursor)
+				return 2;
+			if (colorAt(idx) < 0 && app.editor.isSelected(off))
+				return 1;
+			return 0;
+		};
+		// Hex pane: backgrounds first (cursor box, block
+		// colors, batched selection runs), then glyphs in
+		// same-color runs: one TextOut per run instead of per
+		// byte (~45 calls/row -> ~5). Group dashes between
+		// runs are drawn separately in kMainFg, as before
+		// (dashes inside a normal run are already kMainFg).
+		{
+			size_t i = 0;
+			while (i < line.length) {
+				size_t offset = static_cast<size_t>(line.offset) + i;
+				float cellX = hexCellX(layout, static_cast<int>(i));
+				if (offset == cursor) {
+					// Hiew cursor: light-grey box tightly
+					// wrapping the glyphs (font height,
+					// baseline-aligned), dark byte.
+					fillRect(dc,
+						static_cast<int>(cellX * app.cellW - 1),
+						rowBottom - baseGap - g_app.fontHeight +
+							scaledPx(app, 1),
+						static_cast<int>(app.cellW * 2 + 1),
+						g_app.fontHeight, RGB(192, 192, 192));
+					++i;
+				} else if (colorAt(i) >= 0) {
+					fillRect(dc,
+						static_cast<int>(cellX * app.cellW - 1),
+						rowBottom - baseGap - app.fontHeight,
+						static_cast<int>(app.cellW * 3 - 1),
+						app.fontHeight,
+						blockColorRef(colorAt(i)));
+					++i;
+				} else if (app.editor.isSelected(offset)) {
+					size_t j = i + 1;
+					while (j < line.length) {
+						size_t o2 =
+							static_cast<size_t>(line.offset) + j;
+						if (o2 == cursor || colorAt(j) >= 0 ||
+							!app.editor.isSelected(o2))
+							break;
+						++j;
+					}
+					paintSelection(cellX,
+						hexCellX(layout,
+							static_cast<int>(j - 1)) + 3);
+					i = j;
+				} else {
+					++i;
+				}
 			}
-			uint8_t byte = app.editor.byteAt(offset);
-			char text[3] = { hexDigitChar(byte >> 4),
-				hexDigitChar(byte & 0xF), '\0' };
-			drawText(dc, static_cast<int>(cellX * app.cellW),
-				rowBottom - baseGap, text,
-				isCursor ? RGB(0, 0, 168) : kMainFg);
-			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
-				float dashX = (cellX + 2) * app.cellW;
-				drawText(dc, static_cast<int>(dashX), rowBottom - baseGap,
-					"-", kMainFg);
+			i = 0;
+			while (i < line.length) {
+				int glyphCls = glyphClass(i);
+				size_t j = i + 1;
+				while (j < line.length && glyphClass(j) == glyphCls)
+					++j;
+				std::string run;
+				for (size_t k = i; k < j; ++k) {
+					if (k > i)
+						run += (k % 4 == 0) ? '-' : ' ';
+					uint8_t byte = app.editor.byteAt(
+						static_cast<size_t>(line.offset) + k);
+					run += hexDigitChar(byte >> 4);
+					run += hexDigitChar(byte & 0xF);
+				}
+				drawText(dc,
+					static_cast<int>(
+						hexCellX(layout, static_cast<int>(i)) *
+						app.cellW),
+					rowBottom - baseGap, run,
+					glyphCls == 2 ? RGB(0, 0, 168)
+					: glyphCls == 1 ? kSelFg : kMainFg);
+				if (j < line.length && (j % 4) == 0) {
+					float dashX = (hexCellX(layout,
+						static_cast<int>(j - 1)) + 2) * app.cellW;
+					drawText(dc, static_cast<int>(dashX),
+						rowBottom - baseGap, "-", kMainFg);
+				}
+				i = j;
 			}
 		}
 
-		for (size_t i = 0; i < line.length; ++i) {
-			size_t offset = static_cast<size_t>(line.offset) + i;
-			float cellX = layout.asciiX + static_cast<float>(i);
-			bool isCursor = offset == cursor;
-			int bc = colorAt(i);
-			if (isCursor) {
-				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowBottom - baseGap - g_app.fontHeight +
-						scaledPx(app, 1),
-					static_cast<int>(app.cellW + 1),
-					g_app.fontHeight, RGB(192, 192, 192));
-			} else if (bc >= 0) {
-				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
-					rowBottom - baseGap - app.fontHeight,
-					static_cast<int>(app.cellW + 1),
-					app.fontHeight, blockColorRef(bc));
-			} else if (app.editor.isSelected(offset)) {
-				paintSelection(cellX, cellX + 1);
+		// ASCII pane: same batching as the hex pane above
+		// (backgrounds first, glyphs in same-color runs).
+		{
+			size_t i = 0;
+			while (i < line.length) {
+				size_t offset = static_cast<size_t>(line.offset) + i;
+				float cellX = layout.asciiX + static_cast<float>(i);
+				if (offset == cursor) {
+					fillRect(dc,
+						static_cast<int>(cellX * app.cellW - 1),
+						rowBottom - baseGap - g_app.fontHeight +
+							scaledPx(app, 1),
+						static_cast<int>(app.cellW + 1),
+						g_app.fontHeight, RGB(192, 192, 192));
+					++i;
+				} else if (colorAt(i) >= 0) {
+					fillRect(dc,
+						static_cast<int>(cellX * app.cellW - 1),
+						rowBottom - baseGap - app.fontHeight,
+						static_cast<int>(app.cellW + 1),
+						app.fontHeight,
+						blockColorRef(colorAt(i)));
+					++i;
+				} else if (app.editor.isSelected(offset)) {
+					size_t j = i + 1;
+					while (j < line.length) {
+						size_t o2 =
+							static_cast<size_t>(line.offset) + j;
+						if (o2 == cursor || colorAt(j) >= 0 ||
+							!app.editor.isSelected(o2))
+							break;
+						++j;
+					}
+					paintSelection(cellX,
+						layout.asciiX + static_cast<float>(j));
+					i = j;
+				} else {
+					++i;
+				}
 			}
-			std::string glyph = app.editor.cp437Glyph(
-				app.editor.byteAt(offset));
-			drawText(dc, static_cast<int>(cellX * app.cellW),
-				rowBottom - baseGap, glyph,
-				isCursor ? RGB(0, 0, 168) : kMainFg);
+			i = 0;
+			while (i < line.length) {
+				int glyphCls = glyphClass(i);
+				size_t j = i + 1;
+				while (j < line.length && glyphClass(j) == glyphCls)
+					++j;
+				std::string run;
+				for (size_t k = i; k < j; ++k)
+					run += app.editor.cp437Glyph(
+						app.editor.byteAt(
+							static_cast<size_t>(
+								line.offset) + k));
+				drawText(dc,
+					static_cast<int>(
+						(layout.asciiX +
+						static_cast<float>(i)) * app.cellW),
+					rowBottom - baseGap, run,
+					glyphCls == 2 ? RGB(0, 0, 168)
+					: glyphCls == 1 ? kSelFg : kMainFg);
+				i = j;
+			}
 		}
 	}
 

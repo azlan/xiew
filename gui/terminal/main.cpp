@@ -137,7 +137,10 @@ struct Style {
 constexpr Style kDefault{ 97, 44 }; // white on blue (editor bg)
 constexpr Style kOff{ 96, 44 }; // bright cyan on blue (main text/gutter)
 constexpr Style kCursorCell{ 30, 47 }; // black on white (Hiew cursor box)
-constexpr Style kSelCell{ 96, 105 }; // bright cyan on bright magenta (Hiew selection)
+// Hiew marked block (ColorMark 0x5E in hiew8.ini): bright
+// yellow on dark magenta (sampled rendered #F9F1A5 on
+// #881798 in hiew32.exe; ANSI equivalents via the DOS palette).
+constexpr Style kSelCell{ 93, 45 };
 constexpr Style kTopBar{ 30, 47 }; // black on light grey
 constexpr Style kTopBarNoFile{ 97, 41 }; // white on red
 constexpr Style kRuler{ 97, 46 }; // white on teal (contrast)
@@ -517,7 +520,7 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 			if (bc >= 0 && !isCursor)
 				rowStyle = Style{ 96, kBlockBg[std::max(0, std::min(15, bc))] };
 			else if (selected && !isCursor)
-				rowStyle = Style{ 96, 105 };
+				rowStyle = kSelCell;
 			if (rowStyle.bg != kDefault.bg)
 				fr.fillRow(y, rowStyle);
 			std::string padded = line.opcodes;
