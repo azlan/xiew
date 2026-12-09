@@ -654,8 +654,10 @@ frontend (main screens, dialogs, F8 pages, Code operand
 formatting); `%TEMP%\opencode\hiewprobe\REPORT.md` is the
 record. Remaining work, roughly in suggested order:
 
-- Re-verify the 32-bit MinGW/XP build (`build-win32`) after the
-  MSVC-focused changes.
+- 32-bit MinGW/XP build (`build-win32`) re-verified after the
+  MSVC-focused changes (Fedora 45 `mingw32-gcc-c++` 16.2.1: PE32,
+  subsystem 5.01, XP import audit clean, Wine backend test and GUI
+  smoke pass with the 32-bit `capstone.dll` beside the exes).
 - Live-check the TLS page contents (find a PE with real TLS
   callbacks; SysWOW64 kernel32's is empty) and audit F8/dialog
   bottom-bar placeholders against the original (wire
