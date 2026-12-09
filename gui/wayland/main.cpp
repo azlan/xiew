@@ -190,9 +190,9 @@ Layout computeLayout(const App& app) {
 	int top = kTitleH + kTopBarH;
 	layout.editTop = top;
 	layout.rulerY = top;
-	// Hiew's default Hex screen has no ruler row: data starts right
-	// under the grey top bar. Code/Text keep a thin hint row.
-	int rulerH = app.editor.mode() == Mode::Hex ? 0 : kRulerH;
+	// No ruler/banner row in any mode: hiew32.exe draws rows
+	// right under the top bar (verified live).
+	int rulerH = 0;
 	layout.firstRowY = top + rulerH;
 	int editBottom = app.height - kStatusH;
 	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
@@ -201,7 +201,8 @@ Layout computeLayout(const App& app) {
 	// convert once here instead of letting the pixel margin be
 	// multiplied by cellW again at every draw call.
 	float cellW = app.cellW > 0 ? app.cellW : static_cast<float>(kCellW);
-	layout.offsetX = static_cast<float>(kMarginX) / cellW;
+	// One cell at the far left is the PercentBar column.
+	layout.offsetX = static_cast<float>(kMarginX) / cellW + 1.0f;
 	int offsetCells = offsetColumnWidth(app);
 	layout.hexX = layout.offsetX + offsetCells + 2;
 
@@ -227,7 +228,7 @@ Layout computeLayout(const App& app) {
 
 	// Text view: no hex pane at all. Text starts where the hex pane
 	// would, and the row width spans from there to the right margin.
-	layout.textX = layout.hexX;
+	layout.textX = layout.offsetX; // Text starts at the margin
 	{
 		int fit = static_cast<int>(availableCells - layout.textX);
 		layout.textBytesPerRow = fit < 8 ? 8 : fit;
@@ -276,17 +277,10 @@ void drawTopBar(App& app, cairo_t* cr, const Layout& layout) {
 }
 
 void drawRuler(App& app, cairo_t* cr, const Layout& layout) {
-	if (app.editor.mode() == Mode::Hex)
-		return; // Hiew default: no ruler row in Hex view
-	int y = layout.rulerY;
-	fillRect(cr, 0, y, app.width, kRulerH, 0.0, 0.45, 0.55);
-	if (app.editor.mode() == Mode::Disasm) {
-		drawText(cr, layout.disasmX * app.cellW, y + kRulerH - 6,
-			"Disassembly", kOffR, kOffG, kOffB);
-		return;
-	}
-	drawText(cr, layout.textX * app.cellW, y + kRulerH - 6,
-		"Text", kOffR, kOffG, kOffB);
+	// No mode banner row (matches hiew32.exe).
+	(void)app;
+	(void)cr;
+	(void)layout;
 }
 
 void drawRows(App& app, cairo_t* cr, const Layout& layout) {
@@ -334,7 +328,8 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 		if (mode == Mode::Disasm) {
 			// (gutter drawn below, after the selection highlight,
 			// so the cursor row's address stays visible)
-		} else {
+		} else if (mode == Mode::Hex) {
+			// Text view is gutterless in Hiew.
 			drawText(cr, layout.offsetX * app.cellW, rowBottom - 5,
 				offsetText, kOffR, kOffG, kOffB);
 		}
@@ -406,7 +401,13 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				drawText(cr, tx, rowBottom - 5, seg.text, r, g, b);
 				tx += segTextW(seg.text);
 			}
-			if (line.branchKey) {
+			if (line.branchKey == 'X') {
+				drawText(cr, tx, rowBottom - 5, " --",
+					kOffR, kOffG, kOffB);
+				tx += segTextW(" --");
+				drawText(cr, tx, rowBottom - 5, "X", 0.75, 0.75, 0.0);
+				tx += segTextW("X");
+			} else if (line.branchKey) {
 				drawText(cr, tx, rowBottom - 5, " --",
 					kOffR, kOffG, kOffB);
 				tx += segTextW(" --");
@@ -435,11 +436,36 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 		}
 
 		if (mode == Mode::Text) {
-			// Text view: characters only, no hex pane.
-			std::string rowText = line.text;
+			// Text view: characters only, no hex pane. Tabs
+			// expand to 8-column stops for text files
+			// (Hiew Tab=Auto), with byte->column mapping.
+			bool expandTabs = app.editor.textTabExpand();
+			std::vector<int> colOf(line.length, 0);
+			std::string rowText;
+			if (expandTabs) {
+				int col = 0;
+				for (size_t i = 0; i < line.length; ++i) {
+					uint8_t b = app.editor.byteAt(
+						static_cast<size_t>(line.offset) + i);
+					colOf[i] = col;
+					if (b == '\t') {
+						int sp = 8 - (col % 8);
+						rowText.append(static_cast<size_t>(sp), ' ');
+						col += sp;
+					} else {
+						rowText += app.editor.xlatGlyph(b);
+						++col;
+					}
+				}
+			} else {
+				rowText = line.text;
+				for (size_t i = 0; i < line.length; ++i)
+					colOf[i] = static_cast<int>(i);
+			}
 			for (size_t i = 0; i < line.length; ++i) {
 				size_t offset = static_cast<size_t>(line.offset) + i;
-				float cellX = layout.textX + static_cast<float>(i);
+				float cellX = layout.textX +
+					static_cast<float>(colOf[i]);
 				bool isCursor = offset == cursor;
 				int bc = i < line.colors.size() ? line.colors[i] : -1;
 				if (isCursor) {
@@ -469,9 +495,10 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			bool isCursor = offset == cursor;
 			int bc = i < line.colors.size() ? line.colors[i] : -1;
 			if (isCursor) {
+				// Hiew cursor: white box, dark byte.
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 					app.cellW * 3 - 1, kRowH - 2,
-					kCursorR, kCursorG, kCursorB);
+					1.0, 1.0, 1.0);
 			} else if (bc >= 0) {
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 					app.cellW * 3 - 1, kRowH - 2,
@@ -484,7 +511,8 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			char text[3] = { hexDigitChar(byte >> 4),
 				hexDigitChar(byte & 0xF), '\0' };
 			drawText(cr, cellX * app.cellW, rowBottom - 5, text,
-				kFgR, kFgG, kFgB);
+				isCursor ? 0.0 : kFgR, isCursor ? 0.0 : kFgG,
+				isCursor ? 0.66 : kFgB);
 			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
 				float dashX = (cellX + 2) * app.cellW;
 				drawText(cr, dashX, rowBottom - 5, "-",
@@ -501,7 +529,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			if (isCursor && mode != Mode::Disasm) {
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 					app.cellW + 1, kRowH - 2,
-					kCursorR, kCursorG, kCursorB);
+					1.0, 1.0, 1.0);
 			} else if (bc >= 0) {
 				fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 					app.cellW + 1, kRowH - 2,
@@ -510,10 +538,11 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			} else if (app.editor.isSelected(offset)) {
 				paintSelection(cellX, cellX + 1);
 			}
-			std::string glyph = app.editor.xlatGlyph(
+			std::string glyph = app.editor.cp437Glyph(
 				app.editor.byteAt(offset));
 			drawText(cr, cellX * app.cellW, rowBottom - 5, glyph,
-				kFgR, kFgG, kFgB);
+				isCursor ? 0.0 : kFgR, isCursor ? 0.0 : kFgG,
+				isCursor ? 0.66 : kFgB);
 		}
 		(void)asciiFocus;
 	}
@@ -529,7 +558,8 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 	// Scrollbar arrows on the right edge (Hiew-style): up triangle at
 	// the top of the data area, down triangle at the bottom.
 	{
-		int x0 = app.width - 14;
+		// PercentBar on the left (hiew8.ini Bar=Left).
+		int x0 = 0;
 		int yTop = layout.firstRowY + 2;
 		int yBot = layout.firstRowY + layout.visibleRows * kRowH - 10;
 		if (yBot > yTop) {
@@ -541,6 +571,11 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				cairo_close_path(cr);
 				cairo_fill(cr);
 			};
+			// Track line down the middle of the bar column.
+			cairo_set_source_rgb(cr, kOffR, kOffG, kOffB);
+			cairo_rectangle(cr, x0 + 4, yTop + 11, 2,
+				std::max(0, (yBot - 11) - (yTop + 11)));
+			cairo_fill(cr);
 			arrow(x0 + 5, yTop, true);
 			arrow(x0 + 5, yBot, false);
 			// PercentBar position marker: white tick on the bar at
@@ -557,7 +592,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 					cy = trackTop + static_cast<int>(frac *
 						(trackBot - trackTop) + 0.5);
 				cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-				cairo_rectangle(cr, app.width - 13, cy - 2, 10, 4);
+				cairo_rectangle(cr, x0 + 1, cy - 2, 10, 4);
 				cairo_fill(cr);
 			}
 		}
@@ -589,7 +624,10 @@ void drawStatus(App& app, cairo_t* cr) {
 	// swaps in its own bar via dialogKeyBar().
 	auto bar = app.editor.dialogKeyBar();
 	Editor::BarModifier shownMod = Editor::BarModifier::None;
-	if (bar.empty() && app.editor.message().empty()) {
+	// Edit mode always shows the edit bar (see drawStatus in
+	// the Win32 frontend; matches hiew32.exe).
+	if (bar.empty() &&
+		(app.editor.message().empty() || app.editor.editMode())) {
 		shownMod = app.altHeld
 			? Editor::BarModifier::Alt
 			: app.ctrlHeld ? Editor::BarModifier::Ctrl
@@ -1115,7 +1153,7 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 			return;
 		}
 		Layout layout = computeLayout(app);
-		bool onPercentBar = event->x >= app.width - 18
+		bool onPercentBar = event->x < 18
 			&& event->y >= layout.firstRowY
 			&& event->y < layout.firstRowY
 				+ layout.visibleRows * kRowH;
@@ -1183,7 +1221,7 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 	{
 		// Click on the PercentBar (right-edge scrollbar): percent goto.
 		Layout layout = computeLayout(app);
-		if (event->x >= app.width - 18
+		if (event->x < 18
 			&& event->y >= layout.firstRowY
 			&& event->y < layout.firstRowY
 				+ layout.visibleRows * kRowH) {

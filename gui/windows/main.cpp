@@ -324,13 +324,16 @@ Layout computeLayout(const App& app) {
 	int top = scaledPx(app, kTopBarH);
 	layout.editTop = top;
 	layout.rulerY = top;
-	int rulerH = app.editor.mode() == Mode::Hex
-		? 0 : scaledPx(app, kRulerH);
+	// No ruler/banner row: hiew32.exe draws Code/Text rows right
+	// under the top bar (verified live). Keep the field for
+	// layout compatibility but reserve no height.
+	int rulerH = 0;
 	layout.firstRowY = top + rulerH;
 	int editBottom = app.height - scaledPx(app, kStatusH);
 	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
 	float cellW = app.cellW > 0 ? app.cellW : 11.0f;
-	layout.offsetX = static_cast<float>(marginX) / cellW;
+	// One cell at the far left is the PercentBar column.
+	layout.offsetX = static_cast<float>(marginX) / cellW + 1.0f;
 	int offsetCells = offsetColumnWidth(app);
 	layout.hexX = layout.offsetX + offsetCells + 2;
 	float availableCells =
@@ -346,7 +349,7 @@ Layout computeLayout(const App& app) {
 	int hexCells = best * 3 + (best - 1) / 4;
 	layout.asciiX = layout.hexX + hexCells + 2;
 	layout.disasmX = layout.offsetX + offsetCells + 2;
-	layout.textX = layout.hexX;
+	layout.textX = layout.offsetX; // Text starts at the margin
 	{
 		int fit = static_cast<int>(availableCells - layout.textX);
 		layout.textBytesPerRow = fit < 8 ? 8 : fit;
@@ -388,18 +391,11 @@ void drawTopBar(App& app, HDC dc, const Layout& layout) {
 }
 
 void drawRuler(App& app, HDC dc, const Layout& layout) {
-	if (app.editor.mode() == Mode::Hex)
-		return;
-	int y = layout.rulerY;
-	int rulerH = scaledPx(app, kRulerH);
-	fillRect(dc, 0, y, app.width, rulerH, RGB(0, 115, 140));
-	if (app.editor.mode() == Mode::Disasm) {
-		drawText(dc, static_cast<int>(layout.disasmX * app.cellW),
-			y + rulerH - scaledPx(app, 6), "Disassembly", kOff);
-		return;
-	}
-	drawText(dc, static_cast<int>(layout.textX * app.cellW),
-		y + rulerH - scaledPx(app, 6), "Text", kOff);
+	// hiew32.exe has no mode banner row in Code/Text view
+	// (verified live); rows start directly under the top bar.
+	(void)app;
+	(void)dc;
+	(void)layout;
 }
 
 void drawRows(App& app, HDC dc, const Layout& layout) {
@@ -440,7 +436,9 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			std::snprintf(offsetText, sizeof(offsetText), "%08llX:",
 				static_cast<unsigned long long>(line.offset));
 		}
-		if (mode != Mode::Disasm) {
+		// Gutter in Hex only: hiew32.exe Text view is gutterless
+		// text starting at the left margin (verified live).
+		if (mode == Mode::Hex) {
 			drawText(dc, static_cast<int>(layout.offsetX * app.cellW),
 				rowBottom - baseGap, offsetText, kOff);
 		}
@@ -499,7 +497,15 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 					seg.text, col);
 				tx += textWidth(dc, seg.text);
 			}
-			if (line.branchKey) {
+			if (line.branchKey == 'X') {
+				// External branch target: Hiew shows " --X".
+				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
+					" --", kOff);
+				tx += textWidth(dc, " --");
+				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
+					"X", RGB(191, 191, 0));
+				tx += textWidth(dc, "X");
+			} else if (line.branchKey) {
 				drawText(dc, static_cast<int>(tx), rowBottom - baseGap,
 					" --", kOff);
 				tx += textWidth(dc, " --");
@@ -529,17 +535,44 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 		}
 
 		if (mode == Mode::Text) {
-			std::string rowText = line.text;
+			// Tab expansion (Hiew Tab=Auto: on for text files):
+			// build the display string with tabs expanded to
+			// 8-column stops and map byte index -> display
+			// column for cursor/selection cells.
+			bool expandTabs = app.editor.textTabExpand();
+			std::vector<int> colOf(line.length, 0);
+			std::string rowText;
+			if (expandTabs) {
+				int col = 0;
+				for (size_t i = 0; i < line.length; ++i) {
+					uint8_t b = app.editor.byteAt(
+						static_cast<size_t>(line.offset) + i);
+					colOf[i] = col;
+					if (b == '\t') {
+						int sp = 8 - (col % 8);
+						rowText.append(static_cast<size_t>(sp), ' ');
+						col += sp;
+					} else {
+						rowText += app.editor.xlatGlyph(b);
+						++col;
+					}
+				}
+			} else {
+				rowText = line.text;
+				for (size_t i = 0; i < line.length; ++i)
+					colOf[i] = static_cast<int>(i);
+			}
 			for (size_t i = 0; i < line.length; ++i) {
 				size_t offset = static_cast<size_t>(line.offset) + i;
-				float cellX = layout.textX + static_cast<float>(i);
+				float cellX = layout.textX +
+					static_cast<float>(colOf[i]);
 				bool isCursor = offset == cursor;
 				int bc = colorAt(i);
 				if (isCursor) {
 					fillRect(dc,
 						static_cast<int>(cellX * app.cellW - 1),
 						rowY + 1, static_cast<int>(app.cellW + 1),
-						rowH - 2, kCursor);
+						rowH - 2, RGB(255, 255, 255));
 				} else if (bc >= 0) {
 					fillRect(dc,
 						static_cast<int>(cellX * app.cellW - 1),
@@ -551,6 +584,20 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			}
 			drawText(dc, static_cast<int>(layout.textX * app.cellW),
 				rowBottom - baseGap, rowText, kFg);
+			// Cursor glyph overdrawn dark on its white box.
+			if (cursor >= static_cast<size_t>(line.offset)
+				&& cursor < static_cast<size_t>(line.offset)
+					+ line.length) {
+				size_t ci = cursor -
+					static_cast<size_t>(line.offset);
+				float cx = layout.textX +
+					static_cast<float>(colOf[ci]);
+				drawText(dc, static_cast<int>(cx * app.cellW),
+					rowBottom - baseGap,
+					app.editor.xlatGlyph(
+						app.editor.byteAt(cursor)),
+					RGB(0, 0, 168));
+			}
 			continue;
 		}
 
@@ -560,9 +607,10 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			bool isCursor = offset == cursor;
 			int bc = colorAt(i);
 			if (isCursor) {
+				// Hiew cursor: white box, dark byte.
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
 					rowY + 1, static_cast<int>(app.cellW * 3 - 1),
-					rowH - 2, kCursor);
+					rowH - 2, RGB(255, 255, 255));
 			} else if (bc >= 0) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
 					rowY + 1, static_cast<int>(app.cellW * 3 - 1),
@@ -574,7 +622,8 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			char text[3] = { hexDigitChar(byte >> 4),
 				hexDigitChar(byte & 0xF), '\0' };
 			drawText(dc, static_cast<int>(cellX * app.cellW),
-				rowBottom - baseGap, text, kFg);
+				rowBottom - baseGap, text,
+				isCursor ? RGB(0, 0, 168) : kFg);
 			if (i + 1 < line.length && ((i + 1) % 4) == 0) {
 				float dashX = (cellX + 2) * app.cellW;
 				drawText(dc, static_cast<int>(dashX), rowBottom - baseGap,
@@ -590,7 +639,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			if (isCursor) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
 					rowY + 1, static_cast<int>(app.cellW + 1),
-					rowH - 2, kCursor);
+					rowH - 2, RGB(255, 255, 255));
 			} else if (bc >= 0) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
 					rowY + 1, static_cast<int>(app.cellW + 1),
@@ -598,10 +647,11 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			} else if (app.editor.isSelected(offset)) {
 				paintSelection(cellX, cellX + 1);
 			}
-			std::string glyph = app.editor.xlatGlyph(
+			std::string glyph = app.editor.cp437Glyph(
 				app.editor.byteAt(offset));
 			drawText(dc, static_cast<int>(cellX * app.cellW),
-				rowBottom - baseGap, glyph, kFg);
+				rowBottom - baseGap, glyph,
+				isCursor ? RGB(0, 0, 168) : kFg);
 		}
 	}
 
@@ -614,8 +664,11 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 	}
 
 	{
-		int x0 = app.width - scaledPx(app, 14);
-		int arrowR = scaledPx(app, 5);
+		// PercentBar on the left (hiew8.ini Bar=Left; this is
+		// the leftmost column in hiew32.exe's screen). The
+		// layout reserves one cell for it (see computeLayout).
+		int x0 = 0;
+		int arrowR = scaledPx(app, 4);
 		int yTop = layout.firstRowY + scaledPx(app, 2);
 		int yBot = layout.firstRowY + layout.visibleRows * rowH -
 			scaledPx(app, 10);
@@ -632,8 +685,14 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				DeleteObject(reg);
 				DeleteObject(brush);
 			};
-			arrow(x0 + arrowR, yTop, true);
-			arrow(x0 + arrowR, yBot, false);
+			arrow(x0 + arrowR + 1, yTop, true);
+			arrow(x0 + arrowR + 1, yBot, false);
+			// Track line down the middle of the bar column.
+			fillRect(dc, x0 + arrowR, yTop + scaledPx(app, 11),
+				scaledPx(app, 2),
+				std::max(0, (yBot - scaledPx(app, 11)) -
+					(yTop + scaledPx(app, 11))),
+				kOff);
 			// PercentBar position marker: white tick on the bar at
 			// the cursor's fraction of the file (the same mapping
 			// a PercentBar click uses), clamped between the arrows.
@@ -648,7 +707,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 					cy = trackTop + static_cast<int>(frac *
 						(trackBot - trackTop) + 0.5);
 				int markerH = scaledPx(app, 4);
-				fillRect(dc, app.width - scaledPx(app, 13),
+				fillRect(dc, x0 + 1,
 					cy - markerH / 2, scaledPx(app, 10), markerH,
 					kFg);
 			}
@@ -675,7 +734,12 @@ void drawStatus(App& app, HDC dc) {
 	};
 	auto bar = app.editor.dialogKeyBar();
 	Editor::BarModifier shownMod = Editor::BarModifier::None;
-	if (bar.empty() && app.editor.message().empty()) {
+	// In edit mode Hiew always shows the edit F-key bar (the
+	// "EDITMODE" status message must not suppress it; verified
+	// against hiew32.exe live). Read mode keeps the transient
+	// message-over-bar behaviour.
+	if (bar.empty() &&
+		(app.editor.message().empty() || app.editor.editMode())) {
 		shownMod = app.altHeld
 			? Editor::BarModifier::Alt
 			: app.ctrlHeld ? Editor::BarModifier::Ctrl
@@ -1265,7 +1329,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 			return 0;
 		}
 		Layout layout = computeLayout(app);
-		bool onPercentBar = pt.x >= app.width - scaledPx(app, 18)
+		bool onPercentBar = pt.x < scaledPx(app, 18)
 			&& pt.y >= layout.firstRowY
 			&& pt.y < layout.firstRowY + layout.visibleRows * app.rowH;
 		if (onPercentBar) {
@@ -1302,7 +1366,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		int x = static_cast<short>(LOWORD(lParam));
 		int y = static_cast<short>(HIWORD(lParam));
 		Layout layout = computeLayout(app);
-		if (x >= app.width - scaledPx(app, 18) && y >= layout.firstRowY
+		if (x < scaledPx(app, 18) && y >= layout.firstRowY
 			&& y < layout.firstRowY + layout.visibleRows * app.rowH) {
 			double frac = static_cast<double>(y - layout.firstRowY)
 				/ std::max(1, layout.visibleRows * app.rowH);

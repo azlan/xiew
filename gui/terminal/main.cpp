@@ -366,7 +366,7 @@ int offsetColumnWidth(const App& app) {
 Layout computeLayout(const App& app) {
 	Layout layout;
 	const int marginX = 1;
-	int rulerH = app.editor.mode() == Mode::Hex ? 0 : 1;
+	int rulerH = 0; // no banner row (matches hiew32.exe)
 	layout.firstRowY = 1 + rulerH; // row 0 = top bar
 	int editBottom = std::max(0, app.height - 1); // status row excluded
 	layout.visibleRows = std::max(0, editBottom - layout.firstRowY);
@@ -385,7 +385,7 @@ Layout computeLayout(const App& app) {
 	int hexCells = best * 3 + (best - 1) / 4;
 	layout.asciiX = layout.hexX + hexCells + 2;
 	layout.disasmX = layout.offsetX + offsetCells + 2;
-	layout.textX = layout.hexX;
+	layout.textX = layout.offsetX; // Text starts at the margin
 	int fit = available - layout.textX;
 	layout.textBytesPerRow = fit < 8 ? 8 : fit;
 	return layout;
@@ -423,20 +423,16 @@ void drawTopBar(App& app, Frame& fr) {
 }
 
 void drawRuler(App& app, Frame& fr, const Layout& layout) {
-	if (app.editor.mode() == Mode::Hex)
-		return;
-	int y = 1;
-	fr.fillRow(y, kRuler);
-	if (app.editor.mode() == Mode::Disasm)
-		fr.drawAt(y, layout.disasmX, kRuler, "Disassembly", app.width);
-	else
-		fr.drawAt(y, layout.textX, kRuler, "Text", app.width);
+	// No mode banner row (matches hiew32.exe).
+	(void)app;
+	(void)fr;
+	(void)layout;
 }
 
-// Width-1 display glyph for a byte (xlat table), used for the ASCII
-// pane and Text mode (Text lines are built byte-wise from this too).
+// Width-1 display glyph for a byte (DOS CP437 font mapping),
+// used for the ASCII pane.
 std::string glyphCell(App& app, uint8_t byte) {
-	std::string g = app.editor.xlatGlyph(byte);
+	std::string g = app.editor.cp437Glyph(byte);
 	if (strWidth(g) != 1)
 		return ".";
 	return g;
@@ -529,7 +525,14 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 				fr.drawAt(y, tx, st, seg.text, app.width);
 				tx += strWidth(seg.text);
 			}
-			if (line.branchKey) {
+			if (line.branchKey == 'X') {
+				fr.drawAt(y, tx, Style{ 96, rowStyle.bg }, " --",
+					app.width);
+				tx += 3;
+				fr.drawAt(y, tx, Style{ 93, rowStyle.bg }, "X",
+					app.width);
+				tx += 1;
+			} else if (line.branchKey) {
 				fr.drawAt(y, tx, Style{ 96, rowStyle.bg }, " --",
 					app.width);
 				tx += 3;
@@ -555,20 +558,28 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 			continue;
 		}
 
-		// Hex / Text gutter.
-		fr.drawAt(y, layout.offsetX, kOff, offsetText, app.width);
+		// Hex gutter only (Text view is gutterless in Hiew).
+		if (mode == Mode::Hex)
+			fr.drawAt(y, layout.offsetX, kOff, offsetText, app.width);
 
 		if (mode == Mode::Text) {
+			bool expandTabs = app.editor.textTabExpand();
+			int cx = layout.textX;
 			for (size_t i = 0; i < line.length; ++i) {
 				size_t offset = static_cast<size_t>(line.offset) + i;
-				int cx = layout.textX + static_cast<int>(i);
+				uint8_t b = app.editor.byteAt(offset);
 				if (offset == cursor) {
 					cursorCell.row = y;
 					cursorCell.col = cx;
 				}
+				if (expandTabs && b == '\t') {
+					int rel = cx - layout.textX;
+					cx = layout.textX + ((rel / 8) + 1) * 8;
+					continue;
+				}
 				fr.drawAt(y, cx, cellStyle(line, i, offset),
-					glyphCell(app, app.editor.byteAt(offset)),
-					app.width);
+					glyphCell(app, b), app.width);
+				++cx;
 			}
 			continue;
 		}
@@ -613,9 +624,12 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 
 	// PercentBar: arrows at the right edge + white position marker.
 	if (layout.visibleRows > 0 && app.width > 0) {
-		int x = app.width - 1;
+		// PercentBar on the left (hiew8.ini Bar=Left).
+		int x = 0;
 		int yTop = layout.firstRowY;
 		int yBot = layout.firstRowY + layout.visibleRows - 1;
+		for (int yy = yTop; yy <= yBot; ++yy)
+			fr.drawAt(yy, x, kOff, "│", app.width);
 		fr.drawAt(yTop, x, kOff, "\u25B2", app.width);
 		fr.drawAt(yBot, x, kOff, "\u25BC", app.width);
 		if (app.editor.size() > 1 && yBot - yTop > 2) {
@@ -646,7 +660,10 @@ void drawStatus(App& app, Frame& fr) {
 	}
 	auto bar = app.editor.dialogKeyBar();
 	Editor::BarModifier shownMod = Editor::BarModifier::None;
-	if (bar.empty() && app.editor.message().empty()) {
+	// Edit mode always shows the edit bar (message must not
+	// suppress it), matching hiew32.exe.
+	if (bar.empty() &&
+		(app.editor.message().empty() || app.editor.editMode())) {
 		shownMod = app.altHeld
 			? Editor::BarModifier::Alt
 			: app.ctrlHeld ? Editor::BarModifier::Ctrl
@@ -1012,7 +1029,7 @@ void handleMouse(App& app, const MouseEvent& mev) {
 			return;
 		}
 		Layout layout = computeLayout(app);
-		bool onPercentBar = mev.x >= app.width - 2 &&
+		bool onPercentBar = mev.x == 0 &&
 			mev.y >= layout.firstRowY &&
 			mev.y < layout.firstRowY + layout.visibleRows;
 		if (onPercentBar) {
@@ -1104,7 +1121,7 @@ void handleMouse(App& app, const MouseEvent& mev) {
 	}
 	{
 		Layout layout = computeLayout(app);
-		if (mev.x >= app.width - 2 &&
+		if (mev.x == 0 &&
 			mev.y >= layout.firstRowY &&
 			mev.y < layout.firstRowY + layout.visibleRows) {
 			double frac = layout.visibleRows > 0

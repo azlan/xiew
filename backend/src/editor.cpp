@@ -163,9 +163,12 @@ bool parseRipDisp(const std::string& ops, size_t* begin, size_t* end,
 	bool neg = inner[i++] == '-';
 	while (i < inner.size() && (inner[i] == ' ' || inner[i] == '\t'))
 		++i;
-	if (inner.compare(i, 2, "0x") != 0 && inner.compare(i, 2, "0X") != 0)
-		return false;
-	i += 2;
+	// The disassembler formats displacements as bare hex
+	// ("[rip+1234]"); legacy Capstone text ("[rip + 0x1234]")
+	// is accepted too.
+	if (inner.compare(i, 2, "0x") == 0
+		|| inner.compare(i, 2, "0X") == 0)
+		i += 2;
 	uint64_t v = 0;
 	size_t digits = 0;
 	for (; i < inner.size(); ++i) {
@@ -1681,6 +1684,24 @@ void Editor::resetAfterOpen() {
 	messageText_.clear();
 	clipboardRequest_.reset();
 	quitRequested_ = false;
+	// Hiew Wrap/Tab "Auto" (hiew8.ini): binary files wrap long
+	// lines and don't expand tabs; text files do the opposite.
+	// Verified live (F2 label Wrap on text.txt, Unwrap on
+	// binaries). F2 still toggles Wrap manually afterwards.
+	{
+		const auto& data = doc_.data();
+		size_t n = std::min<size_t>(data.size(), 4096);
+		size_t good = 0;
+		for (size_t i = 0; i < n; ++i) {
+			uint8_t b = data[i];
+			if ((b >= 0x20 && b < 0x7F) || b == '\t'
+				|| b == '\r' || b == '\n')
+				++good;
+		}
+		bool textLike = n > 0 && good * 10 >= n * 9;
+		textWrap_ = !textLike;
+		textTabExpand_ = textLike;
+	}
 }
 
 void Editor::setViewport(int bytesPerRow, int visibleRows) {
@@ -1699,12 +1720,12 @@ const char* Editor::modeName() const {
 }
 
 namespace {
-const char* formatName(ExecutableFormat f) {
+const char* formatName(ExecutableFormat f, bool is64Bit = false) {
 	switch (f) {
 	case ExecutableFormat::Elf: return "ELF";
 	case ExecutableFormat::Mz: return "MZ";
 	case ExecutableFormat::MachO: return "Mach-O";
-	default: return "PE";
+	default: return is64Bit ? "PE+" : "PE";
 	}
 }
 } // namespace
@@ -1712,7 +1733,8 @@ const char* formatName(ExecutableFormat f) {
 std::string Editor::titleText() const {
 	if (executable_.valid()) {
 		// Hiew top bar: "PE .00400000" style format + VA marker.
-		std::string fmt = formatName(executable_.format);
+		std::string fmt = formatName(executable_.format,
+			executable_.is64Bit);
 		char buf[64];
 		uint64_t va = displayAddressForOffset(cursor_);
 		std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
@@ -1738,15 +1760,20 @@ std::string baseName(const std::string& path) {
 } // namespace
 
 std::string Editor::topBarLeft() const {
+	// Hiew shows the full path when it fits the top-bar name
+	// field, otherwise just the basename (verified live).
 	std::string name = doc_.path().empty() ? "[noname]"
+		: doc_.path().size() <= 40 ? doc_.path()
 		: baseName(doc_.path());
 	std::string out = " " + name;
-	// Hiew flags: F = edit mode, R = read-only, O/W in insert/overwrite
-	// (xiew is overwrite-only), '+' = modified.
+	// Hiew flags (hiew32.exe top bar "?FRO --------"): F always,
+	// R/W = read/write mode, O/I = overwrite/insert, and the word
+	// EDITMODE in edit mode; '+' = modified. Verified live.
+	out += " F";
+	out += editMode_ ? " W" : " R";
+	out += insertMode_ ? " I" : " O";
 	if (editMode_)
-		out += " F";
-	if (!editMode_)
-		out += " R";
+		out += " EDITMODE";
 	if (recording_)
 		out += " REC";
 	if (anchor_)
@@ -1768,18 +1795,26 @@ std::string Editor::topBarLeft() const {
 
 std::string Editor::topBarRight() const {
 	if (!executable_.valid())
-		return modeName();
-	std::string fmt = formatName(executable_.format);
-	// Hiew prefixes the format with the current disasm mode:
-	// "16 PE .00400000", "32 PE …", "64 PE …", "a32 PE …" (ARM).
-	std::string modeTok = disasmArch_ == 2 ? "a64"
-		: disasmArch_ == 1 ? "a32"
-		: std::to_string(disasmMode_);
+		return hexOffset(cursor_);
+	std::string fmt = formatName(executable_.format,
+		executable_.is64Bit);
+	// Hiew top bar (verified against hiew32.exe live): the disasm
+	// arch token ("a16"/"a32"/"a64") prefixes the format only in
+	// Code view ("a32 PE .00400000", "a64 PE+ …"); Hex/Text show
+	// just the format ("PE .00400000"). Raw files show the offset.
 	char buf[96];
 	uint64_t va = displayAddressForOffset(cursor_);
-	std::snprintf(buf, sizeof(buf), "%s %s .%08llX", modeTok.c_str(),
-		fmt.c_str(),
-		static_cast<unsigned long long>(va));
+	if (mode_ == Mode::Disasm) {
+		std::string modeTok = disasmArch_ == 2 ? "a64"
+			: disasmArch_ == 1 ? "a32"
+			: "a" + std::to_string(disasmMode_);
+		std::snprintf(buf, sizeof(buf), "%s %s .%08llX",
+			modeTok.c_str(), fmt.c_str(),
+			static_cast<unsigned long long>(va));
+	} else {
+		std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
+			static_cast<unsigned long long>(va));
+	}
 	std::string out = buf;
 	if (const SectionInfo* sec =
 		executable_.sectionForOffset(cursor_)) {
@@ -3561,6 +3596,40 @@ std::string Editor::xlatGlyph(uint8_t byte) const {
 	return out;
 }
 
+std::string Editor::cp437Glyph(uint8_t byte) const {
+	// DOS/VGA CP437 font mapping used by Hiew's hex ASCII pane
+	// (verified against hiew32.exe): graphics for the C0
+	// controls, CP437 table above 0x7F, ⌂ for DEL.
+	static const uint32_t kLow[32] = {
+		0x0020, 0x263A, 0x263B, 0x2665, 0x2666, 0x2663, 0x2660,
+		0x2022, 0x25D8, 0x25CB, 0x25D9, 0x2642, 0x2640, 0x266A,
+		0x266B, 0x263C, 0x25BA, 0x25C4, 0x2195, 0x203C, 0x00B6,
+		0x00A7, 0x25AC, 0x21A8, 0x2191, 0x2193, 0x2192, 0x2190,
+		0x221F, 0x2194, 0x25B2, 0x25BC,
+	};
+	uint32_t cp;
+	if (byte < 0x20)
+		cp = kLow[byte];
+	else if (byte == 0x7F)
+		cp = 0x2302;
+	else if (byte < 0x80)
+		cp = byte;
+	else
+		cp = xlatCodepointFor(1, byte);
+	std::string out;
+	if (cp < 0x80) {
+		out.push_back(static_cast<char>(cp));
+	} else if (cp < 0x800) {
+		out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+		out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+	} else {
+		out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+		out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+		out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+	}
+	return out;
+}
+
 std::vector<uint8_t> Editor::xlatEncodeText(const std::string& utf8) const {
 	std::vector<uint8_t> out;
 	if (xlatIndex_ == 0 || xlatIndex_ == 6) {
@@ -3729,6 +3798,66 @@ size_t Editor::prevWrappedRowStart(size_t rowStart) const {
 	if (pce <= pls)
 		return pls;
 	return pls + ((pce - pls - 1) / bpr) * bpr;
+}
+
+size_t Editor::prevTextLineStart(size_t lineStart) const {
+	if (lineStart == 0 || doc_.empty())
+		return 0;
+	return textLineStart(lineStart - 1);
+}
+
+size_t Editor::textRowStartFor(size_t offset) const {
+	return textWrap_ ? wrappedRowStart(offset) : textLineStart(offset);
+}
+
+size_t Editor::textNextRowStart(size_t rowStart) const {
+	return textWrap_ ? nextWrappedRowStart(rowStart)
+		: textNextLineStart(rowStart);
+}
+
+size_t Editor::textPrevRowStart(size_t rowStart) const {
+	return textWrap_ ? prevWrappedRowStart(rowStart)
+		: prevTextLineStart(rowStart);
+}
+
+size_t Editor::textRowAdvance(size_t rowStart, int rows) const {
+	size_t cur = rowStart;
+	if (doc_.empty())
+		return cur;
+	if (rows > 0) {
+		for (int i = 0; i < rows; ++i) {
+			size_t nr = textNextRowStart(cur);
+			if (nr <= cur || nr >= doc_.size())
+				break;
+			cur = nr;
+		}
+	} else {
+		for (int i = 0; i < -rows; ++i) {
+			size_t pr = textPrevRowStart(cur);
+			if (pr >= cur)
+				break;
+			cur = pr;
+		}
+	}
+	return cur;
+}
+
+void Editor::moveTextRow(int rows, const KeyEvent& event) {
+	if (doc_.empty())
+		return;
+	if (!event.shift)
+		clearSelectionUnlessBlock();
+	if (event.shift && !anchor_)
+		anchor_ = cursor_;
+	size_t curRow = textRowStartFor(cursor_);
+	size_t col = cursor_ - curRow;
+	size_t target = textRowAdvance(curRow, rows);
+	size_t ls = textLineStart(target);
+	size_t ce = textLineContentEnd(ls);
+	size_t maxOff = ce > ls ? ce - 1 : ls;
+	cursor_ = std::min(target + col, maxOff);
+	clampCursor();
+	ensureVisible();
 }
 
 
@@ -4616,11 +4745,26 @@ std::vector<LineView> Editor::visibleLines() {
 			{
 				size_t b = dispOps.find_first_not_of(" \t");
 				size_t e = dispOps.find_last_not_of(" \t");
-				bool direct = b != std::string::npos
+				// Direct target in Hiew display form
+				// (".0004000C5") or legacy Capstone form
+				// ("0x4000c5"): parse from the first hex digit.
+				size_t numStart = b;
+				if (b != std::string::npos && dispOps[b] == '.'
+					&& b + 1 < dispOps.size()
+					&& std::isdigit(static_cast<unsigned char>(
+						dispOps[b + 1])))
+					numStart = b + 1;
+				else if (b != std::string::npos
 					&& (dispOps.compare(b, 2, "0x") == 0
-						|| dispOps.compare(b, 2, "0X") == 0);
+						|| dispOps.compare(b, 2, "0X") == 0))
+					numStart = b + 2;
+				bool direct = numStart != std::string::npos
+					&& numStart < dispOps.size()
+					&& std::isxdigit(static_cast<unsigned char>(
+						dispOps[numStart]));
 				if (direct) {
-					std::string token = dispOps.substr(b, e - b + 1);
+					std::string token = dispOps.substr(
+						numStart, e - numStart + 1);
 					char* endp = nullptr;
 					unsigned long long parsed =
 						std::strtoull(token.c_str(), &endp, 16);
@@ -4716,8 +4860,11 @@ std::vector<LineView> Editor::visibleLines() {
 					if (std::isdigit(static_cast<unsigned char>(c))
 						|| (c == '-' && i + 1 < dispOps.size()
 							&& std::isdigit(static_cast<unsigned char>(
+								dispOps[i + 1])))
+						|| (c == '.' && i + 1 < dispOps.size()
+							&& std::isdigit(static_cast<unsigned char>(
 								dispOps[i + 1])))) {
-						size_t j = i + (c == '-' ? 1 : 0);
+						size_t j = i + (c == '-' || c == '.' ? 1 : 0);
 						while (j < dispOps.size()
 							&& std::isalnum(static_cast<unsigned char>(
 								dispOps[j])))
@@ -4730,7 +4877,10 @@ std::vector<LineView> Editor::visibleLines() {
 					while (j < dispOps.size()) {
 						char cj = dispOps[j];
 						if (cj == '['
-							|| std::isdigit(static_cast<unsigned char>(cj)))
+							|| std::isdigit(static_cast<unsigned char>(cj))
+							|| (cj == '.' && j + 1 < dispOps.size()
+								&& std::isdigit(static_cast<unsigned char>(
+									dispOps[j + 1]))))
 							break;
 						bool atName = false;
 						for (const auto& sp : nameSpans)
@@ -4751,10 +4901,16 @@ std::vector<LineView> Editor::visibleLines() {
 				if (mark.instrOffset == instruction.offset) {
 					line.branchKey = mark.key;
 					line.branchUp = mark.target < instruction.offset;
-					// Hiew annotates branches " --<dir><key>".
-					line.disasm += std::string(" --")
-						+ (line.branchUp ? u8"\u2191" : u8"\u2193")
-						+ mark.key;
+					if (mark.external) {
+						// Hiew: " --X" for targets
+						// outside the file.
+						line.disasm += " --X";
+					} else {
+						// Hiew annotates branches " --<dir><key>".
+						line.disasm += std::string(" --")
+							+ (line.branchUp ? u8"\u2191" : u8"\u2193")
+							+ mark.key;
+					}
 					break;
 				}
 			}
@@ -4762,7 +4918,8 @@ std::vector<LineView> Editor::visibleLines() {
 			// assignment order) that targets this instruction puts
 			// its key at the left of the mnemonic, like Hiew.
 			for (const BranchMark& mark : branches) {
-				if (mark.target == instruction.offset) {
+				if (!mark.external
+					&& mark.target == instruction.offset) {
 					line.destKey = mark.key;
 					break;
 				}
@@ -4781,6 +4938,58 @@ std::vector<LineView> Editor::visibleLines() {
 			if (!commentAt(instruction.offset).empty()) {
 				line.comment = commentAt(instruction.offset);
 				line.disasm += " ;" + line.comment;
+			} else if (disasmArch_ == 0 && nameSpans.empty()
+				&& instruction.mnemonic != "ret"
+				&& instruction.mnemonic != "retn"
+				&& instruction.mnemonic != "retf"
+				&& instruction.mnemonic != "iret"
+				&& instruction.mnemonic != "call"
+				&& instruction.mnemonic != "jmp"
+				&& (instruction.mnemonic.empty()
+					|| instruction.mnemonic[0] != 'j')
+				&& instruction.mnemonic.rfind("loop", 0) != 0) {
+				// Hiew also shows a full-width immediate as
+				// a quoted string of its big-endian bytes
+				// ("push 070207369 ;'p si'"), CP437 glyphs.
+				std::string immComment;
+				int depth = 0;
+				for (size_t i = 0; i < dispOps.size(); ++i) {
+					char c = dispOps[i];
+					if (c == '[') { ++depth; continue; }
+					if (c == ']') { if (depth > 0) --depth; continue; }
+					if (depth > 0
+						|| !std::isxdigit(static_cast<unsigned char>(c)))
+						continue;
+					if (i > 0 && dispOps[i - 1] == '.')
+						continue; // dotted branch target
+					size_t j = i;
+					while (j < dispOps.size()
+						&& std::isxdigit(static_cast<unsigned char>(
+							dispOps[j])))
+						++j;
+					size_t len = j - i;
+					if (len >= 7 && len <= 9) {
+						unsigned long long v =
+							std::strtoull(
+								dispOps.substr(i, len).c_str(),
+								nullptr, 16);
+						if (v <= 0xFFFFFFFFull) {
+							immComment = "'";
+							for (int shift = 24; shift >= 0;
+								shift -= 8)
+								immComment += cp437Glyph(
+									static_cast<uint8_t>(
+										(v >> shift) & 0xFF));
+							immComment += "'";
+							break;
+						}
+					}
+					i = j - 1;
+				}
+				if (!immComment.empty()) {
+					line.comment = immComment;
+					line.disasm += " ;" + line.comment;
+				}
 			} else if (instruction.mnemonic == "ret" ||
 				instruction.mnemonic == "retn" ||
 				instruction.mnemonic == "retf" ||
@@ -4883,8 +5092,12 @@ std::vector<LineView> Editor::visibleLines() {
 		return out;
 	};
 
-	if (mode_ == Mode::Text && textWrap_) {
-		size_t cur = wrappedRowStart(topOffset_);
+	// Text view is always line-aware (rows are text lines per the
+	// LnFeed mode); Wrap only continues long lines onto extra
+	// rows, otherwise they are cut at the row width. Verified
+	// against hiew32.exe live.
+	if (mode_ == Mode::Text) {
+		size_t cur = textRowStartFor(topOffset_);
 		while (static_cast<int>(lines.size()) < visibleRows_
 			&& cur <= doc_.size()) {
 			size_t ls = textLineStart(cur);
@@ -4905,7 +5118,7 @@ std::vector<LineView> Editor::visibleLines() {
 			lines.push_back(std::move(line));
 			if (cur >= doc_.size())
 				break;
-			size_t nr = nextWrappedRowStart(cur);
+			size_t nr = textNextRowStart(cur);
 			if (nr <= cur)
 				break;
 			cur = nr;
@@ -5122,20 +5335,20 @@ void Editor::ensureVisible() {
 		topOffset_ = 0;
 		return;
 	}
-	if (mode_ == Mode::Text && textWrap_) {
+	if (mode_ == Mode::Text) {
 		if (visibleRows_ <= 0) {
-			topOffset_ = wrappedRowStart(cursor_);
+			topOffset_ = textRowStartFor(cursor_);
 			return;
 		}
-		size_t cursorRow = wrappedRowStart(cursor_);
-		size_t topRow = wrappedRowStart(topOffset_);
+		size_t cursorRow = textRowStartFor(cursor_);
+		size_t topRow = textRowStartFor(topOffset_);
 		if (cursorRow < topRow) {
 			topOffset_ = cursorRow;
 		} else {
 			size_t cur = topRow;
 			int rows = 0;
 			while (cur < cursorRow && rows < visibleRows_) {
-				size_t nr = nextWrappedRowStart(cur);
+				size_t nr = textNextRowStart(cur);
 				if (nr <= cur)
 					break;
 				cur = nr;
@@ -5144,7 +5357,7 @@ void Editor::ensureVisible() {
 			if (cur < cursorRow) {
 				size_t t = cursorRow;
 				for (int i = 0; i < visibleRows_ - 1; ++i) {
-					size_t pr = prevWrappedRowStart(t);
+					size_t pr = textPrevRowStart(t);
 					if (pr >= t)
 						break;
 					t = pr;
@@ -5217,7 +5430,8 @@ void Editor::gotoPercent(double fraction) {
 		f * static_cast<double>(doc_.size() - 1)));
 }
 
-std::optional<size_t> Editor::branchTarget(const Instruction& ins) const {
+std::optional<uint64_t> Editor::branchTargetVa(
+	const Instruction& ins) const {
 	if (!ins.valid || doc_.empty())
 		return std::nullopt;
 	const std::string& m = ins.mnemonic;
@@ -5229,18 +5443,26 @@ std::optional<size_t> Editor::branchTarget(const Instruction& ins) const {
 		|| m == "cbz" || m == "cbnz";
 	if (!isBranch)
 		return std::nullopt;
-	// Direct branches only: operand starts with an absolute 0x target
-	// (indirect/memory operands are displacements, not targets).
-	// ARM operands may carry a '#' prefix ("#0x...").
+	// Direct branches only: the first operand is an absolute
+	// target in Hiew display form (".0004000C5"), legacy Capstone
+	// form ("0x4000c5"), or ARM form ("#0x..."). Indirect/memory
+	// operands are displacements, not targets.
 	const std::string& ops = ins.operands;
 	size_t b = ops.find_first_not_of(" \t");
-	if (b != std::string::npos && ops[b] == '#')
+	if (b == std::string::npos)
+		return std::nullopt;
+	if (ops[b] == '#')
 		++b;
-	if (b == std::string::npos || (ops.compare(b, 2, "0x") != 0
-		&& ops.compare(b, 2, "0X") != 0))
+	if (b < ops.size() && ops[b] == '.')
+		++b;
+	if (ops.compare(b, 2, "0x") == 0 || ops.compare(b, 2, "0X") == 0)
+		b += 2;
+	if (b >= ops.size()
+		|| !std::isxdigit(static_cast<unsigned char>(ops[b])))
 		return std::nullopt;
 	uint64_t va = 0;
-	for (size_t i = b + 2; i < ops.size(); ++i) {
+	size_t i = b;
+	for (; i < ops.size(); ++i) {
 		char c = ops[i];
 		int digit;
 		if (c >= '0' && c <= '9')
@@ -5253,13 +5475,27 @@ std::optional<size_t> Editor::branchTarget(const Instruction& ins) const {
 			break;
 		va = va * 16 + static_cast<uint64_t>(digit);
 	}
+	// The token must end here (rejects register names like "eax"
+	// whose hex-looking prefix would otherwise parse).
+	if (i < ops.size()
+		&& std::isalnum(static_cast<unsigned char>(ops[i])))
+		return std::nullopt;
+	return va;
+}
+
+std::optional<size_t> Editor::branchTarget(const Instruction& ins) const {
+	auto va = branchTargetVa(ins);
+	if (!va)
+		return std::nullopt;
 	if (executable_.valid()) {
-		if (auto off = addressToFileOffset(executable_, va))
-			return *off;
+		if (auto off = addressToFileOffset(executable_, *va)) {
+			if (*off < doc_.size())
+				return *off;
+		}
 		return std::nullopt;
 	}
-	if (va < doc_.size())
-		return static_cast<size_t>(va);
+	if (*va < doc_.size())
+		return static_cast<size_t>(*va);
 	return std::nullopt;
 }
 
@@ -5300,8 +5536,14 @@ std::vector<Editor::BranchMark> Editor::visibleBranches() {
 		&& idx < topInstr_ + static_cast<size_t>(visibleRows_)
 		&& ki < 35;
 		++idx) {
-		if (auto t = branchTarget(disasmCache_[idx]))
-			out.push_back({ kKeys[ki++], disasmCache_[idx].offset, *t });
+		const Instruction& ins = disasmCache_[idx];
+		if (auto t = branchTarget(ins)) {
+			out.push_back({ kKeys[ki++], ins.offset, *t, false });
+		} else if (branchTargetVa(ins)) {
+			// Absolute target outside the file: Hiew marks
+			// it "--X" and assigns no shortcut key.
+			out.push_back({ 'X', ins.offset, 0, true });
+		}
 	}
 	return out;
 }
@@ -5340,6 +5582,28 @@ void Editor::scrollLines(int delta) {
 			cursor_ = disasmCache_[topInstr_].offset;
 		if (index < topInstr_)
 			cursor_ = disasmCache_[topInstr_].offset;
+		return;
+	}
+
+	if (mode_ == Mode::Text) {
+		size_t newTop = textRowAdvance(textRowStartFor(topOffset_),
+			delta);
+		size_t curRow = textRowStartFor(cursor_);
+		size_t col = cursor_ - curRow;
+		topOffset_ = newTop;
+		size_t lastRow = textRowAdvance(newTop,
+			std::max(0, visibleRows_ - 1));
+		auto clampToRow = [&](size_t rs) {
+			size_t ls = textLineStart(rs);
+			size_t ce = textLineContentEnd(ls);
+			size_t maxOff = ce > ls ? ce - 1 : ls;
+			return std::min(rs + col, maxOff);
+		};
+		if (curRow < newTop)
+			cursor_ = clampToRow(newTop);
+		else if (curRow > lastRow)
+			cursor_ = clampToRow(lastRow);
+		clampCursor();
 		return;
 	}
 
@@ -5545,6 +5809,20 @@ std::vector<Editor::KeyBarItem> Editor::mainKeyBar(
 		};
 	case BarModifier::None:
 		break;
+	}
+	if (text) {
+		// Hiew Text read bar: F2 toggles Wrap (label names the
+		// action), F6 LnFeed, F8 Table; F12 blank (verified
+		// against hiew32.exe 8.44 live).
+		return {
+			{ 1, "Help", true },
+			{ 2, textWrap_ ? "Unwrap" : "Wrap", true },
+			{ 3, "", false }, { 4, "Mode", true },
+			{ 5, "Goto", true }, { 6, "LnFeed", true },
+			{ 7, "Search", true }, { 8, "Table", true },
+			{ 9, "Files", true }, { 10, "Quit", true },
+			{ 11, "Hem", false }, { 12, "", false },
+		};
 	}
 	return {
 		{ 1, "Help", true }, { 2, "PutBlk", true },
@@ -8672,9 +8950,7 @@ void Editor::handleKey(const KeyEvent& event) {
 			if (textWrap_) {
 				topOffset_ = wrappedRowStart(cursor_);
 			} else {
-				topOffset_ = (cursor_ / static_cast<size_t>(
-					std::max(1, bytesPerRow_))) * static_cast<size_t>(
-					std::max(1, bytesPerRow_));
+				topOffset_ = textLineStart(cursor_);
 				colShift_ = 0;
 			}
 			ensureVisible();
@@ -8698,11 +8974,11 @@ void Editor::handleKey(const KeyEvent& event) {
 	case Key::F4:
 		if (event.alt || event.ctrl) {
 			reloadCurrentFile(); // Alt+F4 ReLoad / Ctrl+F4 ReRead
-		} else if (!event.shift) {
-			sectionsDialogIndex_ = mode_ == Mode::Hex ? 0
-				: mode_ == Mode::Disasm ? 1 : 2;
-			openDialog(Dialog::ModeMenu);
 		}
+		// Plain F4: no-op in hiew32.exe 8.44 (verified live; the
+		// DOS mode-select menu does not exist in the Windows
+		// build — Enter cycles Hex/Code/Text). ModeMenu dialog
+		// code remains for now but is no longer reachable here.
 		return;
 	case Key::F5:
 		if (event.shift) {
@@ -8850,7 +9126,10 @@ void Editor::handleKey(const KeyEvent& event) {
 		if (mode_ == Mode::Disasm) {
 			opcodePad_ = std::max(0, std::min(40, opcodePad_ + dir));
 			message_ = "Opcode show length +" + std::to_string(opcodePad_);
-		} else if (mode_ == Mode::Text && textWrap_) {
+		} else if (mode_ == Mode::Text) {
+			// Hiew Text Ctrl+Right/Left step (StepCtrlRight
+			// in hiew8.ini, default 20) applies with or
+			// without Wrap.
 			moveBy(dir * 20, event);
 		} else {
 			size_t bpr = static_cast<size_t>(bytesPerRow_);
@@ -8969,21 +9248,37 @@ void Editor::handleKey(const KeyEvent& event) {
 		moveBy(1, event);
 		return;
 	case Key::Up:
+		if (mode_ == Mode::Text) {
+			moveTextRow(-1, event);
+			return;
+		}
 		if (event.shift && !anchor_)
 			anchor_ = cursor_;
 		moveBy(-bpr, event);
 		return;
 	case Key::Down:
+		if (mode_ == Mode::Text) {
+			moveTextRow(1, event);
+			return;
+		}
 		if (event.shift && !anchor_)
 			anchor_ = cursor_;
 		moveBy(bpr, event);
 		return;
 	case Key::PageUp:
+		if (mode_ == Mode::Text) {
+			moveTextRow(-std::max(1, visibleRows_), event);
+			return;
+		}
 		if (event.shift && !anchor_)
 			anchor_ = cursor_;
 		moveBy(-bpr * std::max(1, visibleRows_), event);
 		return;
 	case Key::PageDown:
+		if (mode_ == Mode::Text) {
+			moveTextRow(std::max(1, visibleRows_), event);
+			return;
+		}
 		if (event.shift && !anchor_)
 			anchor_ = cursor_;
 		moveBy(bpr * std::max(1, visibleRows_), event);
@@ -8991,8 +9286,8 @@ void Editor::handleKey(const KeyEvent& event) {
 	case Key::Home:
 		if (event.shift && !anchor_)
 			anchor_ = cursor_;
-		if (mode_ == Mode::Text && textWrap_)
-			cursor_ = wrappedRowStart(cursor_);
+		if (mode_ == Mode::Text)
+			cursor_ = textRowStartFor(cursor_);
 		else
 			cursor_ = (cursor_ / static_cast<size_t>(bpr)) *
 				static_cast<size_t>(bpr);
@@ -9010,6 +9305,12 @@ void Editor::handleKey(const KeyEvent& event) {
 			cursor_ = ce > ls
 				? std::min(rs + static_cast<size_t>(bpr) - 1, ce - 1)
 				: rs;
+		} else if (mode_ == Mode::Text) {
+			// Non-wrap: End goes to the last content byte
+			// of the line.
+			size_t ls = textLineStart(cursor_);
+			size_t ce = textLineContentEnd(ls);
+			cursor_ = ce > ls ? ce - 1 : ls;
 		} else {
 			size_t rowStart = (cursor_ / static_cast<size_t>(bpr)) *
 				static_cast<size_t>(bpr);

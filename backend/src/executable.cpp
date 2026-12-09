@@ -2298,8 +2298,22 @@ std::optional<uint64_t> fileOffsetToAddress(const ExecutableInfo& info,
 std::optional<size_t> addressToFileOffset(const ExecutableInfo& info,
 	uint64_t va) {
 	const SectionInfo* sec = info.sectionForAddress(va);
-	if (!sec)
+	if (!sec) {
+		// Header region: VAs below the first section map 1:1 to
+		// file offsets (PE headers at imageBase..+SizeOfHeaders).
+		// Hiew jumps/annotates branches into the headers too.
+		if (info.imageBase && va >= info.imageBase) {
+			uint64_t rva = va - info.imageBase;
+			uint64_t first = UINT64_MAX;
+			for (const SectionInfo& s : info.sections)
+				if (s.virtualAddress >= info.imageBase)
+					first = std::min(first,
+						s.virtualAddress - info.imageBase);
+			if (rva < first)
+				return static_cast<size_t>(rva);
+		}
 		return std::nullopt;
+	}
 	uint64_t delta = va - sec->virtualAddress;
 	// Addresses in the virtual-only (BSS) tail have no file backing.
 	if (delta >= sec->fileSize)

@@ -5,6 +5,7 @@
 #include "xiew/disassembler.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -155,6 +156,135 @@ Instruction byteFallback(uint8_t byte) {
 	return instruction;
 }
 
+bool isBranchMnemonic(const std::string& m) {
+	return m == "call" || m == "jmp"
+		|| (!m.empty() && m[0] == 'j')
+		|| m.rfind("loop", 0) == 0;
+}
+
+// Reformat Capstone x86 operand text to Hiew's code-view style
+// (verified against hiew32.exe live): drop "byte ptr"-style size
+// words, no spaces after commas or around +/- in memory operands,
+// immediates in bare uppercase hex (no 0x) with a leading zero on
+// full-width 32-bit values (8 digits -> 9), and direct branch
+// targets dotted (".0004000C5"). ARM operands keep Capstone text.
+std::string formatHiewOperands(DisasmArch arch,
+	const std::string& mnemonic, const std::string& ops) {
+	if (arch != DisasmArch::X86 || ops.empty())
+		return ops;
+	std::string s = ops;
+	// Drop "<size> ptr " size words.
+	{
+		size_t pos = 0;
+		while ((pos = s.find(" ptr ", pos)) != std::string::npos) {
+			size_t b = pos;
+			while (b > 0 && std::isalpha(
+				static_cast<unsigned char>(s[b - 1])))
+				--b;
+			std::string w = s.substr(b, pos - b);
+			if (w == "byte" || w == "word" || w == "dword"
+				|| w == "qword" || w == "tbyte"
+				|| w == "xmmword" || w == "ymmword"
+				|| w == "zmmword") {
+				s.erase(b, pos + 5 - b);
+				pos = b;
+			} else {
+				pos += 5;
+			}
+		}
+	}
+	// Direct branch target = operands start with a 0x token.
+	size_t first = s.find_first_not_of(" \t");
+	bool directBranch = isBranchMnemonic(mnemonic)
+		&& first != std::string::npos
+		&& s.compare(first, 2, "0x") == 0;
+	std::string out;
+	out.reserve(s.size() + 4);
+	int depth = 0;
+	for (size_t i = 0; i < s.size();) {
+		char c = s[i];
+		if (c == '[') {
+			++depth;
+			out += c;
+			++i;
+			continue;
+		}
+		if (c == ']') {
+			if (depth > 0)
+				--depth;
+			out += c;
+			++i;
+			continue;
+		}
+		if (c == '0' && i + 2 < s.size()
+			&& (s[i + 1] == 'x' || s[i + 1] == 'X')
+			&& (i == 0 || s[i - 1] == ' ' || s[i - 1] == ','
+				|| s[i - 1] == '[' || s[i - 1] == '+'
+				|| s[i - 1] == '-' || s[i - 1] == '*')) {
+			size_t j = i + 2;
+			while (j < s.size() && std::isxdigit(
+				static_cast<unsigned char>(s[j])))
+				++j;
+			if (j > i + 2) {
+				std::string digits = s.substr(i + 2, j - i - 2);
+				for (char& d : digits)
+					d = static_cast<char>(std::toupper(
+						static_cast<unsigned char>(d)));
+				if (directBranch && i == first) {
+					std::string t = digits.size() < 8
+						? std::string(8 - digits.size(), '0')
+							+ digits
+						: digits;
+					if (t.size() == 8)
+						t = "0" + t;
+					out += "." + t;
+				} else if (digits.size() >= 7
+					&& digits.size() <= 8) {
+					// Full-width immediates: pad to 8
+					// digits with a leading zero (9 total).
+					std::string t = digits.size() < 8
+						? std::string(8 - digits.size(), '0')
+							+ digits
+						: digits;
+					out += "0" + t;
+				} else {
+					out += digits;
+				}
+				i = j;
+				continue;
+			}
+		}
+		if (c == ',') {
+			out += c;
+			++i;
+			while (i < s.size() && s[i] == ' ')
+				++i;
+			continue;
+		}
+		if (depth > 0 && (c == '+' || c == '-')) {
+			out += c;
+			++i;
+			while (i < s.size() && s[i] == ' ')
+				++i;
+			continue;
+		}
+		if (depth > 0 && c == ' ') {
+			// Drop spaces before +/- (after-operator handled
+			// above; this covers "rip + 0x.." spacing).
+			size_t j = i;
+			while (j < s.size() && s[j] == ' ')
+				++j;
+			if (j < s.size() && (s[j] == '+' || s[j] == '-')) {
+				i = j;
+				continue;
+			}
+		}
+		out += c;
+		++i;
+	}
+	return out;
+}
+
 } // namespace
 
 Disassembler::~Disassembler() {
@@ -213,7 +343,15 @@ Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
 	instruction.offset = 0;
 	instruction.size = insns[0].size > 0 ? insns[0].size : 1;
 	instruction.mnemonic = insns[0].mnemonic;
-	instruction.operands = insns[0].op_str;
+	// Hiew prints the carry branches as jc/jnc (Capstone: jb/jae).
+	if (arch == DisasmArch::X86) {
+		if (instruction.mnemonic == "jb")
+			instruction.mnemonic = "jc";
+		else if (instruction.mnemonic == "jae")
+			instruction.mnemonic = "jnc";
+	}
+	instruction.operands = formatHiewOperands(arch,
+		instruction.mnemonic, insns[0].op_str);
 	instruction.valid = true;
 	api.freeInsn(insns, count);
 	return instruction;

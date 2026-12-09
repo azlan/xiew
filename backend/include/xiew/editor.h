@@ -241,9 +241,13 @@ public:
 	bool displayVa() const { return displayVa_; }
 	bool insertMode() const { return insertMode_; } // Ins toggles insert/overwrite
 	bool textWrap() const { return textWrap_; }
+	bool textTabExpand() const { return textTabExpand_; }
 	int textLineFeedMode() const { return lineFeedMode_; } // 0 LF, 1 CRLF, 2 CR
 	int xlatIndex() const { return xlatIndex_; }
 	std::string xlatGlyph(uint8_t byte) const;
+	// DOS/VGA CP437 glyph for a byte (hex ASCII pane): graphics
+	// for controls and 0x7F, CP437 table above 0x7F.
+	std::string cp437Glyph(uint8_t byte) const;
 	// Codepoint for a byte under a single-byte table (1 CP437,
 	// 2 Latin1, 3 CP1251); '.' for unmapped/control bytes.
 	uint32_t xlatCodepointFor(int table, uint8_t byte) const;
@@ -453,10 +457,12 @@ private:
 	// Code-view branch keys: direct-branch target of an instruction
 	// and the assignments for the currently visible page.
 	struct BranchMark {
-		char key = 0;
+		char key = 0; // shortcut key, or 'X' for an external target
 		size_t instrOffset = 0;
-		size_t target = 0;
+		size_t target = 0; // file offset (unused when external)
+		bool external = false; // absolute target outside the file
 	};
+	std::optional<uint64_t> branchTargetVa(const Instruction& ins) const;
 	std::optional<size_t> branchTarget(const Instruction& ins) const;
 	std::vector<BranchMark> visibleBranches();
 	// Display name for a VA: user names, then PE imports (IAT slot),
@@ -479,6 +485,14 @@ private:
 	size_t wrappedRowStart(size_t offset) const;
 	size_t nextWrappedRowStart(size_t rowStart) const;
 	size_t prevWrappedRowStart(size_t rowStart) const;
+	size_t prevTextLineStart(size_t lineStart) const;
+	// Visual-row helpers dispatching on textWrap_ (Text view is
+	// always line-aware; Wrap only continues long lines).
+	size_t textRowStartFor(size_t offset) const;
+	size_t textNextRowStart(size_t rowStart) const;
+	size_t textPrevRowStart(size_t rowStart) const;
+	size_t textRowAdvance(size_t rowStart, int rows) const;
+	void moveTextRow(int rows, const KeyEvent& event);
 
 	// Shift+F9 offsets table under the cursor.
 	std::vector<std::pair<std::string, size_t>> offsetTableRows() const;
@@ -550,6 +564,7 @@ private:
 	bool displayVa_ = true; // Alt+F1: show VA (true) or file offset
 	bool insertMode_ = false; // Ins: insert (true) vs overwrite typing/block ops
 	bool textWrap_ = false; // Text view F2: wrap long lines
+	bool textTabExpand_ = false; // Text view: expand tabs (Auto per file)
 	int lineFeedMode_ = 0; // Text F6: 0 LF, 1 CRLF, 2 CR
 	int xlatIndex_ = 0; // Alt+F8 table: 0 AsIs 1 CP437 2 Latin1 3 CP1251 4 UnicodeEven 5 UnicodeOdd 6 Utf8
 	int xlatDialogIndex_ = 0; // Xlat dialog selection

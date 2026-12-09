@@ -802,14 +802,14 @@ int main(int argc, char** argv) {
 		editor.handleKey(key(xiew::Key::Enter));
 		check(editor.dialog() == xiew::Dialog::None,
 			"F2 writes block and closes");
-		// F4 mode menu jumps straight to a view.
+		// Plain F4 is a no-op (hiew32.exe 8.44 has no mode menu;
+		// Enter cycles the views).
 		editor.handleKey(key(xiew::Key::F4));
-		check(editor.dialog() == xiew::Dialog::ModeMenu,
-			"F4 opens mode menu");
-		editor.handleKey(key(xiew::Key::Down));
+		check(editor.dialog() == xiew::Dialog::None,
+			"F4 plain is a no-op");
 		editor.handleKey(key(xiew::Key::Enter));
 		check(editor.mode() == xiew::Mode::Disasm,
-			"F4 menu selects Code view");
+			"Enter selects Code view");
 		editor.handleKey(key(xiew::Key::Enter));
 		editor.handleKey(key(xiew::Key::Enter));
 		check(editor.mode() == xiew::Mode::Hex, "back to Hex view");
@@ -1726,31 +1726,36 @@ int main(int argc, char** argv) {
 				tlines[0].length == 2,
 				"Thumb decode of movs");
 		}
-		// Top bar shows the disasm mode prefix (16/32/64, a32),
-		// tracking Ctrl+F1 (x86 size) and Shift+F1 (machine).
+		// Top bar: Hex shows just the format ("PE+ .VA"); Code
+		// prefixes the disasm arch token ("a64 PE+ …"), tracking
+		// Ctrl+F1 (x86 size) and Shift+F1 (machine). Verified
+		// against hiew32.exe live.
 		{
 			xiew::Editor pe2;
 			pe2.setViewport(16, 24);
 			check(pe2.openFile(samplePath + ".exe"),
 				"open PE for top bar mode");
-			check(pe2.topBarRight().rfind("64 PE ", 0) == 0,
-				"top bar shows 64 PE");
+			check(pe2.topBarRight().rfind("PE+ ", 0) == 0,
+				"Hex top bar shows PE+");
+			pe2.handleKey(key(xiew::Key::Enter)); // Code view
+			check(pe2.topBarRight().rfind("a64 PE+ ", 0) == 0,
+				"top bar shows a64 PE+");
 			xiew::KeyEvent cf1b = key(xiew::Key::F1);
 			cf1b.ctrl = true;
 			pe2.handleKey(cf1b);
-			check(pe2.topBarRight().rfind("16 PE ", 0) == 0,
-				"Ctrl+F1 top bar shows 16 PE");
+			check(pe2.topBarRight().rfind("a16 PE+ ", 0) == 0,
+				"Ctrl+F1 top bar shows a16 PE+");
 			pe2.handleKey(cf1b);
-			check(pe2.topBarRight().rfind("32 PE ", 0) == 0,
-				"Ctrl+F1 top bar shows 32 PE");
+			check(pe2.topBarRight().rfind("a32 PE+ ", 0) == 0,
+				"Ctrl+F1 top bar shows a32 PE+");
 			xiew::KeyEvent sf1b = key(xiew::Key::F1);
 			sf1b.shift = true;
 			pe2.handleKey(sf1b);
-			check(pe2.topBarRight().rfind("a32 PE ", 0) == 0,
-				"Shift+F1 top bar shows a32 PE");
+			check(pe2.topBarRight().rfind("a32 PE+ ", 0) == 0,
+				"Shift+F1 top bar shows a32 PE+");
 			pe2.handleKey(sf1b);
-			check(pe2.topBarRight().rfind("32 PE ", 0) == 0,
-				"Shift+F1 toggles back to 32 PE");
+			check(pe2.topBarRight().rfind("a32 PE+ ", 0) == 0,
+				"Shift+F1 toggles back to a32 PE+");
 		}
 		// Alt+F1 toggles VA / file-offset display.
 		xiew::KeyEvent af1 = key(xiew::Key::F1);
@@ -2111,7 +2116,7 @@ int main(int argc, char** argv) {
 		for (const auto& l : lines)
 			for (const auto& seg : l.segments)
 				if (l.offset == 0x235 && seg.kind == 1
-					&& seg.text.find("2a") != std::string::npos)
+					&& seg.text.find("2A") != std::string::npos)
 					sawImm = true;
 		check(sawImm, "numeric operand is an immediate segment");
 		// Packed NOPs: the 3-NOP gap above is one row, and a resync
@@ -2913,7 +2918,10 @@ int main(int argc, char** argv) {
 		check(t.openFile(samplePath), "open file for text wrap");
 		t.handleKey(key(xiew::Key::Enter)); // Code
 		t.handleKey(key(xiew::Key::Enter)); // Text
-		t.handleKey(key(xiew::Key::F2)); // Wrap on
+		// Wrap=Auto: this sample is mostly binary bytes, so
+		// Wrap starts on; make sure it is on either way.
+		if (!t.textWrap())
+			t.handleKey(key(xiew::Key::F2)); // Wrap on
 		check(t.textWrap(), "Text F2 enables wrap");
 		auto wlines = t.visibleLines();
 		check(!wlines.empty() && wlines[0].text.find("Aello") != std::string::npos,

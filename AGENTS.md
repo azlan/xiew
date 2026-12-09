@@ -351,8 +351,10 @@ until F3. Stray keystrokes must never corrupt bytes.
   state only, no assembler). `Backspace` in edit mode steps back a
   byte / cancels half-typed hex; in read mode it pops the separate
   back-jump history stack.
-- `Enter` in read mode cycles Hex → Disasm → Text. `F4` opens a mode
-  menu to jump directly. `Esc` cancels the current dialog first, then
+- `Enter` in read mode cycles Hex → Disasm → Text. Plain `F4` is a
+  no-op (hiew32.exe 8.44 has no mode menu — verified live against
+  `C:\tools\hiew32\hiew32.exe`; the DOS menu is gone in the Windows
+  build). `Esc` cancels the current dialog first, then
   edit mode, and only quits when nothing is left to cancel (prompting
   if modified; in the Quit dialog Y = save+quit, N = quit discarding,
   Esc/Enter = cancel).
@@ -371,7 +373,7 @@ until F3. Stray keystrokes must never corrupt bytes.
   size 16/32/64 / Thumb toggle in ARM, `Alt+F1` VA/offset display,
   `Shift+F1` cycles disassembler machine x86 → ARM → ARM64), `F2` PutBlk (`Ctrl+F2` ReadBlock, `Alt+F2` Fill/NOP,
   `Shift+F2` Delete block), `F3` Edit (`Shift+F3` Insert zero bytes),
-  `F4` Mode menu, `F5` Goto (`Shift+F5` Copy block), `F6` DatRef/Refer
+  `F5` Goto (`Shift+F5` Copy block), `F6` DatRef/Refer
   (`Ctrl+F6` next, `Shift+F6` Move block), `F7` Search (`Shift+F7` /
   `Ctrl+Enter` repeat, `Alt+F7` direction), `F8` Headers (only for
   ELF/PE), `F9` Files (`Shift+F9` offsets table, `Shift+F10` follow
@@ -512,6 +514,19 @@ until F3. Stray keystrokes must never corrupt bytes.
   symbol/user name instead of the raw address (`resolveVaName()`
   in `visibleLines()`; branch-key assignment still uses the raw
   operands, so keys/targets are unaffected).
+- Live comparison vs `C:\tools\hiew32\hiew32.exe` (8.44; driven by
+  the pyautogui harness in `%TEMP%\opencode\hiewprobe\` — note
+  `keybd_event` F-keys/arrows don't reach the console app, use
+  SendInput scancodes; the file is a CUI binary needing
+  `CREATE_NEW_CONSOLE`): x86 operands are Hiew-formatted by the
+  disassembler (no `ptr` words, bare uppercase hex, dotted VA
+  targets, `jc`/`jnc`); external branches annotate `--X`;
+  header-region VAs map 1:1 in `addressToFileOffset`; imm32s get
+  `;'str'` comments. PercentBar is on the left (`Bar=Left`);
+  plain F4 is a no-op; top bar shows `aXX` + format only in Code
+  (`PE+` for PE32+), full path when it fits. Text view is always
+  line-aware (Wrap only continues long lines) with Wrap/Tab
+  "Auto" per file type (heuristic in `resetAfterOpen`).
 
 ## Not implemented (don't assume; several keys are placeholders)
 
