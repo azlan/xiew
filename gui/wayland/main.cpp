@@ -195,7 +195,7 @@ Layout computeLayout(const App& app) {
 	// No ruler/banner row in any mode: hiew32.exe draws rows
 	// right under the top bar (verified live).
 	int rulerH = 0;
-	layout.firstRowY = top + rulerH;
+	layout.firstRowY = top + rulerH + 4; // gap below the top bar
 	int editBottom = app.height - kStatusH;
 	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
 
@@ -500,7 +500,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				// Hiew cursor: light-grey box tightly
 				// wrapping the glyphs, dark byte.
 				fillRect(cr, cellX * app.cellW - 1,
-					rowBottom - 5 - kFontSize + 2,
+					rowBottom - 5 - kFontSize,
 					app.cellW * 2 + 1, kFontSize + 4,
 					0.75, 0.75, 0.75);
 			} else if (bc >= 0) {
@@ -532,7 +532,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 			int bc = i < line.colors.size() ? line.colors[i] : -1;
 			if (isCursor && mode != Mode::Disasm) {
 				fillRect(cr, cellX * app.cellW - 1,
-					rowBottom - 5 - kFontSize + 2,
+					rowBottom - 5 - kFontSize,
 					app.cellW + 1, kFontSize + 4,
 					0.75, 0.75, 0.75);
 			} else if (bc >= 0) {

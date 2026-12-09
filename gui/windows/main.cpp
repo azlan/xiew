@@ -333,7 +333,9 @@ Layout computeLayout(const App& app) {
 	// under the top bar (verified live). Keep the field for
 	// layout compatibility but reserve no height.
 	int rulerH = 0;
-	layout.firstRowY = top + rulerH;
+	// A few px of air between the top bar and the first row
+	// (the original has a small gap; rows used to touch it).
+	layout.firstRowY = top + rulerH + scaledPx(app, 6);
 	int editBottom = app.height - scaledPx(app, kStatusH);
 	layout.editHeight = std::max(0, editBottom - layout.firstRowY);
 	float cellW = app.cellW > 0 ? app.cellW : 11.0f;
@@ -614,7 +616,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 				// baseline-aligned), dark byte.
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
 					rowBottom - baseGap - g_app.fontHeight +
-						scaledPx(app, 2),
+						scaledPx(app, 1),
 					static_cast<int>(app.cellW * 2 + 1),
 					g_app.fontHeight, RGB(192, 192, 192));
 			} else if (bc >= 0) {
@@ -645,7 +647,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 			if (isCursor) {
 				fillRect(dc, static_cast<int>(cellX * app.cellW - 1),
 					rowBottom - baseGap - g_app.fontHeight +
-						scaledPx(app, 2),
+						scaledPx(app, 1),
 					static_cast<int>(app.cellW + 1),
 					g_app.fontHeight, RGB(192, 192, 192));
 			} else if (bc >= 0) {
