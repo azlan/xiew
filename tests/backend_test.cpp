@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "xiew/disassembler.h"
+#include "xiew/document.h"
 #include "xiew/editor.h"
 #include "xiew/executable.h"
 
@@ -556,6 +557,32 @@ int main(int argc, char** argv) {
 		}
 		std::fwrite(data.data(), 1, data.size(), f);
 		std::fclose(f);
+	}
+
+	// Document::load: chunked/reserve path on a patterned file
+	// larger than the 64K append buffer, plus failure semantics
+	// (document left unchanged on error).
+	{
+		std::string loadPath = samplePath + ".load.bin";
+		std::vector<uint8_t> pattern(1024 * 1024 + 123);
+		for (size_t i = 0; i < pattern.size(); ++i)
+			pattern[i] = static_cast<uint8_t>((i * 31 + 7) & 0xFF);
+		check(writeBytes(loadPath, pattern), "write load-test file");
+		xiew::Document doc;
+		check(doc.load(loadPath), "Document::load patterned file");
+		check(doc.size() == pattern.size() &&
+			doc.byteAt(0) == pattern[0] &&
+			doc.byteAt(700000) == pattern[700000] &&
+			doc.byteAt(pattern.size() - 1) == pattern.back() &&
+			!doc.modified(), "Document::load content and size");
+		check(!doc.load(loadPath + ".missing"), "Document::load missing fails");
+		check(doc.size() == pattern.size() &&
+			doc.byteAt(700000) == pattern[700000],
+			"failed load leaves document unchanged");
+		std::string emptyPath = samplePath + ".empty.bin";
+		check(writeBytes(emptyPath, {}), "write empty load-test file");
+		check(doc.load(emptyPath) && doc.size() == 0,
+			"Document::load empty file");
 	}
 
 	xiew::Editor editor;

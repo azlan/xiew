@@ -3,9 +3,11 @@
 
 #include "xiew/document.h"
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
+#include <limits>
 
 namespace xiew {
 
@@ -31,8 +33,45 @@ bool Document::load(const std::string& path, std::string* error) {
 		return false;
 	}
 
-	std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)),
-		std::istreambuf_iterator<char>());
+	// Reserve by file size and read in chunks (the previous
+	// istreambuf_iterator construction read byte-at-a-time,
+	// ~250MB/s; chunked reads run at page-cache speed). The
+	// append loop afterwards covers files that grew during
+	// the read and streams whose size is unknown (devices).
+	std::vector<uint8_t> data;
+	{
+		std::error_code sec;
+		uintmax_t fileSize = std::filesystem::file_size(path, sec);
+		if (!sec &&
+			fileSize <= std::numeric_limits<size_t>::max())
+			data.resize(static_cast<size_t>(fileSize));
+	}
+	size_t off = 0;
+	while (off < data.size()) {
+		size_t want = data.size() - off;
+		in.read(reinterpret_cast<char*>(data.data() + off),
+			static_cast<std::streamsize>(
+				std::min(want, static_cast<size_t>(
+					std::numeric_limits<std::streamsize>::max()))));
+		std::streamsize got = in.gcount();
+		if (got <= 0)
+			break;
+		off += static_cast<size_t>(got);
+	}
+	if (!in.bad()) {
+		data.resize(off); // file shrank (or exact size)
+		std::array<char, 64 * 1024> buf;
+		while (in) {
+			in.read(buf.data(),
+				static_cast<std::streamsize>(buf.size()));
+			std::streamsize got = in.gcount();
+			if (got <= 0)
+				break;
+			data.insert(data.end(),
+				reinterpret_cast<uint8_t*>(buf.data()),
+				reinterpret_cast<uint8_t*>(buf.data() + got));
+		}
+	}
 	if (in.bad()) {
 		setError(error, "Cannot read file: " + path);
 		return false;
