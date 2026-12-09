@@ -527,6 +527,22 @@ until F3. Stray keystrokes must never corrupt bytes.
   (`PE+` for PE32+), full path when it fits. Text view is always
   line-aware (Wrap only continues long lines) with Wrap/Tab
   "Auto" per file type (heuristic in `resetAfterOpen`).
+- Dialogs vs hiew32.exe (live): Goto is a bare top-line prompt
+  (empty field, charset-filtered; landing is top-aligned by user
+  preference — the original centers it); Search is a dual
+  ASCII/Hex-field grey panel with `[Forward][File][Case][Even]`
+  title toggles (F2/F4/F6, Tab/Up/Down field switch; ASCII field
+  searches literal text, Hex field searches hex — no sniffing);
+  not-found is a red "Target not found" popup with the cursor at
+  EOF/BOF; match selection highlights only in Text view. Files
+  starts in the process cwd (then remembers the last dir),
+  dotfiles shown by default, selection starts on `..`, no
+  header/hint rows (the `..` row carries Attr/Date/Time titles).
+  Help is a green per-mode key list panel (`[Hex]`/`[Code]`/
+  `[Text]`/edit sections from hiew.txt, selection + PgUp/PgDn).
+  Panels have per-kind colors, `[x]` hints and drop shadows, no
+  background dimming. F2 PutBlk without a block is a silent
+  no-op; Ctrl+F6 in Text toggles tab expansion.
 
 ## Not implemented (don't assume; several keys are placeholders)
 

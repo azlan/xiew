@@ -848,15 +848,67 @@ void drawDialog(App& app, HDC dc) {
 		isFiles;
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
+	bool isHelp = dialog == Dialog::Help;
+	bool isMessage = dialog == Dialog::Message;
+	bool isSearch = dialog == Dialog::Search;
+	bool isStrings = dialog == Dialog::Strings;
+	// Prompt dialogs drawn as grey panels (hiew32 style), except
+	// Goto which is a bare top-line prompt (handled below).
+	bool isGrey = !isTextDialog && dialog != Dialog::Quit &&
+		dialog != Dialog::Goto;
 	int rowH = app.rowH;
 	auto spx = [&](int logicalPx) { return scaledPx(app, logicalPx); };
+	if (dialog == Dialog::Goto) {
+		// Hiew goto prompt: bare input at the top-left of the
+		// first data row, no box (verified live in hiew32.exe).
+		Layout layout = computeLayout(app);
+		app.dialogHit = DialogHitInfo();
+		app.dialogHit.active = true;
+		app.dialogHit.boxX = 0;
+		app.dialogHit.boxY = layout.firstRowY;
+		app.dialogHit.boxW = app.width;
+		app.dialogHit.boxH = rowH;
+		std::string input = app.editor.dialogInput();
+		int y = layout.firstRowY + rowH - spx(5);
+		drawText(dc, 0, y, input, kFg);
+		float cursorX = textWidth(dc, input);
+		fillRect(dc, static_cast<int>(cursorX), y - spx(2),
+			static_cast<int>(app.cellW), spx(3), RGB(255, 255, 0));
+		return;
+	}
+	if (isSearch)
+		isTextDialog = true;
 	int boxW, boxH;
-	if (isImport || isFiles) {
+	if (isImport || isFiles || isStrings) {
 		boxW = std::min(app.width - spx(40), spx(980));
 		boxH = std::min(app.height - spx(90), spx(620));
-	} else if (isHeader) {
+	} else if (isHeader || isHelp) {
 		boxW = std::min(app.width - spx(40), spx(860));
 		boxH = std::min(app.height - spx(110), spx(520));
+	} else if (isMessage) {
+		float tw = 0;
+		{
+			size_t start = 0;
+			while (start <= body.size()) {
+				size_t nl = body.find('\n', start);
+				std::string one = body.substr(start,
+					nl == std::string::npos
+						? std::string::npos : nl - start);
+				tw = std::max(tw, textWidth(dc, one));
+				if (nl == std::string::npos)
+					break;
+				start = nl + 1;
+			}
+		}
+		boxW = std::min(app.width - spx(40),
+			std::max(spx(320), static_cast<int>(tw) + spx(60)));
+		boxH = spx(100);
+	} else if (isSearch) {
+		boxW = std::min(app.width - spx(40), spx(760));
+		boxH = spx(210);
+	} else if (isGrey) {
+		boxW = std::min(app.width - spx(40), spx(700));
+		boxH = spx(150);
 	} else if (isTextDialog) {
 		boxW = std::min(app.width - spx(40), spx(640));
 		boxH = std::min(app.height - spx(80), spx(420));
@@ -874,8 +926,15 @@ void drawDialog(App& app, HDC dc) {
 	app.dialogHit.boxW = boxW;
 	app.dialogHit.boxH = boxH;
 
-	if (!isHeader && !isImport && !isFiles)
+	bool isPanel = isHeader || isImport || isFiles || isStrings ||
+		isHelp || isMessage || isSearch || isGrey;
+	if (!isPanel)
 		fillRect(dc, 0, 0, app.width, app.height, RGB(0, 0, 0));
+	if (isPanel) {
+		// Hiew panels cast a black drop shadow down-right.
+		fillRect(dc, boxX + spx(10), boxY + spx(10), boxW, boxH,
+			RGB(0, 0, 0));
+	}
 
 	auto frameRect = [&](int x, int y, int w, int h, COLORREF color) {
 		HPEN pen = CreatePen(PS_SOLID, 1, color);
@@ -886,8 +945,9 @@ void drawDialog(App& app, HDC dc) {
 		SelectObject(dc, oldPen);
 		DeleteObject(pen);
 	};
-	if (isImport || isFiles) {
-		fillRect(dc, boxX, boxY, boxW, boxH, RGB(0, 140, 140));
+	if (isImport || isFiles || isStrings) {
+		const COLORREF kPanelBlue = RGB(91, 140, 192);
+		fillRect(dc, boxX, boxY, boxW, boxH, kPanelBlue);
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
 			RGB(0, 0, 0));
 		frameRect(boxX + spx(6), boxY + spx(9), boxW - spx(13),
@@ -900,9 +960,37 @@ void drawDialog(App& app, HDC dc) {
 			float tw = textWidth(dc, shown);
 			fillRect(dc, boxX + spx(12), boxY - spx(3),
 				static_cast<int>(tw + spx(8)), spx(20),
-				RGB(0, 140, 140));
+				kPanelBlue);
 			drawText(dc, boxX + spx(16), boxY + spx(12), shown,
 				RGB(0, 0, 89));
+		}
+	} else if (isHelp) {
+		const COLORREF kHelpGreen = RGB(0, 128, 0);
+		fillRect(dc, boxX, boxY, boxW, boxH, kHelpGreen);
+		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
+			RGB(0, 0, 0));
+		float tw = textWidth(dc, title);
+		int tx = boxX + (boxW - static_cast<int>(tw)) / 2;
+		fillRect(dc, tx - spx(4), boxY - spx(3),
+			static_cast<int>(tw + spx(8)), spx(20), kHelpGreen);
+		drawText(dc, tx, boxY + spx(12), title, RGB(192, 255, 192));
+	} else if (isMessage) {
+		fillRect(dc, boxX, boxY, boxW, boxH, RGB(168, 0, 0));
+		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
+			RGB(0, 0, 0));
+	} else if (isSearch || isGrey) {
+		const COLORREF kGrey = RGB(191, 191, 191);
+		fillRect(dc, boxX, boxY, boxW, boxH, kGrey);
+		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
+			RGB(0, 0, 0));
+		frameRect(boxX + spx(6), boxY + spx(9), boxW - spx(13),
+			boxH - spx(18), RGB(0, 0, 0));
+		if (isGrey && !isSearch) {
+			float tw = textWidth(dc, title);
+			int tx = boxX + (boxW - static_cast<int>(tw)) / 2;
+			fillRect(dc, tx - spx(4), boxY - spx(3),
+				static_cast<int>(tw + spx(8)), spx(20), kGrey);
+			drawText(dc, tx, boxY + spx(12), title, RGB(0, 0, 0));
 		}
 	} else if (isHeader) {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(191, 191, 191));
@@ -916,8 +1004,18 @@ void drawDialog(App& app, HDC dc) {
 		drawText(dc, boxX + spx(8), boxY + spx(19), title, kFg);
 	}
 
-	int textY = (isHeader || isImport || isFiles)
+	// "[x]" close hint at the top-right inside panel dialogs
+	// (hiew32 style).
+	if (isPanel) {
+		COLORREF xc = isMessage ? RGB(255, 255, 200)
+			: isHelp ? RGB(192, 255, 192) : RGB(110, 110, 110);
+		drawText(dc, boxX + boxW - spx(36), boxY + spx(20), "[x]", xc);
+	}
+	int textY = (isHeader || isImport || isFiles || isStrings ||
+			isHelp || isMessage || isSearch || isGrey)
 		? boxY + spx(34) : boxY + spx(48);
+	if (isMessage)
+		textY = boxY + boxH / 2 + spx(6);
 	if (dialog == Dialog::Quit) {
 		drawText(dc, boxX + spx(10), textY,
 			"Save changes before quitting? (Y/N)", kFg);
@@ -970,20 +1068,59 @@ void drawDialog(App& app, HDC dc) {
 			if (selected && isImport) {
 				fillRect(dc, boxX + spx(8), lineY - spx(14),
 					boxW - spx(16), rowH - spx(2), kFg);
-			} else if (selected && isFiles) {
+			} else if (selected && (isFiles || isStrings || isHelp)) {
 				fillRect(dc, boxX + spx(8), lineY - spx(14),
 					boxW - spx(16), rowH - spx(2), RGB(0, 0, 0));
 			}
-			COLORREF col = (isHeader || isImport || isFiles)
+			COLORREF col = (isHeader || isImport || isFiles ||
+					isStrings || isSearch)
 				? RGB(0, 0, 0) : kFg;
-			if (selected && isFiles)
+			if (isHelp)
+				col = RGB(192, 255, 192);
+			if (isMessage)
+				col = RGB(255, 255, 200);
+			if (selected && isHelp)
+				col = RGB(255, 255, 255);
+			else if (selected && (isFiles || isStrings))
 				col = kFg;
 			else if (selected && !isImport)
 				col = RGB(255, 255, 0);
-			drawText(dc, boxX + spx(14), lineY, shown, col);
+			int drawX = boxX + spx(14);
+			if (isMessage) {
+				float tw2 = textWidth(dc, shown);
+				drawX = boxX + (boxW - static_cast<int>(tw2)) / 2;
+			}
+			if (isSearch && (li == 1 || li == 2)) {
+				// Dual-field panel: highlight the focused
+				// field (blue) and its input cursor.
+				bool focused = (li == 2) ==
+					app.editor.searchHexFocus();
+				int fieldX = drawX + static_cast<int>(7 * app.cellW);
+				if (focused) {
+					fillRect(dc, fieldX, lineY - spx(14),
+						boxX + boxW - spx(14) - fieldX,
+						rowH - spx(2), RGB(58, 123, 213));
+					col = RGB(255, 255, 255);
+				}
+				drawText(dc, drawX, lineY, shown, col);
+				if (focused) {
+					std::string fieldText =
+						shown.size() > 7 ? shown.substr(7)
+						: std::string();
+					float curX = fieldX +
+						textWidth(dc, fieldText);
+					fillRect(dc, static_cast<int>(curX),
+						lineY - spx(12),
+						static_cast<int>(app.cellW),
+						rowH - spx(6), RGB(255, 255, 0));
+				}
+				lineY += rowH;
+				continue;
+			}
+			drawText(dc, drawX, lineY, shown, col);
 			lineY += rowH;
 		}
-		if (!isHeader && !isImport && !isFiles) {
+		if (!isPanel) {
 			drawText(dc, boxX + spx(10), boxY + boxH - spx(10),
 				"Press any key to close", kOff);
 		}
@@ -991,11 +1128,22 @@ void drawDialog(App& app, HDC dc) {
 	}
 
 	std::string prompt = app.editor.dialogPrompt();
-	drawText(dc, boxX + spx(10), textY, prompt, kFg);
+	drawText(dc, boxX + spx(10), textY, prompt,
+		isGrey ? RGB(0, 0, 0) : kFg);
 	std::string input = app.editor.dialogInput();
 	int inputY = textY + rowH + spx(4);
-	drawText(dc, boxX + spx(10), inputY, input, RGB(255, 255, 0));
-	float cursorX = boxX + spx(10) + textWidth(dc, input);
+	if (isGrey) {
+		// Grey panels: full-width blue input field (hiew32
+		// Name-edit style), white text, yellow cursor block.
+		fillRect(dc, boxX + spx(12), inputY - spx(14),
+			boxW - spx(24), rowH - spx(2), RGB(58, 123, 213));
+		drawText(dc, boxX + spx(14), inputY, input,
+			RGB(255, 255, 255));
+	} else {
+		drawText(dc, boxX + spx(10), inputY, input, RGB(255, 255, 0));
+	}
+	float cursorX = boxX + spx(isGrey ? 14 : 10) +
+		textWidth(dc, input);
 	fillRect(dc, static_cast<int>(cursorX),
 		inputY - g_app.fontHeight + spx(2),
 		static_cast<int>(app.cellW), rowH - spx(4), RGB(255, 255, 0));

@@ -736,13 +736,65 @@ void drawDialog(App& app, cairo_t* cr) {
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
+	bool isHelp = dialog == Dialog::Help;
+	bool isMessage = dialog == Dialog::Message;
+	bool isSearch = dialog == Dialog::Search;
+	bool isStrings = dialog == Dialog::Strings;
+	bool isGrey = !isTextDialog && dialog != Dialog::Quit &&
+		dialog != Dialog::Goto;
+	if (dialog == Dialog::Goto) {
+		// Hiew goto prompt: bare input at the top-left of the
+		// first data row, no box (matches hiew32.exe).
+		Layout layout = computeLayout(app);
+		app.dialogHit = DialogHitInfo();
+		app.dialogHit.active = true;
+		app.dialogHit.boxX = 0;
+		app.dialogHit.boxY = layout.firstRowY;
+		app.dialogHit.boxW = app.width;
+		app.dialogHit.boxH = kRowH;
+		std::string input = app.editor.dialogInput();
+		int y = layout.firstRowY + kRowH - 5;
+		drawText(cr, 0, y, input, kFgR, kFgG, kFgB);
+		cairo_text_extents_t ext;
+		cairo_text_extents(cr, input.c_str(), &ext);
+		fillRect(cr, ext.x_advance, y - 2, app.cellW, 3, 1, 1, 0);
+		return;
+	}
+	if (isSearch)
+		isTextDialog = true;
 	int boxW, boxH;
-	if (isImport || isFiles) {
+	if (isImport || isFiles || isStrings) {
 		boxW = std::min(app.width - 40, 980);
 		boxH = std::min(app.height - 90, 620);
-	} else if (isHeader) {
+	} else if (isHeader || isHelp) {
 		boxW = std::min(app.width - 40, 860);
 		boxH = std::min(app.height - 110, 520);
+	} else if (isMessage) {
+		double tw = 0;
+		{
+			size_t start = 0;
+			while (start <= body.size()) {
+				size_t nl = body.find('\n', start);
+				std::string one = body.substr(start,
+					nl == std::string::npos
+						? std::string::npos : nl - start);
+				cairo_text_extents_t ext;
+				cairo_text_extents(cr, one.c_str(), &ext);
+				tw = std::max(tw, ext.x_advance);
+				if (nl == std::string::npos)
+					break;
+				start = nl + 1;
+			}
+		}
+		boxW = std::min(app.width - 40,
+			std::max(320, static_cast<int>(tw) + 60));
+		boxH = 100;
+	} else if (isSearch) {
+		boxW = std::min(app.width - 40, 760);
+		boxH = 210;
+	} else if (isGrey) {
+		boxW = std::min(app.width - 40, 700);
+		boxH = 150;
 	} else if (isTextDialog) {
 		boxW = std::min(app.width - 40, 640);
 		boxH = std::min(app.height - 80, 420);
@@ -760,16 +812,22 @@ void drawDialog(App& app, cairo_t* cr) {
 	app.dialogHit.boxW = boxW;
 	app.dialogHit.boxH = boxH;
 
-	if (!isHeader && !isImport && !isFiles) {
+	bool isPanel = isHeader || isImport || isFiles || isStrings ||
+		isHelp || isMessage || isSearch || isGrey;
+	if (!isPanel) {
 		// Dim the editor behind ordinary dialogs.
 		fillRect(cr, 0, 0, app.width, app.height, 0, 0, 0);
+	} else {
+		// Hiew panels cast a black down-right shadow.
+		fillRect(cr, boxX + 10, boxY + 10, boxW, boxH, 0, 0, 0);
 	}
 
-	if (isImport || isFiles) {
-		// Import table (Hiew F8 -> F7): teal panel, double border,
-		// dark-blue text; selected row black-on-white (handled in the
-		// text loop below via the '>' marker).
-		fillRect(cr, boxX, boxY, boxW, boxH, 0.0, 0.55, 0.55);
+	if (isImport || isFiles || isStrings) {
+		// Import table (Hiew F8 -> F7) and Files/Strings panels:
+		// light-blue panel, double border, dark-blue text;
+		// selected row black-on-white (handled in the text loop
+		// below via the '>' marker).
+		fillRect(cr, boxX, boxY, boxW, boxH, 0.36, 0.55, 0.75);
 		cairo_set_source_rgb(cr, 0, 0, 0);
 		cairo_set_line_width(cr, 1);
 		cairo_rectangle(cr, boxX + 0.5, boxY + 3.5, boxW - 1, boxH - 6);
@@ -787,8 +845,43 @@ void drawDialog(App& app, cairo_t* cr) {
 				cairo_text_extents(cr, shown.c_str(), &ext);
 			}
 			fillRect(cr, boxX + 12, boxY - 3, ext.x_advance + 8, 20,
-				0.0, 0.55, 0.55);
+				0.36, 0.55, 0.75);
 			drawText(cr, boxX + 16, boxY + 12, shown, 0.0, 0.0, 0.35);
+		}
+	} else if (isHelp) {
+		fillRect(cr, boxX, boxY, boxW, boxH, 0.0, 0.5, 0.0);
+		cairo_set_source_rgb(cr, 0, 0, 0);
+		cairo_set_line_width(cr, 1);
+		cairo_rectangle(cr, boxX + 0.5, boxY + 3.5, boxW - 1, boxH - 6);
+		cairo_stroke(cr);
+		cairo_text_extents_t ext;
+		cairo_text_extents(cr, title.c_str(), &ext);
+		int tx = boxX + std::max(1, (boxW - static_cast<int>(ext.x_advance)) / 2);
+		fillRect(cr, tx - 4, boxY - 3, ext.x_advance + 8, 20,
+			0.0, 0.5, 0.0);
+		drawText(cr, tx, boxY + 12, title, 0.75, 1.0, 0.75);
+	} else if (isMessage) {
+		fillRect(cr, boxX, boxY, boxW, boxH, 0.66, 0.0, 0.0);
+		cairo_set_source_rgb(cr, 0, 0, 0);
+		cairo_set_line_width(cr, 1);
+		cairo_rectangle(cr, boxX + 0.5, boxY + 3.5, boxW - 1, boxH - 6);
+		cairo_stroke(cr);
+	} else if (isSearch || isGrey) {
+		fillRect(cr, boxX, boxY, boxW, boxH, 0.75, 0.75, 0.75);
+		cairo_set_source_rgb(cr, 0, 0, 0);
+		cairo_set_line_width(cr, 1);
+		cairo_rectangle(cr, boxX + 0.5, boxY + 3.5, boxW - 1, boxH - 6);
+		cairo_stroke(cr);
+		cairo_rectangle(cr, boxX + 6.5, boxY + 9.5, boxW - 13, boxH - 18);
+		cairo_stroke(cr);
+		if (isGrey && !isSearch) {
+			cairo_text_extents_t ext;
+			cairo_text_extents(cr, title.c_str(), &ext);
+			int tx = boxX + std::max(1,
+				(boxW - static_cast<int>(ext.x_advance)) / 2);
+			fillRect(cr, tx - 4, boxY - 3, ext.x_advance + 8, 20,
+				0.75, 0.75, 0.75);
+			drawText(cr, tx, boxY + 12, title, 0.0, 0.0, 0.0);
 		}
 	} else if (isHeader) {
 		// Hiew header dialog: light grey panel, double border,
@@ -812,7 +905,17 @@ void drawDialog(App& app, cairo_t* cr) {
 		drawText(cr, boxX + 8, boxY + 19, title, 1, 1, 1);
 	}
 
-	int textY = (isHeader || isImport || isFiles) ? boxY + 34 : boxY + 48;
+	if (isPanel) {
+		double xr = isMessage ? 1.0 : isHelp ? 0.75 : 0.43;
+		double xg = isMessage ? 1.0 : isHelp ? 1.0 : 0.43;
+		double xb = isMessage ? 0.78 : isHelp ? 0.75 : 0.43;
+		drawText(cr, boxX + boxW - 36, boxY + 20, "[x]", xr, xg, xb);
+	}
+	int textY = (isHeader || isImport || isFiles || isStrings ||
+			isHelp || isMessage || isSearch || isGrey)
+		? boxY + 34 : boxY + 48;
+	if (isMessage)
+		textY = boxY + boxH / 2 + 6;
 	if (dialog == Dialog::Quit) {
 		std::string text = "Save changes before quitting? (Y/N)";
 		drawText(cr, boxX + 10, textY, text, kFgR, kFgG, kFgB);
@@ -837,8 +940,7 @@ void drawDialog(App& app, cairo_t* cr) {
 			}
 		}
 		int maxRows = std::max(1,
-			(boxY + boxH - (isHeader || isImport || isFiles ? 16 : 24) - textY) /
-				kRowH);
+			(boxY + boxH - (isPanel ? 16 : 24) - textY) / kRowH);
 		size_t selLine = 0;
 		bool hasSel = false;
 		for (size_t i = 0; i < allLines.size(); ++i) {
@@ -869,23 +971,65 @@ void drawDialog(App& app, cairo_t* cr) {
 			if (selected && isImport) {
 				fillRect(cr, boxX + 8, lineY - 14,
 					boxW - 16, kRowH - 2, 1.0, 1.0, 1.0);
-			} else if (selected && isFiles) {
-				// Hiew Files: selected row is black with
-				// white text (see screenshot).
+			} else if (selected && (isFiles || isStrings || isHelp)) {
+				// Hiew Files/Help: selected row is black
+				// with white text.
 				fillRect(cr, boxX + 8, lineY - 14,
 					boxW - 16, kRowH - 2, 0.0, 0.0, 0.0);
 			}
-			double r = (isHeader || isImport || isFiles) ? 0.0 : kFgR;
-			double g = (isHeader || isImport || isFiles) ? 0.0 : kFgG;
-			double b = (isHeader || isImport || isFiles) ? 0.0 : kFgB;
-			if (selected && isFiles)
+			double r = (isHeader || isImport || isFiles ||
+					isStrings || isSearch) ? 0.0 : kFgR;
+			double g = (isHeader || isImport || isFiles ||
+					isStrings || isSearch) ? 0.0 : kFgG;
+			double b = (isHeader || isImport || isFiles ||
+					isStrings || isSearch) ? 0.0 : kFgB;
+			if (isHelp)
+				r = 0.75, g = 1.0, b = 0.75;
+			if (isMessage)
+				r = 1.0, g = 1.0, b = 0.78;
+			if (selected && isHelp)
+				r = 1.0, g = 1.0, b = 1.0;
+			else if (selected && (isFiles || isStrings))
 				r = 1.0, g = 1.0, b = 1.0;
 			else if (selected && !isImport)
 				r = 1.0, g = 1.0, b = 0.0;
-			drawText(cr, boxX + 14, lineY, shown, r, g, b);
+			int drawX = boxX + 14;
+			if (isMessage) {
+				cairo_text_extents_t ext;
+				cairo_text_extents(cr, shown.c_str(), &ext);
+				drawX = boxX + std::max(1,
+					(boxW - static_cast<int>(ext.x_advance)) / 2);
+			}
+			if (isSearch && (li == 1 || li == 2)) {
+				bool focused = (li == 2) ==
+					app.editor.searchHexFocus();
+				int fieldX = drawX +
+					static_cast<int>(7 * app.cellW);
+				if (focused) {
+					fillRect(cr, fieldX, lineY - 14,
+						boxX + boxW - 14 - fieldX,
+						kRowH - 2, 0.23, 0.48, 0.84);
+					r = g = b = 1.0;
+				}
+				drawText(cr, drawX, lineY, shown, r, g, b);
+				if (focused) {
+					std::string fieldText =
+						shown.size() > 7
+						? shown.substr(7) : std::string();
+					cairo_text_extents_t ext;
+					cairo_text_extents(cr, fieldText.c_str(),
+						&ext);
+					fillRect(cr, fieldX + ext.x_advance,
+						lineY - 12, app.cellW, kRowH - 6,
+						1, 1, 0);
+				}
+				lineY += kRowH;
+				continue;
+			}
+			drawText(cr, drawX, lineY, shown, r, g, b);
 			lineY += kRowH;
 		}
-		if (!isHeader && !isImport && !isFiles) {
+		if (!isPanel) {
 			drawText(cr, boxX + 10, boxY + boxH - 10,
 				"Press any key to close",
 				kOffR, kOffG, kOffB);
@@ -894,14 +1038,22 @@ void drawDialog(App& app, cairo_t* cr) {
 	}
 
 	std::string prompt = app.editor.dialogPrompt();
-	drawText(cr, boxX + 10, textY, prompt, kFgR, kFgG, kFgB);
+	drawText(cr, boxX + 10, textY, prompt,
+		isGrey ? 0.0 : kFgR, isGrey ? 0.0 : kFgG,
+		isGrey ? 0.0 : kFgB);
 	std::string input = app.editor.dialogInput();
 	int inputY = textY + kRowH + 4;
-	drawText(cr, boxX + 10, inputY, input, 1, 1, 0);
+	if (isGrey) {
+		fillRect(cr, boxX + 12, inputY - 14, boxW - 24, kRowH - 2,
+			0.23, 0.48, 0.84);
+		drawText(cr, boxX + 14, inputY, input, 1, 1, 1);
+	} else {
+		drawText(cr, boxX + 10, inputY, input, 1, 1, 0);
+	}
 	// Block cursor after the input text.
 	cairo_text_extents_t extents;
 	cairo_text_extents(cr, input.c_str(), &extents);
-	double cursorX = boxX + 10 + extents.x_advance;
+	double cursorX = boxX + (isGrey ? 14 : 10) + extents.x_advance;
 	fillRect(cr, cursorX, inputY - kFontSize + 2, app.cellW,
 		kRowH - 4, 1, 1, 0);
 }

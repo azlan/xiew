@@ -236,6 +236,8 @@ public:
 	std::string commentAt(size_t offset) const;
 	size_t namesCount() const { return names_.size(); }
 	bool searchReverse() const { return searchReverse_; }
+	bool searchHexFocus() const { return searchHexFocus_; }
+	bool searchNoCase() const { return searchNoCase_; }
 	bool searchBlockScope() const { return searchBlockScope_; }
 	int searchParity() const { return searchParity_; } // -1 any, 0 even, 1 odd
 	bool displayVa() const { return displayVa_; }
@@ -265,6 +267,7 @@ public:
 	std::string dialogPrompt() const;
 	const std::string& dialogInput() const { return dialogInput_; }
 	std::string dialogText() const; // body for Message/Help dialogs
+	std::vector<std::string> helpLines() const; // F1 help by mode/edit state
 	// F-key bar labels for the current dialog (empty outside F8).
 	// Index 0..11 maps to F1..F12; empty string = unused key.
 	struct KeyBarItem {
@@ -357,6 +360,11 @@ private:
 	void handleDialogKey(const KeyEvent& event);
 	void submitDialog();
 	void runSearch(const std::string& input);
+	// mode: -1 = sniff hex/text (legacy/internal), 0 = text
+	// field, 1 = hex field (search dialog focus).
+	void runSearchMode(const std::string& input, int mode);
+	void toggleSearchField();
+	void scrollCursorToTop(); // goto landing: target row at viewport top
 	void runSearchAssembler(const std::string& input);
 	void runGoto(const std::string& input);
 	void runGotoInput(const std::string& input);
@@ -568,6 +576,7 @@ private:
 	int lineFeedMode_ = 0; // Text F6: 0 LF, 1 CRLF, 2 CR
 	int xlatIndex_ = 0; // Alt+F8 table: 0 AsIs 1 CP437 2 Latin1 3 CP1251 4 UnicodeEven 5 UnicodeOdd 6 Utf8
 	int xlatDialogIndex_ = 0; // Xlat dialog selection
+	size_t helpIndex_ = 0; // Help dialog selected line
 	int xlatCustomCodepage_ = 0; // F4 CodePg (Unicode only): 0 none, 1 CP437, 2 Latin1, 3 CP1251
 	int xlatChartTable_ = 1; // Xlat chart preview table (single-byte)
 	int xlatChartFg_ = 15; // chart foreground colour index (DOS palette)
@@ -591,6 +600,8 @@ private:
 	bool macroFileStore_ = true;
 	int macroFileIndex_ = 0;
 	bool searchReverse_ = false; // Alt+F7 / search-dialog F2
+	bool searchHexFocus_ = false; // search dialog: false=ASCII, true=Hex field
+	bool searchNoCase_ = false; // search dialog: case-insensitive text
 	bool searchBlockScope_ = false; // search-dialog F4: limit to block
 	int searchParity_ = -1; // search-dialog F6: UTF-16 even/odd, -1 any
 	std::vector<UndoEdit> undoStack_; // edit-session undo (edit F3)
@@ -634,7 +645,7 @@ private:
 	size_t filesIndex_ = 0; // selection into fileList()
 	int filesSort_ = 0; // 0 name, 1 ext, 2 time, 3 size, 4 unsorted
 	bool filesReverse_ = false;
-	bool filesShowHidden_ = false;
+	bool filesShowHidden_ = true; // Hiew shows dotfiles by default (F2 toggles)
 	bool filesHistoryMode_ = false; // F9 inside Files: recent-files list
 	std::string filesFilter_; // "*.txt"-style mask (see fileList())
 	std::vector<std::string> fileHistory_; // recently opened paths, newest first

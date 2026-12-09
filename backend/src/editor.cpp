@@ -1769,7 +1769,7 @@ std::string Editor::topBarLeft() const {
 	// Hiew flags (hiew32.exe top bar "?FRO --------"): F always,
 	// R/W = read/write mode, O/I = overwrite/insert, and the word
 	// EDITMODE in edit mode; '+' = modified. Verified live.
-	out += " F";
+	out += searchReverse_ ? " B" : " F";
 	out += editMode_ ? " W" : " R";
 	out += insertMode_ ? " I" : " O";
 	if (editMode_)
@@ -1923,7 +1923,13 @@ std::string Editor::dialogTitle() const {
 	case Dialog::DeviceInput: return "Open device";
 	case Dialog::NewFile: return "New file";
 	case Dialog::Message: return "xiew";
-	case Dialog::Help: return "Help";
+	case Dialog::Help:
+		if (bitsEdit_)
+			return "[BitsEdit]";
+		if (editMode_)
+			return mode_ == Mode::Disasm ? "[CodeEdit]" : "[HexEdit]";
+		return mode_ == Mode::Text ? "[Text]"
+			: mode_ == Mode::Disasm ? "[Code]" : "[Hex]";
 	case Dialog::Quit: return "Quit";
 	case Dialog::None: return "";
 	}
@@ -1935,11 +1941,13 @@ std::string Editor::dialogPrompt() const {
 	case Dialog::Goto:
 		return "Enter hexadecimal offset or VA (Enter=go, Esc=cancel): ";
 	case Dialog::Search:
-		return std::string("Hex pattern (e.g. DE AD BE EF), Enter=search next [")
-			+ (searchReverse_ ? "backwards" : "forwards") + "/"
-			+ (searchBlockScope_ ? "block" : "file") + "/"
-			+ (searchParity_ == 0 ? "even"
-				: searchParity_ == 1 ? "odd" : "any") + "]: ";
+		return std::string("[")
+			+ (searchReverse_ ? "Backward" : "Forward") + "]["
+			+ (searchBlockScope_ ? "Block" : "File") + "]["
+			+ (searchNoCase_ ? "noCase" : "Case") + "]["
+			+ (searchParity_ == 0 ? "Even"
+				: searchParity_ == 1 ? "Odd" : "Any")
+			+ "] Enter=search: ";
 	case Dialog::SaveAs:
 		return "File name (Enter=save, Esc=cancel): ";
 	case Dialog::WriteBlock:
@@ -2223,8 +2231,32 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 12, "", false },
 		};
 	}
-	if (dialog_ != Dialog::Sections)
-		return {};
+	if (dialog_ == Dialog::Search) {
+		return {
+			{ 1, "Help", true },
+			{ 2, "Direct", searchReverse_ },
+			{ 3, "", false },
+			{ 4, "Area", searchBlockScope_ },
+			{ 5, "GoLast", true },
+			{ 6, "Even", searchParity_ == 0 },
+			{ 7, "Asm", false },
+			{ 8, "", false }, { 9, "", false },
+			{ 10, "", false }, { 11, "", false },
+			{ 12, "", false },
+		};
+	}
+	if (dialog_ != Dialog::Sections) {
+		if (dialog_ == Dialog::None)
+			return {};
+		// All other dialogs: number-only bar (blank labels),
+		// matching hiew32's dialog F-key bars.
+		return {
+			{ 1, "", false }, { 2, "", false }, { 3, "", false },
+			{ 4, "", false }, { 5, "", false }, { 6, "", false },
+			{ 7, "", false }, { 8, "", false }, { 9, "", false },
+			{ 10, "", false }, { 11, "", false }, { 12, "", false },
+		};
+	}
 	bool pe = executable_.format == ExecutableFormat::Pecoff;
 	bool legacyFmt = executable_.format == ExecutableFormat::Ne ||
 		executable_.format == ExecutableFormat::LeLx ||
@@ -2406,15 +2438,9 @@ void Editor::loadFilesDir(const std::string& dir) {
 			continue;
 		fileEntries_.push_back(describePath(it->path(), name));
 	}
-	// Land the selection on the currently edited file when it lives
-	// in this directory; otherwise on the first row (".." or first).
+	// Hiew lands on the first row (".." when present); it does
+	// not preselect the currently edited file (verified live).
 	filesIndex_ = 0;
-	if (!doc_.path().empty()) {
-		fs::path cur = fs::absolute(fs::path(doc_.path()), ec)
-			.lexically_normal();
-		if (!ec && cur.parent_path().string() == filesDir_)
-			restoreFilesSelection(cur.filename().string(), false);
-	}
 }
 
 void Editor::restoreFilesSelection(const std::string& name, bool isUp) {
@@ -2494,6 +2520,221 @@ std::vector<FileEntry> Editor::fileList() const {
 		out.insert(out.begin(), up);
 	}
 	return out;
+}
+
+std::vector<std::string> Editor::helpLines() const {
+	// F1 help pages, transcribed from hiew.txt's per-mode key
+	// lists (what hiew32.exe displays), minus the DOS-only F4
+	// Mode entry and Alt-P/Ctrl-Alt entries xiew doesn't have.
+	if (bitsEdit_) {
+		return {
+			"Escape            - quit without saving",
+			"---- Function keys ----",
+			"F2       - Not    - invert current bit",
+			"F3       - Undo   - restore original bit under cursor",
+			"F9       - Update - save changes",
+			"---- Cursors movement ----",
+			"Backspace         - restore original previous bit",
+		};
+	}
+	if (editMode_ && mode_ == Mode::Disasm) {
+		return {
+			"Escape            - quit without saving",
+			"Enter             - call assembler",
+			"---- Function keys ----",
+			"F2       - Asm    - call assembler",
+			"F3       - Undo   - restore original byte under cursor",
+			"F7       - Crypt  - crypt/deCrypt",
+			"F9       - Update - save changes",
+			"F10      - Trunc  - truncate file at cursor",
+			"Ctrl-F7  - CrySet - crypt initialize",
+			"Alt-F2   - NOPs   - filling current command by NOP",
+			"Alt-F8   - Table  - select translation table",
+			"---- Cursors movement ----",
+			"Ctrl-Home         - top of edit buffer",
+			"Ctrl-End          - end of edit buffer",
+			"Backspace         - restore original previous byte",
+		};
+	}
+	if (editMode_) {
+		return {
+			"Tab               - switch hex/ascii edit",
+			"Escape            - quit without saving",
+			"---- Function keys ----",
+			"F3       - Undo   - restore original byte under cursor",
+			"F4       - Byte   - bit edit byte under cursor",
+			"F5       - Word   - bit edit word under cursor",
+			"F6       - Dword  - bit edit dword under cursor",
+			"F7       - Crypt  - crypt/deCrypt",
+			"F9       - Update - save changes",
+			"F10      - Trunc  - truncate file at cursor",
+			"Ctrl-F7  - CrySet - crypt initialize",
+			"Alt-F3   - Dword  - edit dword under cursor",
+			"Alt-F4   - Qword  - edit qword under cursor",
+			"Alt-F8   - Table  - view translation table",
+			"---- Cursors movement ----",
+			"Ctrl-Home         - top of edit buffer",
+			"Ctrl-End          - end of edit buffer",
+			"Backspace         - restore original previous byte",
+		};
+	}
+	if (mode_ == Mode::Text) {
+		return {
+			"Enter             - switch mode to HEX",
+			"Tab               - next file from file history",
+			"Escape            - quit without saving timestamp",
+			"Alt-=             - Calculator",
+			"Ctrl-Backspace    - file history",
+			"Ctrl-Enter        - search next",
+			"---- Function keys ----",
+			"F2       - Wrap   - wrap/unwrap long lines",
+			"F5       - Goto   - go to new offset",
+			"F6       - LnFeed - select \"Line Feed\" character(s)",
+			"F7       - Search - search",
+			"F8       - Table  - select translation table",
+			"F9       - Files  - file list",
+			"F10      - Quit   - quit with saving timestamp",
+			"F11      - Hem    - hiew external modules manager",
+			"Alt-F4   - ReLoad - reload file",
+			"Alt-F6   - String - strings collection",
+			"Alt-F7   - Direct - toggle search direction",
+			"Alt-F10  - Leave  - leave current file",
+			"Ctrl-F3  - Replac - search & replace",
+			"Ctrl-F4  - ReRead - re-read file in buffer",
+			"Ctrl-F6  - Tab    - tab on/off",
+			"Ctrl-F7  - Other  - find other byte",
+			"Ctrl-F9  - FilArg - file list from **argv",
+			"Ctrl-F10 - SavSta - save current state (position,search,etc...)",
+			"Ctrl-F11 - PrvFil - previous file from **argv",
+			"Ctrl-F12 - NxtFil - next file from **argv",
+			"Shift-F7 - NextSr - search next",
+			"---- Cursors movement ----",
+			"Ctrl-Right        - move right by 20 characters",
+			"Ctrl-Left         - move left by 20 characters",
+			"Ctrl-Home         - top of file",
+			"Ctrl-End          - end of file",
+			"Ctrl-PgDn         - shift screen up by 1 line",
+			"Ctrl-PgUp         - shift screen down by 1 line",
+		};
+	}
+	if (mode_ == Mode::Disasm) {
+		return {
+			"Enter             - switch mode to TEXT",
+			"Escape            - quit without saving timestamp",
+			"Ctrl-Backspace    - file history",
+			"Tab               - next file from file history",
+			"Alt-=             - Calculator",
+			"Ctrl-Left         - decrease opcode show length",
+			"Ctrl-Right        - increase opcode show length",
+			"Ctrl-Enter        - search next",
+			"/                 - current offset at top",
+			"Semicolon         - add comment for current command",
+			"---- Function keys ----",
+			"F2       - PutBlk - write block",
+			"F3       - Edit   - edit",
+			"F5       - Goto   - go to new offset",
+			"F6       - Refer  - find reference on current position",
+			"F7       - Search - search",
+			"F8       - Header - show/edit EXE-header",
+			"F9       - Files  - file list",
+			"F10      - Quit   - quit with saving timestamp",
+			"F11      - Hem    - hiew external modules manager",
+			"F12      - Names  - names manager",
+			"Alt-F1   - Global - toggle global/local offset",
+			"Alt-F2   - FilBlk - fill block",
+			"Alt-F4   - ReLoad - reload file",
+			"Alt-F6   - String - strings collection",
+			"Alt-F7   - Direct - toggle search direction",
+			"Alt-F8   - Table  - select translation table",
+			"Alt-F10  - Leave  - leave current file",
+			"Alt-F12  - AddNam - add name for local offset under cursor",
+			"Ctrl-F1  - OpSize - toggle opcode size",
+			"Ctrl-F2  - GetBlk - read block",
+			"Ctrl-F3  - Replac - search & replace",
+			"Ctrl-F4  - ReRead - re-read file in buffer",
+			"Ctrl-F5  - Base   - new base",
+			"Ctrl-F6  - NextRf - next reference",
+			"Ctrl-F7  - Other  - find other byte",
+			"Ctrl-F9  - FilArg - file list from **argv",
+			"Ctrl-F10 - SavSta - save current state (position,search,etc...)",
+			"Ctrl-F11 - PrvFil - previous file from **argv",
+			"Ctrl-F12 - NxtFil - next file from **argv",
+			"Shift-F1 - DisAsm - toggle disassembler machine",
+			"Shift-F2 - DelBlk - delete marked block",
+			"Shift-F3 - Insert - insert bytes at current position",
+			"Shift-F4 - PrtBlk - save marked block as decode",
+			"Shift-F5 - CpyBlk - copy marked block",
+			"Shift-F6 - MovBlk - move marked block",
+			"Shift-F7 - NextSr - search next",
+			"Shift-F9 - OffTbl - table of offsets under cursor",
+			"Shift-F10- GoCurs - go to offset under cursor",
+			"Shift-F12- AddNam - add name at current offset",
+			"---- Cursors movement ----",
+			"Ctrl-Home         - top of file",
+			"Ctrl-End          - end of file",
+			"Ctrl-PgDn         - move screen up by 1 line",
+			"Ctrl-PgUp         - move screen down by 1 line",
+			"---- Jumps/calls ----",
+			"1-9,A-Z           - jump to target",
+			"0                 - return to previous position",
+		};
+	}
+	return {
+		"Enter             - switch mode to CODE",
+		"Escape            - quit without saving timestamp",
+		"Tab               - next file from file history",
+		"Alt-=             - Calculator",
+		"Ctrl-Backspace    - file history",
+		"Ctrl-Enter        - search next",
+		"Semicolon         - add comment",
+		"---- Function keys ----",
+		"F2       - PutBlk - write block",
+		"F3       - Edit   - edit",
+		"F5       - Goto   - go to new offset",
+		"F6       - DatRef - find reference in code",
+		"F7       - Search - search",
+		"F8       - Header - show/edit EXE-header",
+		"F9       - Files  - file list",
+		"F10      - Quit   - quit with saving timestamp",
+		"F11      - Hem    - hiew external modules manager",
+		"F12      - Names  - names manager",
+		"Alt-F1   - Global - toggle global/local offset",
+		"Alt-F2   - FilBlk - fill block",
+		"Alt-F3   - CryBlk - crypt block",
+		"Alt-F4   - ReLoad - reload file",
+		"Alt-F6   - String - strings collection",
+		"Alt-F7   - Direct - toggle search direction",
+		"Alt-F8   - Table  - select translation table",
+		"Alt-F10  - Leave  - leave current file",
+		"Alt-F12  - AddNam - add name for local offset under cursor",
+		"Ctrl-F2  - GetBlk - read block",
+		"Ctrl-F3  - Replac - search & replace",
+		"Ctrl-F4  - ReRead - re-read file in buffer",
+		"Ctrl-F5  - Base   - new base",
+		"Ctrl-F7  - Other  - find other byte",
+		"Ctrl-F9  - FilArg - file list from **argv",
+		"Ctrl-F10 - SavSta - save current state (position,search,etc...)",
+		"Ctrl-F11 - PrvFil - previous file from **argv",
+		"Ctrl-F12 - NxtFil - next file from **argv",
+		"Shift-F2 - DelBlk - delete marked block",
+		"Shift-F3 - Insert - insert bytes at current position",
+		"Shift-F4 - PrtBlk - save marked block as hexdump",
+		"Shift-F5 - CpyBlk - copy marked block",
+		"Shift-F6 - MovBlk - move marked block",
+		"Shift-F7 - NextSr - search next",
+		"Shift-F9 - OffTbl - table of offsets under cursor",
+		"Shift-F10- GoCurs - go to offset under cursor",
+		"Shift-F11- Jump   - relative jump under cursor",
+		"Shift-F12- AddNam - add name at current offset",
+		"Alt-M             - color marking",
+		"---- Cursors movement ----",
+		"Ctrl-Right        - move screen right",
+		"Ctrl-Left         - move screen left",
+		"Ctrl-Home         - top of file",
+		"Ctrl-End          - end of file",
+		"Ctrl-PgDn         - move screen up",
+		"Ctrl-PgUp         - move screen down",
+	};
 }
 
 std::string Editor::dialogText() const {
@@ -2689,30 +2930,31 @@ std::string Editor::dialogText() const {
 					markedHistory_.end(), e.name)
 					!= markedHistory_.end();
 			std::string sizeText;
-			if (e.isUp)
-				sizeText = ">UP---DIR<";
-			else if (e.isDirectory)
-				sizeText = ">---DIR---<";
-			else
+			std::string attr = e.attributes;
+			std::string date = e.date;
+			std::string time = e.time;
+			if (e.isUp) {
+				sizeText = ">UP--DIR<";
+				// The ".." row carries the column titles
+				// in its Attr/Date/Time fields (hiew32 style).
+				attr = "Attr";
+				date = "---Date---";
+				time = "--Time--";
+			} else if (e.isDirectory) {
+				sizeText = ">SUB--DIR<";
+			} else {
 				sizeText = std::to_string(e.size);
+			}
 			char buf[256];
 			std::snprintf(buf, sizeof(buf), "%c %-30s %12s %-4s %-10s %s\n",
 				selected ? '>' : (marked ? '*' : ' '),
 				name.c_str(), sizeText.c_str(),
-				e.attributes.c_str(), e.date.c_str(), e.time.c_str());
+				attr.c_str(), date.c_str(), time.c_str());
 			return std::string(buf);
 		};
 		std::string out;
-		{
-			char buf[256];
-			std::snprintf(buf, sizeof(buf),
-				"  %-30s %12s %-4s %-10s %s\n",
-				"Name", "Size", "Attr", "---Date---", "--Time--");
-			out += buf;
-		}
 		for (size_t i = 0; i < list.size(); ++i)
 			out += row(list[i], i == filesIndex_);
-		out += "\nEnter open/dir, F10 filter, Esc close";
 		return out;
 	}
 	if (dialog_ == Dialog::Sections && headerPage_ >= 3) {
@@ -3012,37 +3254,47 @@ std::string Editor::dialogText() const {
 			mark(Mode::Text) + "Text\n\n" +
 			"Up/Down + Enter to select, Esc close";
 	}
+	if (dialog_ == Dialog::Search) {
+		// Hiew dual-field search panel: state toggles line,
+		// then synchronized ASCII/Hex field lines.
+		std::string dir = searchReverse_ ? "Backward" : "Forward";
+		std::string area = searchBlockScope_ ? "Block" : "File";
+		std::string cse = searchNoCase_ ? "noCase" : "Case";
+		std::string par = searchParity_ == 0 ? "Even"
+			: searchParity_ == 1 ? "Odd" : "Any";
+		std::string asciiText, hexText;
+		if (searchHexFocus_) {
+			hexText = dialogInput_;
+			std::vector<uint8_t> bytes;
+			if (parseHexPattern(dialogInput_, &bytes)) {
+				for (uint8_t b : bytes)
+					asciiText += cp437Glyph(b);
+			} else {
+				asciiText = dialogInput_;
+			}
+		} else {
+			asciiText = dialogInput_;
+			hexText = hasWildMeta(dialogInput_)
+				? std::string()
+				: hexPattern(xlatEncodeText(dialogInput_));
+		}
+		return "[" + dir + "] [" + area + "] [" + cse + "] ["
+			+ par + "]\nASCII: " + asciiText
+			+ "\n  Hex: " + hexText + "\n";
+	}
 	if (dialog_ == Dialog::Message)
 		return messageText_;
 	if (dialog_ == Dialog::Help) {
-		return
-			"Hiew keys (read mode by default; F3 = edit mode)\n"
-			"\n"
-			"Enter  Cycle Hex / Code / Text mode (read mode)\n"
-			"Read F-keys: F1 Help F2 PutBlk F3 Edit F4 Mode F5 Goto\n"
-			"  F6 DatRef (Hex/Text) / Refer (Code), Ctrl+F6 next\n"
-			"  F7 Search F8 Header F9 Files F10 Quit F11 Hem F12 Names\n"
-			"Edit F-keys: F1 Help F2 Asm (code) F3 Undo F4 Byte F5 Word\n"
-			"  F6 Dword F7 Crypt F8 Xor F9 Update F10 Trunc\n"
-			"F3     Enter edit mode (Esc discard, F9 Update saves)\n"
-			"F5     Goto offset/VA (+/- relative, .VA; h/t/o/i, 0x)\n"
-			"F7     Search hex/text (dialog: F2 direction, F4 scope,\n"
-			"       F6 UTF-16 parity, F7 assembler search)\n"
-			"Ctrl+Enter / Shift+F7  Repeat search; Alt+F7 direction\n"
-			"F8     Headers/sections (ELF/PE); F8 then F5 = entry\n"
-			"Ctrl+F1  Cycle opcode size 16/32/64; Alt+F1 VA/offset\n"
-			"Shift+F9  Offsets table under cursor; Shift+F10 go to it\n"
-			"Code branches: 1-9/A-Z follow annotated branch, 0 returns\n"
-			"Esc    Cancel / discard edit / quit (no timestamp update)\n"
-			"*      Mark block; Ctrl+* whole file; Alt+* resize; [ ] ends\n"
-			"Tab    Edit mode: hex/ascii (code: hex/asm) focus\n"
-			"Backspace  Return to previous location\n"
-			"/      Resynchronize disassembly at cursor\n"
-			"Arrows, PgUp/PgDn, Home, End  Move\n"
-			"Ctrl+Home / Ctrl+End  Start / end of file\n"
-			"Shift+arrows  Select bytes; Ins toggles insert/overwrite\n"
-			"Bookmarks (per view): + save, - restore, Alt+1..8 jump,\n"
-			"  Alt+- delete current, Alt+0 clear all";
+		auto lines = helpLines();
+		std::string out;
+		size_t sel = lines.empty() ? 0
+			: std::min(helpIndex_, lines.size() - 1);
+		for (size_t i = 0; i < lines.size(); ++i) {
+			out += (i == sel ? "> " : "  ") + lines[i] + "\n";
+		}
+		if (!out.empty() && out.back() == '\n')
+			out.pop_back();
+		return out;
 	}
 	return "";
 }
@@ -4544,6 +4796,8 @@ void Editor::playMacro(int idx) {
 			searchFailed_ = false;
 			handleKey(ev);
 			if (macro.failSr && searchFailed_) {
+				if (dialog_ == Dialog::Message)
+					closeDialog();
 				message_ = "Macro aborted: search failed";
 				aborted = true;
 				break;
@@ -4587,6 +4841,8 @@ bool Editor::tickMacros(uint64_t nowMs) {
 		macroTicking_ = false;
 		ran = true;
 		if (macroLoop_.failSr && searchFailed_) {
+			if (dialog_ == Dialog::Message)
+				closeDialog();
 			message_ = "Macro aborted: search failed";
 			finishPlayback();
 			return ran;
@@ -5326,6 +5582,24 @@ void Editor::clampCursor() {
 	cursor_ = std::min(cursor_, doc_.size() - 1);
 }
 
+void Editor::scrollCursorToTop() {
+	if (doc_.empty())
+		return;
+	if (mode_ == Mode::Disasm) {
+		ensureDisasmVisible();
+		topInstr_ = instrIndexForOffset(cursor_);
+		ensureDisasmCount(topInstr_ +
+			static_cast<size_t>(std::max(0, visibleRows_)));
+		return;
+	}
+	if (mode_ == Mode::Text) {
+		topOffset_ = textRowStartFor(cursor_);
+		return;
+	}
+	size_t bpr = static_cast<size_t>(std::max(1, bytesPerRow_));
+	topOffset_ = (cursor_ / bpr) * bpr;
+}
+
 void Editor::ensureVisible() {
 	if (mode_ == Mode::Disasm) {
 		ensureDisasmVisible();
@@ -5859,6 +6133,8 @@ void Editor::saveOrPrompt() {
 void Editor::openDialog(Dialog kind, const std::string& initial) {
 	dialog_ = kind;
 	dialogInput_ = initial;
+	if (kind == Dialog::Help)
+		helpIndex_ = 0;
 }
 
 void Editor::closeDialog() {
@@ -5882,7 +6158,7 @@ void Editor::runGoto(const std::string& input) {
 		if (auto off = addressToFileOffset(executable_, value)) {
 			cursor_ = std::min(*off, doc_.size() - 1);
 			clearSelection();
-			ensureVisible();
+			scrollCursorToTop();
 			message_ = "VA " + hexU64(value, true);
 			return;
 		}
@@ -5890,7 +6166,7 @@ void Editor::runGoto(const std::string& input) {
 	cursor_ = static_cast<size_t>(std::min<uint64_t>(value,
 		static_cast<uint64_t>(doc_.size() - 1)));
 	clearSelection();
-	ensureVisible();
+	scrollCursorToTop();
 	message_ = "Offset " + hexOffset(cursor_);
 }
 
@@ -5980,7 +6256,7 @@ void Editor::runGotoInput(const std::string& input) {
 			target = static_cast<long long>(doc_.size() - 1);
 		cursor_ = static_cast<size_t>(target);
 		clearSelection();
-		ensureVisible();
+		scrollCursorToTop();
 		message_ = "Offset " + hexOffset(cursor_);
 		return;
 	}
@@ -5994,7 +6270,7 @@ void Editor::runGotoInput(const std::string& input) {
 			if (auto off = addressToFileOffset(executable_, va)) {
 				cursor_ = std::min(*off, doc_.size() - 1);
 				clearSelection();
-				ensureVisible();
+				scrollCursorToTop();
 				message_ = "VA " + hexU64(va, true);
 				return;
 			}
@@ -6021,12 +6297,27 @@ void Editor::runGotoInput(const std::string& input) {
 }
 
 void Editor::runSearch(const std::string& input) {
+	runSearchMode(input, -1);
+}
+
+void Editor::runSearchMode(const std::string& input, int mode) {
 	searchFailed_ = false;
 	lastSearchText_ = input;
-	// Pattern compilation: hex nibbles (with '?' wildcards) first,
-	// then text wildcards, then plain hex, then raw text bytes.
+	// Pattern compilation: the dialog Hex field forces hex
+	// nibbles, the ASCII field forces text/wildcards; internal
+	// repeats (mode -1) sniff hex first, then text wildcards,
+	// then plain hex, then raw text bytes.
 	std::vector<int> nibbles;
-	bool hexMode = compileHexNibbles(input, &nibbles);
+	bool hexMode = false;
+	if (mode == 1) {
+		hexMode = compileHexNibbles(input, &nibbles);
+		if (!hexMode) {
+			showMessage("Invalid search pattern");
+			return;
+		}
+	} else if (mode == -1) {
+		hexMode = compileHexNibbles(input, &nibbles);
+	}
 	std::vector<WildTok> wild;
 	bool useWild = false;
 	std::vector<uint8_t> pattern;
@@ -6060,7 +6351,8 @@ void Editor::runSearch(const std::string& input) {
 		}
 		lastSearch_.assign(input.begin(), input.end());
 	} else {
-		bool parsedHex = parseHexPattern(input, &pattern);
+		bool parsedHex = mode != 0
+			&& parseHexPattern(input, &pattern);
 		if (!parsedHex)
 			pattern = xlatEncodeText(input);
 		if (pattern.empty()) {
@@ -6073,7 +6365,7 @@ void Editor::runSearch(const std::string& input) {
 
 	if (doc_.size() < minLen) {
 		searchFailed_ = true;
-		message_ = "Not found";
+		showMessage("Target not found");
 		return;
 	}
 	// Search scope (dialog F4): whole file, or the marked block.
@@ -6081,6 +6373,38 @@ void Editor::runSearch(const std::string& input) {
 	if (searchBlockScope_ && anchor_) {
 		lo = std::min(*anchor_, cursor_);
 		hi = std::max(*anchor_, cursor_) + 1;
+	}
+	// Case-insensitive text search (dialog noCase toggle):
+	// match against a folded copy of document/pattern.
+	std::vector<uint8_t> foldedDoc;
+	const std::vector<uint8_t>* hay = &doc_.data();
+	if (searchNoCase_ && !hexMode) {
+		auto foldByte = [](uint8_t b) {
+			return (b >= 'A' && b <= 'Z')
+				? static_cast<uint8_t>(b + 32) : b;
+		};
+		foldedDoc = doc_.data();
+		for (uint8_t& b : foldedDoc)
+			b = foldByte(b);
+		hay = &foldedDoc;
+		if (useWild) {
+			for (WildTok& t : wild) {
+				if (t.kind == 0) {
+					t.ch = foldByte(t.ch);
+				} else if (t.kind == 3) {
+					bool ns[256] = {};
+					for (int b = 0; b < 256; ++b)
+						if (t.set[b])
+							ns[foldByte(
+								static_cast<uint8_t>(b))] = true;
+					for (int b = 0; b < 256; ++b)
+						t.set[b] = ns[b];
+				}
+			}
+		} else {
+			for (uint8_t& b : pattern)
+				b = foldByte(b);
+		}
 	}
 	auto matchesAt = [&](size_t pos, size_t* spanOut) {
 		if (searchParity_ >= 0 && pos % 2 != static_cast<size_t>(searchParity_))
@@ -6100,15 +6424,16 @@ void Editor::runSearch(const std::string& input) {
 			return true;
 		}
 		if (useWild)
-			return wildMatchAt(wild, doc_.data().data() + pos,
+			return wildMatchAt(wild, hay->data() + pos,
 				hi - pos, spanOut);
 		if (pos + pattern.size() > hi)
 			return false;
 		*spanOut = pattern.size();
 		return std::equal(pattern.begin(), pattern.end(),
-			doc_.data().begin() + static_cast<long>(pos));
+			hay->begin() + static_cast<long>(pos));
 	};
 	std::optional<size_t> found;
+	size_t foundSpan = 0;
 	if (!searchReverse_) {
 		size_t start = std::min(std::max(cursor_ + 1, lo), hi);
 		for (size_t pass = 0; pass < 2 && !found; ++pass) {
@@ -6116,7 +6441,11 @@ void Editor::runSearch(const std::string& input) {
 			size_t end = pass == 0 ? hi : start;
 			for (size_t pos = begin; pos < end; ++pos) {
 				size_t span = 0;
-				if (matchesAt(pos, &span)) { found = pos; break; }
+				if (matchesAt(pos, &span)) {
+					found = pos;
+					foundSpan = span;
+					break;
+				}
 			}
 		}
 	} else {
@@ -6133,6 +6462,7 @@ void Editor::runSearch(const std::string& input) {
 				size_t span = 0;
 				if (matchesAt(static_cast<size_t>(pos), &span)) {
 					found = static_cast<size_t>(pos);
+					foundSpan = span;
 					break;
 				}
 			}
@@ -6140,15 +6470,49 @@ void Editor::runSearch(const std::string& input) {
 	}
 	if (!found) {
 		searchFailed_ = true;
-		message_ = "Not found: " + input;
+		// Hiew: red "Target not found" popup, and the cursor
+		// ends at the file end (forward) or start (backward),
+		// with no dangling match selection.
+		clearSelection();
+		if (!doc_.empty())
+			cursor_ = searchReverse_ ? 0 : doc_.size() - 1;
+		showMessage("Target not found");
 		return;
 	}
 	pushHistory(cursor_);
 	cursor_ = *found;
 	lastFoundOffset_ = *found;
-	clearSelection();
+	// Hiew highlights the whole match in Text view (selection
+	// covers it); in Hex/Code only the cursor cell is boxed.
+	if (mode_ == Mode::Text && foundSpan > 1)
+		anchor_ = *found + foundSpan - 1;
+	else
+		clearSelection();
 	ensureVisible();
 	message_ = "Found at " + hexOffset(cursor_);
+}
+
+void Editor::toggleSearchField() {
+	// Search dialog Tab/Up/Down: switch ASCII <-> Hex field,
+	// converting the pattern between text and hex pairs. In
+	// unicode parity modes it also toggles case (hiew.txt).
+	if (!searchHexFocus_) {
+		if (!hasWildMeta(dialogInput_))
+			dialogInput_ = hexPattern(
+				xlatEncodeText(dialogInput_));
+		searchHexFocus_ = true;
+	} else {
+		std::vector<uint8_t> bytes;
+		if (parseHexPattern(dialogInput_, &bytes)) {
+			std::string text;
+			for (uint8_t b : bytes)
+				text += cp437Glyph(b);
+			dialogInput_ = text;
+		}
+		searchHexFocus_ = false;
+	}
+	if (searchParity_ >= 0)
+		searchNoCase_ = !searchNoCase_;
 }
 
 void Editor::runSearchAssembler(const std::string& input) {
@@ -6640,7 +7004,7 @@ void Editor::submitDialog() {
 		runGotoInput(input);
 		break;
 	case Dialog::Search:
-		runSearch(input);
+		runSearchMode(input, searchHexFocus_ ? 1 : 0);
 		break;
 	case Dialog::FileFilter:
 		// Apply the mask and return to the Files listing.
@@ -7830,7 +8194,37 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
-	if (dialog_ == Dialog::Message || dialog_ == Dialog::Help) {
+	if (dialog_ == Dialog::Help) {
+		size_t n = helpLines().size();
+		size_t last = n ? n - 1 : 0;
+		switch (event.key) {
+		case Key::Escape:
+		case Key::Enter:
+			closeDialog();
+			return;
+		case Key::Up:
+			helpIndex_ = helpIndex_ > 0 ? helpIndex_ - 1 : 0;
+			return;
+		case Key::Down:
+			helpIndex_ = std::min(helpIndex_ + 1, last);
+			return;
+		case Key::PageUp:
+			helpIndex_ = helpIndex_ > 20 ? helpIndex_ - 20 : 0;
+			return;
+		case Key::PageDown:
+			helpIndex_ = std::min(helpIndex_ + 20, last);
+			return;
+		case Key::Home:
+			helpIndex_ = 0;
+			return;
+		case Key::End:
+			helpIndex_ = last;
+			return;
+		default:
+			return;
+		}
+	}
+	if (dialog_ == Dialog::Message) {
 		if (event.key == Key::Enter || event.key == Key::Escape ||
 			event.key == Key::Char)
 			closeDialog();
@@ -7896,6 +8290,13 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			openDialog(Dialog::Assembler, dialogInput_);
 			return;
 		}
+		case Key::Tab:
+		case Key::Up:
+		case Key::Down:
+			// Toggle ASCII/Hex field (and case in unicode
+			// parity modes), per hiew.txt [FindEdit].
+			toggleSearchField();
+			return;
 		default:
 			break;
 		}
@@ -8544,6 +8945,28 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		uint32_t cp = static_cast<uint32_t>(event.ch);
 		if (cp < 0x20 || cp == 0x7F)
 			return;
+		// Hiew goto prompt silently filters its charset:
+		// hex digits, h/t/o/i suffixes, x, '.', '+', '-'.
+		if (dialog_ == Dialog::Goto && cp < 0x80) {
+			char c = static_cast<char>(cp);
+			bool ok = (c >= '0' && c <= '9')
+				|| (c >= 'a' && c <= 'f')
+				|| (c >= 'A' && c <= 'F')
+				|| c == 'h' || c == 'H' || c == 't' || c == 'T'
+				|| c == 'o' || c == 'O' || c == 'i' || c == 'I'
+				|| c == 'x' || c == 'X' || c == '.' || c == '+'
+				|| c == '-';
+			if (!ok)
+				return;
+		}
+		// Search dialog hex field: hex digits, space, '?'.
+		if (dialog_ == Dialog::Search && searchHexFocus_
+			&& cp < 0x80) {
+			char c = static_cast<char>(cp);
+			if (!std::isxdigit(static_cast<unsigned char>(c))
+				&& c != ' ' && c != '?')
+				return;
+		}
 		if (cp < 0x80) {
 			dialogInput_.push_back(static_cast<char>(cp));
 		} else if (cp < 0x800) {
@@ -8955,7 +9378,9 @@ void Editor::handleKey(const KeyEvent& event) {
 			}
 			ensureVisible();
 			message_ = textWrap_ ? "Wrap on" : "Wrap off";
-		} else {
+		} else if (anchor_) {
+			// PutBlk without a marked block is a silent
+			// no-op in hiew32.exe (verified live).
 			openDialog(Dialog::WriteBlock,
 				doc_.path().empty() ? std::string() : doc_.path() + ".blk");
 		}
@@ -8990,7 +9415,9 @@ void Editor::handleKey(const KeyEvent& event) {
 			// the entry point; here F5 is Goto. The headers dialog handles
 			// its own F5 in handleDialogKey, so this stays Goto.
 			gotoHistoryIndex_ = gotoHistory_.size();
-			openDialog(Dialog::Goto, hexOffset(cursor_));
+			// Hiew's goto prompt starts empty (no prefill;
+			// verified live in hiew32.exe).
+			openDialog(Dialog::Goto);
 		}
 		return;
 	case Key::F6:
@@ -9000,6 +9427,11 @@ void Editor::handleKey(const KeyEvent& event) {
 			openDialog(Dialog::Strings);
 		} else if (event.shift) {
 			moveBlock();
+		} else if (mode_ == Mode::Text && event.ctrl) {
+			// Ctrl+F6 in Text: tab expand on/off (hiew.txt).
+			textTabExpand_ = !textTabExpand_;
+			message_ = textTabExpand_ ? "Tab expand on"
+				: "Tab expand off";
 		} else if (mode_ == Mode::Text && !event.ctrl) {
 			lineFeedMode_ = (lineFeedMode_ + 1) % 3;
 			if (textWrap_)
@@ -9024,7 +9456,10 @@ void Editor::handleKey(const KeyEvent& event) {
 		} else if (event.ctrl) {
 			openDialog(Dialog::Crypt);
 		} else {
-			openDialog(Dialog::Search, lastSearchText_);
+			// Hiew reopens the search panel with empty
+			// fields (repeat search uses Shift+F7/Ctrl+Enter).
+			searchHexFocus_ = false;
+			openDialog(Dialog::Search);
 		}
 		return;
 	case Key::F8:
@@ -9047,12 +9482,14 @@ void Editor::handleKey(const KeyEvent& event) {
 			offsetsIndex_ = 0;
 			openDialog(Dialog::OffsetsTable);
 		} else {
-			// Hiew Files dialog (read mode): browse the current
-			// file's directory (or the working directory).
+			// Hiew Files dialog (read mode): starts in the
+			// process working directory (verified live in
+			// hiew32.exe), then remembers the last browsed
+			// directory for the rest of the session.
 			std::error_code ec;
-			fs::path dir = doc_.path().empty()
+			fs::path dir = filesDir_.empty()
 				? fs::current_path(ec)
-				: fs::absolute(fs::path(doc_.path()), ec).parent_path();
+				: fs::path(filesDir_);
 			filesHistoryMode_ = false;
 			loadFilesDir(dir.string());
 			openDialog(Dialog::Files);

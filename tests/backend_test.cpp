@@ -623,9 +623,11 @@ int main(int argc, char** argv) {
 	editor.handleKey(key(xiew::Key::F9));
 	check(!editor.editMode() && !editor.modified(), "edit-mode F9 updates");
 
-	// Search for "xiew" (78 69 65 77) via F7 dialog.
+	// Search for "xiew" (78 69 65 77) via F7 dialog: Tab switches
+	// to the Hex field (ASCII field searches literal text).
 	editor.handleKey(key(xiew::Key::F7));
 	check(editor.dialog() == xiew::Dialog::Search, "F7 opens search dialog");
+	editor.handleKey(key(xiew::Key::Tab));
 	for (char c : std::string("78 69 65 77"))
 		editor.handleKey(ch(static_cast<char32_t>(c)));
 	editor.handleKey(key(xiew::Key::Enter));
@@ -1790,6 +1792,7 @@ int main(int argc, char** argv) {
 				ed.handleKey(ch(static_cast<char32_t>(c)));
 		};
 		s.handleKey(key(xiew::Key::F7));
+		s.handleKey(key(xiew::Key::Tab)); // Hex field
 		typeIntoDialog(s, "78 69 65 77");
 		s.handleKey(key(xiew::Key::Enter));
 		check(s.cursorOffset() == 7, "forward search finds xiew");
@@ -1817,18 +1820,27 @@ int main(int argc, char** argv) {
 		check(s.cursorOffset() == 20 && s.blockActive(),
 			"block marked for scoped search");
 		s.handleKey(key(xiew::Key::F7));
+		s.handleKey(key(xiew::Key::Tab)); // Hex field
 		typeIntoDialog(s, "41 65 6C 6C 6F");
 		s.handleKey(key(xiew::Key::F4)); // scope: block
 		check(s.searchBlockScope(), "search dialog F4 sets block scope");
 		s.handleKey(key(xiew::Key::Enter));
-		check(s.cursorOffset() == 20, "block-scoped search stays in block");
+		// "Aello" is outside the block: Hiew shows the red
+		// "Target not found" popup and leaves the cursor at EOF.
+		check(s.dialog() == xiew::Dialog::Message &&
+			s.cursorOffset() == 49,
+			"block-scoped search misses outside block");
+		s.handleKey(key(xiew::Key::Escape)); // dismiss popup
 		s.handleKey(key(xiew::Key::F7));
+		s.handleKey(key(xiew::Key::Tab)); // Hex field
+		typeIntoDialog(s, "41 65 6C 6C 6F");
 		s.handleKey(key(xiew::Key::F4)); // scope: whole file
 		s.handleKey(key(xiew::Key::Enter));
 		check(s.cursorOffset() == 0, "whole-file search finds Aello");
 		// Parity: "xiew" at odd offset 7.
 		s.setCursorOffset(0);
 		s.handleKey(key(xiew::Key::F7));
+		s.handleKey(key(xiew::Key::Tab)); // Hex field
 		typeIntoDialog(s, "78 69 65 77");
 		s.handleKey(key(xiew::Key::F6)); // even
 		s.handleKey(key(xiew::Key::F6)); // odd
@@ -1836,12 +1848,16 @@ int main(int argc, char** argv) {
 		s.handleKey(key(xiew::Key::Enter));
 		check(s.cursorOffset() == 7, "odd-parity search finds xiew");
 		s.handleKey(key(xiew::Key::F7));
+		s.handleKey(key(xiew::Key::Tab)); // Hex field
 		typeIntoDialog(s, "78 69 65 77");
 		s.handleKey(key(xiew::Key::F6)); // any
 		s.handleKey(key(xiew::Key::F6)); // even
 		s.setCursorOffset(0);
 		s.handleKey(key(xiew::Key::Enter));
-		check(s.cursorOffset() == 0, "even-parity search misses xiew");
+		check(s.dialog() == xiew::Dialog::Message &&
+			s.cursorOffset() == 49,
+			"even-parity search misses xiew");
+		s.handleKey(key(xiew::Key::Escape)); // dismiss popup
 		s.handleKey(key(xiew::Key::F7));
 		s.handleKey(key(xiew::Key::F6)); // odd
 		s.handleKey(key(xiew::Key::F6)); // any
@@ -2227,6 +2243,7 @@ int main(int argc, char** argv) {
 		// Search-dialog F5 GoLast.
 		buf.setCursorOffset(0);
 		buf.handleKey(key(xiew::Key::F7));
+		buf.handleKey(key(xiew::Key::Tab)); // Hex field
 		for (char c : std::string("78 69 65 77"))
 			buf.handleKey(ch(static_cast<char32_t>(c)));
 		buf.handleKey(key(xiew::Key::Enter));
@@ -2328,7 +2345,11 @@ int main(int argc, char** argv) {
 		searchText("x{ie}ew");
 		check(w.cursorOffset() == 7, "text {..} class wildcard search");
 		w.setCursorOffset(0);
-		searchText("78 69 6? 77");
+		w.handleKey(key(xiew::Key::F7));
+		w.handleKey(key(xiew::Key::Tab)); // Hex field
+		for (char ch2 : std::string("78 69 6? 77"))
+			w.handleKey(ch(static_cast<char32_t>(ch2)));
+		w.handleKey(key(xiew::Key::Enter));
 		check(w.cursorOffset() == 7, "hex nibble wildcard search");
 		// Replace xiew -> XIEX (one occurrence).
 		xiew::KeyEvent cf3 = key(xiew::Key::F3);
@@ -2809,6 +2830,7 @@ int main(int argc, char** argv) {
 		for (char c2 : std::string("zzzz"))
 			m.handleKey(ch(static_cast<char32_t>(c2)));
 		m.handleKey(key(xiew::Key::Enter));
+		m.handleKey(key(xiew::Key::Escape)); // dismiss not-found popup
 		ctrlDot();
 		xiew::KeyEvent cMinus = ch(U'-');
 		cMinus.ctrl = true;
@@ -3153,6 +3175,10 @@ int main(int argc, char** argv) {
 		xiew::Editor fl;
 		fl.setViewport(16, 24);
 		check(fl.openFile(dirPath + "/b.txt"), "open file for list extras");
+		// Files starts in the working directory (Hiew): run
+		// from the test dir so the listing is the test dir.
+		fs::path savedCwd = fs::current_path(ec);
+		fs::current_path(dirPath, ec);
 		fl.handleKey(key(xiew::Key::F9));
 		check(fl.dialog() == xiew::Dialog::Files, "Files opens for extras");
 		xiew::KeyEvent cf1 = key(xiew::Key::F1);
@@ -3193,20 +3219,25 @@ int main(int argc, char** argv) {
 			"Files Insert opens the new-file prompt");
 		for (int i = 0; i < 128; ++i)
 			fl.handleKey(key(xiew::Key::Backspace));
-		for (char c2 : (dirPath + "/created.txt"))
+		std::string createdPath =
+			(savedCwd / dirPath / "created.txt")
+				.lexically_normal().string();
+		for (char c2 : createdPath)
 			fl.handleKey(ch(static_cast<char32_t>(c2)));
 		fl.handleKey(key(xiew::Key::Enter));
 		check(fl.dialog() == xiew::Dialog::None &&
-			fs::exists(dirPath + "/created.txt", ec),
+			fs::exists(createdPath, ec),
 			"Insert creates and opens the new file");
 		fl.handleKey(key(xiew::Key::F9));
+		fl.handleKey(cf2); // stored path -> back to the test dir
 		fl.handleKey(ch(U'c')); // type-ahead cycles b.txt -> created.txt area
 		fl.handleKey(ch(U'c'));
 		fl.handleKey(key(xiew::Key::Delete));
-		check(!fs::exists(dirPath + "/created.txt", ec) &&
+		check(!fs::exists(createdPath, ec) &&
 			fl.dialog() == xiew::Dialog::Files,
 			"Files Delete removes the file and rescans");
 		fl.handleKey(key(xiew::Key::Escape));
+		fs::current_path(savedCwd, ec);
 		fs::remove_all(dirPath, ec);
 	}
 
@@ -3228,34 +3259,41 @@ int main(int argc, char** argv) {
 		xiew::Editor files;
 		files.setViewport(16, 24);
 		check(files.openFile(dirPath + "/b.txt"), "open file for Files");
+		// Hiew's Files dialog starts in the working directory,
+		// so run it from the test dir for determinism.
+		fs::path savedCwd = fs::current_path(ec);
+		fs::current_path(dirPath, ec);
 		files.handleKey(key(xiew::Key::F9));
 		check(files.dialog() == xiew::Dialog::Files,
 			"F9 opens Files dialog");
 		check(files.filesDirectory().find("_files") != std::string::npos,
 			"Files lists the current file's directory");
 		auto list = files.fileList();
-		// "..", "sub" (dirs first), then by name: a.ex, b.txt, c.txt.
-		check(list.size() == 5, "Files list excludes hidden by default");
+		// "..", "sub" (dirs first), then by name with dotfiles
+		// shown by default: .hidden, a.ex, b.txt, c.txt.
+		check(list.size() == 6, "Files lists hidden by default");
 		check(!list.empty() && list[0].isUp, "Files pins .. first");
 		check(list.size() > 1 && list[1].isDirectory &&
 			list[1].name == "sub", "Files lists dirs before files");
-		check(files.filesSelectedIndex() == 3 &&
-			list[files.filesSelectedIndex()].name == "b.txt",
-			"Files preselects the current file");
+		check(files.filesSelectedIndex() == 0,
+			"Files starts on ..");
 		// Down to the bottom wraps to "..", Up wraps back.
 		files.handleKey(key(xiew::Key::Down));
-		check(files.filesSelectedIndex() == 4, "Files Down moves");
+		check(files.filesSelectedIndex() == 1, "Files Down moves");
+		for (int i = 0; i < 4; ++i)
+			files.handleKey(key(xiew::Key::Down));
+		check(files.filesSelectedIndex() == 5, "Files Down to last");
 		files.handleKey(key(xiew::Key::Down));
 		check(files.filesSelectedIndex() == 0, "Files Down wraps");
 		files.handleKey(key(xiew::Key::Up));
-		check(files.filesSelectedIndex() == 4, "Files Up wraps");
+		check(files.filesSelectedIndex() == 5, "Files Up wraps");
 		// F2 Hidden toggles dotfiles and keeps the selection.
 		files.handleKey(key(xiew::Key::F2));
-		check(files.fileList().size() == 6, "Files F2 shows hidden");
-		files.handleKey(key(xiew::Key::F2));
-		check(files.fileList().size() == 5, "Files F2 hides again");
+		check(files.fileList().size() == 5, "Files F2 hides hidden");
 		check(files.fileList()[files.filesSelectedIndex()].name == "c.txt",
 			"Files view change preserves selection");
+		files.handleKey(key(xiew::Key::F2));
+		check(files.fileList().size() == 6, "Files F2 shows hidden again");
 		// F6 by size (5,2,1), then F8 reverse flips the grouped list.
 		files.handleKey(key(xiew::Key::F6));
 		list = files.fileList();
@@ -3279,7 +3317,7 @@ int main(int argc, char** argv) {
 		for (int i = 0; i < 8; ++i)
 			files.handleKey(key(xiew::Key::Backspace));
 		files.handleKey(key(xiew::Key::Enter));
-		check(files.fileList().size() == 5, "Files filter clears");
+		check(files.fileList().size() == 6, "Files filter clears");
 		// Enter a subdirectory, then ".." back out.
 		files.handleKey(key(xiew::Key::Home));
 		files.handleKey(key(xiew::Key::Down)); // -> sub
@@ -3311,6 +3349,7 @@ int main(int argc, char** argv) {
 			!files.filesHistoryMode(), "Files Esc leaves history");
 		files.handleKey(key(xiew::Key::Escape));
 		check(files.dialog() == xiew::Dialog::None, "Files Esc closes");
+		fs::current_path(savedCwd, ec);
 		fs::remove_all(dirPath, ec);
 	}
 

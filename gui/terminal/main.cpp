@@ -776,14 +776,63 @@ void drawDialog(App& app, Frame& fr) {
 		isFiles;
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
+	bool isHelp = dialog == Dialog::Help;
+	bool isMessage = dialog == Dialog::Message;
+	bool isSearch = dialog == Dialog::Search;
+	bool isStrings = dialog == Dialog::Strings;
+	bool isGrey = !isTextDialog && dialog != Dialog::Quit &&
+		dialog != Dialog::Goto;
+	if (dialog == Dialog::Goto) {
+		// Hiew goto prompt: bare input at the top-left of the
+		// first data row, no box (matches hiew32.exe).
+		Layout layout = computeLayout(app);
+		app.dialogHit = DialogHitInfo();
+		app.dialogHit.active = true;
+		app.dialogHit.boxX = 0;
+		app.dialogHit.boxY = layout.firstRowY;
+		app.dialogHit.boxW = app.width;
+		app.dialogHit.boxH = 1;
+		std::string input = app.editor.dialogInput();
+		fr.drawAt(layout.firstRowY, 0, kDefault, input, app.width);
+		int iw = strWidth(input);
+		if (iw < app.width)
+			fr.drawAt(layout.firstRowY, iw, Style{ 30, 43 }, " ",
+				app.width);
+		return;
+	}
+	if (isSearch)
+		isTextDialog = true;
 
 	int boxW, boxH;
-	if (isImport || isFiles) {
+	if (isImport || isFiles || isStrings) {
 		boxW = std::min(app.width - 4, 120);
 		boxH = std::min(app.height - 6, 38);
-	} else if (isHeader) {
+	} else if (isHeader || isHelp) {
 		boxW = std::min(app.width - 4, 108);
 		boxH = std::min(app.height - 7, 34);
+	} else if (isMessage) {
+		int tw = 0;
+		{
+			size_t start = 0;
+			while (start <= body.size()) {
+				size_t nl = body.find('\n', start);
+				std::string one = body.substr(start,
+					nl == std::string::npos
+						? std::string::npos : nl - start);
+				tw = std::max(tw, strWidth(one));
+				if (nl == std::string::npos)
+					break;
+				start = nl + 1;
+			}
+		}
+		boxW = std::min(app.width - 4, std::max(24, tw + 6));
+		boxH = 5;
+	} else if (isSearch) {
+		boxW = std::min(app.width - 4, 96);
+		boxH = 8;
+	} else if (isGrey) {
+		boxW = std::min(app.width - 4, 88);
+		boxH = 6;
 	} else if (isTextDialog) {
 		boxW = std::min(app.width - 4, 80);
 		boxH = std::min(app.height - 5, 26);
@@ -804,16 +853,25 @@ void drawDialog(App& app, Frame& fr) {
 	app.dialogHit.boxH = boxH;
 
 	Style panelStyle = isHeader ? Style{ 30, 47 }
-		: (isImport || isFiles) ? Style{ 30, 46 }
+		: (isImport || isFiles || isStrings) ? Style{ 30, 46 }
+		: isHelp ? Style{ 92, 42 }
+		: isMessage ? Style{ 97, 41 }
+		: (isSearch || isGrey) ? Style{ 30, 47 }
 		: Style{ 97, 44 };
-	if (!isHeader && !isImport && !isFiles) {
+	bool isPanel = isHeader || isImport || isFiles || isStrings ||
+		isHelp || isMessage || isSearch || isGrey;
+	if (!isPanel) {
 		for (int ry = 0; ry < app.height; ++ry)
 			fr.fillRow(ry, Style{ 30, 40 });
+	} else {
+		// Hiew panels cast a black down-right shadow.
+		fillBox(fr, boxX + 1, boxY + 1, boxW, boxH, Style{ 30, 40 });
 	}
 	fillBox(fr, boxX, boxY, boxW, boxH, panelStyle);
 	drawBoxBorder(fr, boxX, boxY, boxW, boxH,
 		Style{ panelStyle.fg, panelStyle.bg });
-	if (isImport || isFiles || isHeader) {
+	if (isImport || isFiles || isHeader || isStrings || isSearch ||
+		isGrey) {
 		// Inner double border, as in the GUI frontends.
 		if (boxW > 8 && boxH > 6)
 			drawBoxBorder(fr, boxX + 1, boxY + 1, boxW - 2,
@@ -830,7 +888,22 @@ void drawDialog(App& app, Frame& fr) {
 			fr.drawAt(boxY, boxX + 2, Style{ 34, 46 }, shown,
 				boxX + boxW);
 		}
-	} else {
+		if (isGrey && !isSearch) {
+			int tw = strWidth(title);
+			int tx = boxX + std::max(1, (boxW - tw) / 2);
+			fr.drawAt(boxY, tx, panelStyle,
+				std::string(static_cast<size_t>(tw + 1), ' '),
+				boxX + boxW);
+			fr.drawAt(boxY, tx, panelStyle, title, boxX + boxW);
+		}
+	} else if (isHelp) {
+		int tw = strWidth(title);
+		int tx = boxX + std::max(1, (boxW - tw) / 2);
+		fr.drawAt(boxY, tx, panelStyle,
+			std::string(static_cast<size_t>(tw + 1), ' '),
+			boxX + boxW);
+		fr.drawAt(boxY, tx, panelStyle, title, boxX + boxW);
+	} else if (!isMessage) {
 		// Maroon title strip.
 		for (int cx = boxX + 1; cx < boxX + boxW - 1; ++cx)
 			fr.drawAt(boxY + 1, cx, Style{ 97, 41 }, " ",
@@ -839,7 +912,15 @@ void drawDialog(App& app, Frame& fr) {
 			boxX + boxW - 1);
 	}
 
-	int textRow = (isHeader || isImport || isFiles) ? boxY + 2 : boxY + 3;
+	if (isPanel) {
+		fr.drawAt(boxY, boxX + boxW - 4,
+			Style{ 90, panelStyle.bg }, "[x]", boxX + boxW);
+	}
+	int textRow = (isHeader || isImport || isFiles || isStrings ||
+			isHelp || isMessage || isSearch || isGrey)
+		? boxY + 2 : boxY + 3;
+	if (isMessage)
+		textRow = boxY + boxH / 2;
 	if (dialog == Dialog::Quit) {
 		fr.drawAt(textRow, boxX + 1, panelStyle,
 			"Save changes before quitting? (Y/N)", boxX + boxW - 1);
@@ -859,7 +940,7 @@ void drawDialog(App& app, Frame& fr) {
 				start = nl + 1;
 			}
 		}
-		int footerRows = (isHeader || isImport || isFiles) ? 0 : 1;
+		int footerRows = isPanel ? 0 : 1;
 		int maxRows = std::max(1,
 			boxH - 2 - (textRow - boxY) - footerRows);
 		size_t selLine = 0;
@@ -892,20 +973,49 @@ void drawDialog(App& app, Frame& fr) {
 			Style st = panelStyle;
 			if (selected && isImport)
 				st = Style{ 30, 47 };
-			else if (selected && isFiles)
+			else if (selected && (isFiles || isStrings || isHelp))
 				st = Style{ 97, 40 };
 			else if (selected)
 				st = Style{ 93, panelStyle.bg };
-			if (selected && (isImport || isFiles)) {
+			if (selected && (isImport || isFiles || isStrings ||
+					isHelp)) {
 				fr.moveTo(ry, boxX + 2);
 				fr.style(st);
 				fr.text(std::string(
 					static_cast<size_t>(std::max(0, boxW - 4)),
 					' '));
 			}
-			fr.drawAt(ry, boxX + 2, st, shown, boxX + boxW - 1);
+			if (isSearch && (li == 1 || li == 2)) {
+				// Dual-field panel: label + focused field.
+				bool focused = (li == 2) ==
+					app.editor.searchHexFocus();
+				std::string label = shown.size() > 7
+					? shown.substr(0, 7) : shown;
+				std::string field = shown.size() > 7
+					? shown.substr(7) : std::string();
+				fr.drawAt(ry, boxX + 2, panelStyle, label,
+					boxX + boxW - 1);
+				Style fst = focused ? Style{ 97, 44 }
+					: panelStyle;
+				fr.drawAt(ry, boxX + 9, fst, field,
+					boxX + boxW - 1);
+				if (focused) {
+					int curX = boxX + 9 + strWidth(field);
+					if (curX < boxX + boxW - 1)
+						fr.drawAt(ry, curX,
+							Style{ 30, 43 }, " ",
+							boxX + boxW);
+				}
+				continue;
+			}
+			int drawX = boxX + 2;
+			if (isMessage) {
+				int tw3 = strWidth(shown);
+				drawX = boxX + std::max(1, (boxW - tw3) / 2);
+			}
+			fr.drawAt(ry, drawX, st, shown, boxX + boxW - 1);
 		}
-		if (!isHeader && !isImport && !isFiles) {
+		if (!isPanel) {
 			fr.drawAt(boxY + boxH - 2, boxX + 1,
 				Style{ 96, 44 }, "Press any key to close",
 				boxX + boxW - 1);
@@ -919,7 +1029,15 @@ void drawDialog(App& app, Frame& fr) {
 	fr.drawAt(promptRow, boxX + 1, panelStyle,
 		app.editor.dialogPrompt(), boxX + boxW - 1);
 	std::string input = app.editor.dialogInput();
-	fr.drawAt(inputRow, boxX + 1, Style{ 93, panelStyle.bg }, input,
+	if (isGrey) {
+		// Grey panels: full-width blue input field.
+		fr.drawAt(inputRow, boxX + 1, Style{ 97, 44 },
+			std::string(static_cast<size_t>(
+				std::max(0, boxW - 4)), ' '),
+			boxX + boxW - 1);
+	}
+	fr.drawAt(inputRow, boxX + 1,
+		isGrey ? Style{ 97, 44 } : Style{ 93, panelStyle.bg }, input,
 		boxX + boxW - 1);
 	int inputW = strWidth(input);
 	if (boxX + 1 + inputW < boxX + boxW - 1) {
