@@ -1,0 +1,155 @@
+# Build xiew on the self-hosted Ubuntu runner:
+#   linux        native build (Wayland + terminal frontends) + tests
+#   windows-x64  MinGW-w64 cross-compile + Capstone DLL, Wine test
+#   windows-win32 MinGW-w64 i686 cross-compile (XP, PE32/subsystem 5.01)
+#
+# The runner must carry the label "xiew-builder" (see README/setup
+# notes) and have the build dependencies preinstalled (they are not
+# installed per-run: this is a dedicated self-hosted machine).
+name: build
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One self-hosted machine: queue runs instead of cancelling them.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux (native)
+    runs-on: [self-hosted, linux, x64, xiew-builder]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build/xiew build/xiew-term dist/
+          tar -czf xiew-linux-x64.tar.gz -C dist .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiew-linux-x64
+          path: xiew-linux-x64.tar.gz
+          if-no-files-found: error
+
+  windows-x64:
+    name: Windows x64 (MinGW-w64)
+    runs-on: [self-hosted, linux, x64, xiew-builder]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Capstone 5.0.6 DLL (x86 + ARM + ARM64)
+        run: |
+          git clone --depth 1 --branch 5.0.6 \
+            https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
+          cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw-w64-x86_64.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
+            -DCAPSTONE_ARM64_SUPPORT=ON \
+            -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
+            -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
+            -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
+            -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
+            -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
+            -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
+            -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
+            -DCAPSTONE_XCORE_SUPPORT=OFF
+          cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+
+      - name: Build xiew (MinGW x86_64)
+        run: |
+          cmake -S . -B build-win \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win --parallel
+          cp "$RUNNER_TEMP/capstone-build/libcapstone.dll" build-win/capstone.dll
+          file build-win/xiew.exe
+          x86_64-w64-mingw32-objdump -p build-win/xiew.exe | grep -i subsystem
+
+      - name: Backend test under Wine
+        env:
+          WINEPREFIX: ${{ runner.temp }}/wine64
+          WINEDEBUG: -all
+        run: |
+          timeout 300 xvfb-run -a wine64 build-win/xiew_backend_test.exe \
+            build-win/xiew_backend_test_sample.bin
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build-win/xiew.exe build-win/capstone.dll dist/
+          zip -j xiew-windows-x64.zip dist/xiew.exe dist/capstone.dll
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiew-windows-x64
+          path: xiew-windows-x64.zip
+          if-no-files-found: error
+
+  windows-win32:
+    name: Windows win32/XP (MinGW-w64 i686)
+    runs-on: [self-hosted, linux, x64, xiew-builder]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Capstone 5.0.6 DLL (i686)
+        run: |
+          git clone --depth 1 --branch 5.0.6 \
+            https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
+          cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw-w64-i686.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
+            -DCAPSTONE_ARM64_SUPPORT=ON \
+            -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
+            -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
+            -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
+            -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
+            -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
+            -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
+            -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
+            -DCAPSTONE_XCORE_SUPPORT=OFF
+          cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+
+      - name: Build xiew (MinGW i686)
+        run: |
+          cmake -S . -B build-win32 \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win32 --parallel
+          cp "$RUNNER_TEMP/capstone-build/libcapstone.dll" build-win32/capstone.dll
+          # Header audit only (no 32-bit Wine): expect PE32 + subsystem 5.01.
+          file build-win32/xiew.exe
+          i686-w64-mingw32-objdump -p build-win32/xiew.exe | grep -i subsystem
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build-win32/xiew.exe build-win32/capstone.dll dist/
+          zip -j xiew-windows-win32.zip dist/xiew.exe dist/capstone.dll
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiew-windows-win32
+          path: xiew-windows-win32.zip
+          if-no-files-found: error
