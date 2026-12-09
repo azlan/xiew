@@ -34,8 +34,27 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
 
+      - name: Build Capstone shared library (for disassembly tests)
+        run: |
+          git clone --depth 1 --branch 5.0.6 \
+            https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
+          cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
+            -DCAPSTONE_ARM64_SUPPORT=ON \
+            -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
+            -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
+            -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
+            -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
+            -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
+            -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
+            -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
+            -DCAPSTONE_XCORE_SUPPORT=OFF
+          cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+          cp "$RUNNER_TEMP/capstone-build"/libcapstone.so* build/
+
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ctest --test-dir build --output-on-failure
 
       - name: Package
         run: |
