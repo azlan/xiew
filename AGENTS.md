@@ -647,6 +647,40 @@ were missing at the time of analysis. Priority order decided:
   (stored paths, home/root/parent, device prompt, insert-new,
   delete, reread).
 
+## Next scope (after the hiew32 comparison)
+
+Comparison vs hiew32.exe 8.44 is complete on the Windows
+frontend (main screens, dialogs, F8 pages, Code operand
+formatting); `%TEMP%\opencode\hiewprobe\REPORT.md` is the
+record. Remaining work, roughly in suggested order:
+
+- Re-verify the 32-bit MinGW/XP build (`build-win32`) after the
+  MSVC-focused changes.
+- Live-check the TLS page contents (find a PE with real TLS
+  callbacks; SysWOW64 kernel32's is empty) and audit F8/dialog
+  bottom-bar placeholders against the original (wire
+  `handleDialogKey`, `dialogKeyBar()`, and tests together).
+- Live-compare edit-mode Code view, the Crypt editor, and the
+  Macro manager vs hiew32 (implemented from hiew.txt, not yet
+  screenshot-checked).
+- Real-world ELF comparison (only synthetic fixtures so far);
+  16-bit disassembly operand formatting (disp16 padding);
+  Mach-O/NE/LE/LX/NLM pages live-check if sample files appear.
+- ELF section editing (currently a PE-only message) if wanted.
+- Assembler completeness (SSE/FPU families; 16-bit addressing
+  is absolute-only), full Crypt Trace, macro loop cap (100).
+- HEM plugins: F11 message only (large; likely never).
+- Deliberate divergences to revisit only on request: responsive
+  bytes-per-row (orig fixed 16), correct PE32+ parsing (orig
+  misparses as PE32), entry-editor commit semantics.
+- Wayland/terminal: segmented bottom bar not yet mirrored and
+  the frontends are not compile-verified on Windows — deferred
+  to a Linux build session (fix Wayland there).
+- Housekeeping: stale entries in REPORT.md's "Remaining known
+  diffs" (cursor span, Hex selection, PE32+ VA targets are
+  already fixed); untracked `hiew.txt`/`pefile.py` in the repo
+  root are probe leftovers — do not commit them.
+
 ## Conventions
 
 - Periodic git commits during ongoing work.

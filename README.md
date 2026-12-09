@@ -2,12 +2,10 @@
 
 A Hiew clone — hex editor and multi-architecture disassembler
 (x86/x86-64, ARM, ARM64) with the look and feel of the DOS original.
-It ships three frontends over one shared, platform-independent editor
-core: a native Wayland GUI on Linux (built on the bundled
-[wlgui](wlgui/) library), a pure Win32 (GDI) frontend for Windows
-([gui/windows/](gui/windows/); cross-builds with MinGW from Linux,
-and the 32-bit build even runs on Windows XP), and a Linux terminal
-frontend ([gui/terminal/](gui/terminal/)) that needs nothing but
+It ships three frontends over one shared editor core: a native
+Wayland GUI on Linux, a pure Win32 (GDI) frontend for Windows
+(cross-builds with MinGW from Linux; the 32-bit build even runs on
+Windows XP), and a Linux terminal frontend that needs nothing but
 POSIX termios/ANSI.
 
 **Highlights**
@@ -26,9 +24,8 @@ POSIX termios/ANSI.
   TLS callbacks, resources and their string tables, PE base
   relocations, load-config (SEH/CFG) fields, Rich header and PDB
   path, ELF symbols and needed libraries — imports resolve to names
-  in code view, including through import thunks. Parsing follows
-  pefile's edge-case rules and never chokes on truncated or hostile
-  input.
+  in code view, including through import thunks. Parsing is
+  bounds-checked and never chokes on truncated or hostile input.
 - Working set of Hiew power tools: block operations and block
   colors, per-view bookmarks, search with wildcards + replace, a
   subset assembler, the Crypt interpreter, keyboard macros (with
@@ -36,9 +33,6 @@ POSIX termios/ANSI.
   translation tables with a glyph-chart dialog, and a 64-bit
   calculator.
 - Multi-file buffers (`Tab` to cycle, `Ctrl+BkSp` history manager).
-- The same backend runs headless: `ctest` exercises it with
-  synthetic fixtures built entirely in code — no display or binary
-  test files needed.
 
 ## Build
 
@@ -51,7 +45,6 @@ back to `.byte` rows (consecutive `90` NOPs still pack into one row).
 ```sh
 cmake -S . -B build
 cmake --build build -j
-ctest --test-dir build        # backend logic test (no display needed)
 ./build/xiew path/to/binary   # run (several files may be given)
 ```
 
@@ -61,33 +54,27 @@ command-line files). Hiew's `/o` switches are honored too — `/oh`
 (hex), `/oc` (code), `/ot` (text), `/oep` (open at the entry point),
 `/oc=oep` — e.g. `./build/xiew-term /oc=oep path/to/binary`.
 
-### Windows (MinGW cross-compile from Linux)
-
-With `mingw-w64` installed, the pure-WinAPI frontend cross-builds with
-the bundled toolchain file — no Wayland/Cairo dependencies:
+The same Linux build also produces the terminal frontend:
 
 ```sh
-cmake -S . -B build-win \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
-  -DCMAKE_BUILD_TYPE=Release
-cmake --build build-win -j
-wine64 build-win/xiew.exe path/to/binary   # GUI smoke test under Wine
-wine64 build-win/xiew_backend_test.exe build-win/xiew_backend_test_sample.bin
+./build/xiew-term path/to/binary
 ```
 
-The resulting `xiew.exe` is statically linked (no MinGW runtime DLLs
-needed). It is Per-Monitor DPI aware (V2): on HiDPI displays the font
-and all geometry scale crisply, and dragging the window between
-monitors with different scaling (or changing display scaling) resizes
-and re-lays-out via `WM_DPICHANGED` instead of Windows stretching a
-bitmap. Drop a Capstone 5 `capstone.dll` next to it for real
-disassembly; without it the Code view falls back to `.byte` rows, same
-as on Linux without `libcapstone.so.5`. (The few backend checks that
-assert on decoded instructions need that DLL to pass under Wine.)
-Capstone ships no official v5 Windows binary (the v6-alpha installers
-have a different ABI), so build the DLL from source with the same
-toolchain (x86 + ARM + ARM64 enabled, matching xiew's disassembler
-machines):
+### Windows (Visual Studio)
+
+With Visual Studio 2022 (Desktop development with C++) installed:
+
+```cmd
+cmake -S . -B build
+cmake --build build --config Release
+build\Release\xiew.exe path\to\binary
+```
+
+Drop a Capstone 5 `capstone.dll` next to `xiew.exe` for real
+disassembly; without it the Code view falls back to `.byte` rows,
+same as on Linux without `libcapstone.so.5`. Capstone ships no
+official v5 Windows binary, so build the DLL from source (x86 + ARM
++ ARM64 enabled, matching xiew's disassembler machines):
 
 ```sh
 git clone --depth 1 --branch 5.0.6 \
@@ -105,13 +92,33 @@ cmake -S /tmp/capstone-5.0.6 -B /tmp/capstone-build \
   -DCAPSTONE_TMS320C64X_SUPPORT=OFF -DCAPSTONE_TRICORE_SUPPORT=OFF \
   -DCAPSTONE_WASM_SUPPORT=OFF -DCAPSTONE_XCORE_SUPPORT=OFF
 cmake --build /tmp/capstone-build -j
-cp /tmp/capstone-build/libcapstone.dll build-win/capstone.dll
+cp /tmp/capstone-build/libcapstone.dll build\capstone.dll
 ```
 
-With that DLL present all backend checks pass under Wine too.
-(Any Capstone 5.x `capstone.dll`/`libcapstone.dll` works — the Python
-`capstone` wheel for Windows also bundles one — but avoid random
-DLL-download sites.)
+(Any Capstone 5.x `capstone.dll`/`libcapstone.dll` works — the
+Python `capstone` wheel for Windows also bundles one — but avoid
+random DLL-download sites.)
+
+### Windows (MinGW cross-compile from Linux)
+
+With `mingw-w64` installed, the pure-WinAPI frontend cross-builds
+with the bundled toolchain file — no Wayland/Cairo dependencies:
+
+```sh
+cmake -S . -B build-win \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win -j
+wine64 build-win/xiew.exe path/to/binary   # GUI smoke test under Wine
+```
+
+The resulting `xiew.exe` is statically linked (no MinGW runtime
+DLLs needed). It is Per-Monitor DPI aware (V2): on HiDPI displays
+the font and all geometry scale crisply, and dragging the window
+between monitors with different scaling (or changing display
+scaling) re-lays-out cleanly. Build `capstone.dll` as above with
+the same toolchain and drop it next to `xiew.exe` for real
+disassembly.
 
 #### 32-bit build for Windows XP
 
@@ -130,37 +137,25 @@ cmake --build build-win32 -j
 
 Build `capstone.dll` with the i686 toolchain file instead of the
 x86_64 one and drop the 32-bit DLL next to the 32-bit `xiew.exe`
-(the 64-bit DLL won't load). The XP target is enforced at compile
-time (`_WIN32_WINNT=0x0501`); post-XP APIs xiew needs (per-monitor
-DPI) are resolved dynamically and degrade gracefully, and
-`GetTickCount64` is replaced by a `GetTickCount`-based wrapper.
-Per-monitor DPI awareness doesn't exist on XP — the font follows
-the system DPI setting instead.
+(the 64-bit DLL won't load). Per-monitor DPI awareness doesn't
+exist on XP — the font follows the system DPI setting instead.
 
-### Linux terminal
+### Terminal frontend notes
 
-A third frontend runs in a plain terminal (no GUI libraries —
-POSIX termios/ANSI only, same backend):
-
-```sh
-cmake -S . -B build && cmake --build build -j
-./build/xiew-term path/to/binary
-```
-
-It uses the alternate screen, truecolor/256-color output
+`xiew-term` uses the alternate screen, truecolor/256-color output
 (auto-detected from `COLORTERM`/`TERM`, so colors don't depend on
-the terminal's theme), SGR mouse reporting
-(click/drag select, wheel, PercentBar and bottom-bar clicks,
-dialog clicks, right-click to close a dialog), OSC 52 clipboard,
-and handles resize, `Ctrl+Z` suspend, and clean terminal restore
-on exit. Keyboard repeat comes from the terminal's own settings.
-In a terminal that speaks the Kitty keyboard protocol (Konsole
-does — its profile option "Kitty keyboard protocol"; also kitty,
-WezTerm, foot, ghostty, …), `xiew-term` negotiates it at startup
-so a plain tap of `Alt`/`Ctrl`/`Shift` switches the bottom F-key
-bar to that modifier's labels while held, just like the GUI
-frontends; in terminals without it, the modifier bars appear on
-combo presses only (a lone modifier tap sends nothing there).
+the terminal's theme), SGR mouse reporting (click/drag select,
+wheel, PercentBar and bottom-bar clicks, dialog clicks,
+right-click to close a dialog), OSC 52 clipboard, and handles
+resize, `Ctrl+Z` suspend, and clean terminal restore on exit.
+Keyboard repeat comes from the terminal's own settings. In a
+terminal that speaks the Kitty keyboard protocol (Konsole does —
+its profile option "Kitty keyboard protocol"; also kitty, WezTerm,
+foot, ghostty, …), `xiew-term` negotiates it at startup so a plain
+tap of `Alt`/`Ctrl`/`Shift` switches the bottom F-key bar to that
+modifier's labels while held, just like the GUI frontends; in
+terminals without it, the modifier bars appear on combo presses
+only (a lone modifier tap sends nothing there).
 
 ## Usage
 
@@ -183,7 +178,6 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | Key | Action |
 | --- | --- |
 | `Enter` (read mode) | Cycle Hex → Code → Text |
-| `F4` | Mode menu (jump directly to a view) |
 | Arrows, `PgUp`/`PgDn`, `Home`/`End` | Move (in Code view, by instruction) |
 | `Ctrl+Home` / `Ctrl+End` | Start / end of file (every view) |
 | `Ctrl+PgUp` / `Ctrl+PgDn` | Shift the screen by one line |
@@ -209,7 +203,7 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | `F10` | Quit (asks to save first when modified: `Y` saves+quits, `N` quits discarding, `Esc` cancels) |
 | `Shift+F9` / `Shift+F10` | Offsets-under-cursor table / follow the offset under the cursor |
 | `Ctrl+F1` | Cycle opcode size 16/32/64 (in ARM mode: toggle Thumb) |
-| `Shift+F1` | Toggle disassembler machine x86 ↔ ARM (four top-bar modes: 16/32/64/a32; ARM64 files auto-select ARM64) |
+| `Shift+F1` | Cycle disassembler machine x86 → ARM → ARM64 |
 | `Alt+F1` | Toggle VA / file-offset display |
 | `Alt+F6` | Strings dialog (see below) |
 | `Tab` | Next open file buffer |
@@ -262,22 +256,26 @@ block it NOPs the current instruction), `Shift+F2` deletes it,
 
 ### Search and replace
 
-`F7` searches a hex pattern (`DE AD`, `?` = nibble wildcard) or plain
-text with wildcards (`?` any char, `*` any run, `{ABC}`/`{A-C}`/
-`{!ABC}` classes). In the dialog: `F2` direction, `F4` scope
-(file/block), `F5` go to last found, `F6` UTF-16 even/odd offset,
-`F7` assembler instruction search. `Ctrl+Enter`/`Shift+F7` repeats,
-`Alt+F7` toggles direction. `Ctrl+F3` is search & replace
-(fixed-length patterns; honors the same scope/parity settings).
+`F7` opens a dual-field panel with synchronized ASCII and Hex
+fields: type in either (`Tab`/`Up`/`Down` switch field) — the ASCII
+field searches literal text (with wildcards: `?` any char, `*` any
+run, `{ABC}`/`{A-C}`/`{!ABC}` classes), the Hex field searches a hex
+pattern (`DE AD`, `?` = nibble wildcard). In the dialog: `F2`
+direction, `F4` scope (file/block), `F5` go to last found, `F6`
+UTF-16 even/odd offset, `F7` assembler instruction search.
+`Ctrl+Enter`/`Shift+F7` repeats, `Alt+F7` toggles direction.
+`Ctrl+F3` is search & replace (fixed-length patterns; honors the
+same scope/parity settings).
 
 ### Files and buffers
 
-`F9` opens the Hiew-style file explorer over the current file's
-directory (cwd when none loaded): `..` pinned first, directories
-before files, columns *Name | Size | Attr | Date | Time* with the
-directory path on the top border. `Enter` opens a file (preserving
-other open buffers), enters a directory, or goes up on `..`;
-`F2` toggles hidden (dot)files, `F3`–`F7` sort by
+`F9` opens the Hiew-style file explorer, starting in the current
+working directory (then remembering the last browsed directory):
+`..` pinned first, directories before files, columns
+*Name | Size | Attr | Date | Time* with the directory path on the
+top border. `Enter` opens a file (preserving other open buffers),
+enters a directory, or goes up on `..`;
+`F2` toggles hidden (dot)files (shown by default), `F3`–`F7` sort by
 name/ext/time/size/unsorted, `F8` reverse, `F9` recent-files list,
 `F10` name filter (`*.txt`, `prefix*`, or substring).
 `Insert` creates a new file, `Delete` deletes the file under the
@@ -337,9 +335,7 @@ remap. In wrap mode `Ctrl+Left`/`Ctrl+Right` move by 20 characters.
 xiew detects Linux ELF (32/64-bit, either endianness), Windows
 PE/COFF (PE32/PE32+, plus plain `.obj` files), DOS MZ executables,
 OS/2 NE and LE/LX, NetWare NLM, and Mach-O (32/64-bit segments +
-`LC_MAIN` entry) by content, not by extension, using a small
-bounds-checked parser in the backend
-(`backend/src/executable.cpp`). For recognized files:
+`LC_MAIN` entry) by content, not by extension. For recognized files:
 
 - The title bar and status line show the format, the section under the
   cursor, and virtual addresses; disasm rows show VAs.
@@ -348,8 +344,8 @@ bounds-checked parser in the backend
   entry point, as do section-table jumps — such jumps align the
   screen to the target), decoding with the file's architecture
   (x86 16/32/64, ARM/Thumb, ARM64 auto-selected for matching files;
-  `Ctrl+F1` cycles the x86 size, `Shift+F1` toggles x86 ↔ ARM).
-  Consecutive `90` bytes pack into a single `nop` row.
+  `Ctrl+F1` cycles the x86 size, `Shift+F1` cycles x86 → ARM →
+  ARM64). Consecutive `90` bytes pack into a single `nop` row.
 - `F8` opens the header dialog with Hiew's bottom F-key bar:
   `F1` Help, `F3` Edit header, `F5` Entry, `F6` Sections/ObjTbl,
   `F7` Imports, `F10` Quit. `F6` shows the section table and `F7`
@@ -357,29 +353,28 @@ bounds-checked parser in the backend
   modes, `F7` DLLs-only, `F8` delay-only, `F9`/`F10` name/DLL
   filters, `F11`/`F12` find references); `Enter` jumps to the
   selected section start or import lookup-table entry. `F9` shows
-  PE exports, `F11` TLS callbacks; for ELF, `F8` shows the symbol
-  table and `F7` the needed libraries. PE files also get a resources
-  page (`F12`, sort by type/offset/size, `F9` stores a resource to
-  disk; `Alt+F6` inside `F8` lists its decoded string table), a
-  relocations + load-config page (`Alt+F11`: base relocations with
-  jump-to-target, SEH/CFG table pointers and guard flags), and
-  Rich-header / PDB-path / overlay fields on the fields page. NE,
-  LE/LX and NLM files get fields + segment/object tables and
-  module/import lists, with `Ctrl+F1`–`F12` inside `F8` jumping to
-  the named header tables. MZ files get their DOS header
-  page (`F2` overlay, `F4` image top, `F5` entry, `F6`/`F8`
-  new-executable header if present, `F10` header offset); Mach-O
-  segments appear in the section table and `F5` jumps to the
-  `LC_MAIN` entry.
+  PE exports, `F11` TLS callbacks; for ELF, `F4` shows the
+  program-header table, `F6` the section-header table, `F7` the
+  needed libraries, and `F8` the symbol table. PE files also get a
+  resources page (`F12 Resour`, sort by type/offset/size, `F9`
+  stores a resource to disk; `Alt+F6` inside `F8` lists its decoded
+  string table), a relocations + load-config page (`Alt+F11`:
+  base relocations with jump-to-target, SEH/CFG table pointers and
+  guard flags), data-directory and flags pages, and Rich-header /
+  PDB-path / overlay fields on the fields page. NE, LE/LX and NLM
+  files get fields + segment/object tables and module/import
+  lists, with `Ctrl+F1`–`F12` inside `F8` jumping to the named
+  header tables. MZ files get their DOS header page (`F2` overlay,
+  `F4` image top, `F5` entry, `F6`/`F8` new-executable header if
+  present, `F10` header offset); Mach-O segments appear in the
+  section table and `F5` jumps to the `LC_MAIN` entry.
 - Import names are resolved in disassembly operands — including
   through import thunks (`jmp atexit`) and RIP-relative references.
 - `F5` accepts a VA (`.140001000`) as well as a raw file offset.
 
 Raw files keep the original behaviour: disassembly from offset 0,
-anchored at the viewport top. The disassembly cache decodes linearly
-from its anchor on demand, which is fine for typical binaries but not
-yet a streaming decoder. Parsing is refreshed after every save, so
-edits that break an executable are reflected immediately.
+anchored at the viewport top. Parsing is refreshed after every
+save, so edits that break an executable are reflected immediately.
 
 ### Mouse
 
@@ -387,67 +382,27 @@ Click to place the cursor / switch pane, drag with the left button
 held to select a byte range, right-click to close the current
 dialog (like `Esc` there), click a bottom-bar item to press that
 F-key (including the Alt/Ctrl/Shift variant currently displayed),
-wheel scrolls one screen at
-a time (three lines per notch). The right-edge PercentBar shows a
-white position marker at the cursor's percent through the file:
-click jumps to that percent of the file, wheel on it pages, wheel-click
-returns to the previous position, double-click marks a block.
-List dialogs (headers/sections, Files, Names, Strings, mode menu,
-…) are mouse-operable too: click a row to select it, click the
-selected row again to activate it (Enter), and the wheel moves
-the selection — clicks outside the dialog box are ignored while
-it is open.
+wheel scrolls one screen at a time (three lines per notch). The
+PercentBar shows a white position marker at the cursor's percent
+through the file: click jumps to that percent of the file, wheel
+on it pages, wheel-click returns to the previous position,
+double-click marks a block. List dialogs (headers/sections,
+Files, Names, Strings, mode menu, …) are mouse-operable too:
+click a row to select it, click the selected row again to
+activate it (Enter), and the wheel moves the selection — clicks
+outside the dialog box are ignored while it is open.
 
 ### Known limitations
 
-HEM plugins (`F11`) are not supported (message only). The assembler
-is a subset (assembler focus in Code edit opens the assembler line
-on typing); Crypt Trace steps a single command on the first unit of
-the block; macro looping stops after 100 iterations (timed playback
-itself is implemented). NE exports/entry table, the LX EntDDB page
-and import-procedure name listing, and Mach-O fat-binary arch
-selection are not parsed. The disassembly cache decodes linearly
-from its anchor on demand — fine for typical binaries, not yet a
-streaming decoder. Text-view wrap/line-feed interaction with
-Unicode tables is approximate.
-
-## Layout
-
-| Path | What it is |
-| --- | --- |
-| `backend/` | Platform-independent editor core: `Document` (load/save/edit), `Executable` parser (ELF, PE/COFF, NE/LE/LX/NLM, MZ, Mach-O; VA↔offset mapping), `Disassembler` (Capstone via dlopen/`LoadLibrary`), `Editor` controller (modes, cursor, selection, dialogs, macros, names), and neutral `Key`/`KeyEvent` types. **No GUI or OS-window types** — shared unchanged by all three frontends. |
-| `gui/wayland/main.cpp` | The Linux Wayland frontend. Translates wlgui events into backend `KeyEvent`s, derives the viewport geometry, and draws the DOS-style screen with Cairo. |
-| `gui/windows/main.cpp` | The Windows frontend: pure Win32/GDI. Translates `WM_KEYDOWN`/`WM_CHAR`/mouse messages into the same backend `KeyEvent`s and draws the same screen; cross-builds with MinGW (see above). |
-| `gui/terminal/` | The Linux terminal frontend (`xiew-term`): termios/ANSI only, SGR mouse, Kitty keyboard protocol negotiation, OSC 52 clipboard. Its escape-sequence parser is a pure state machine shared with the unit tests. |
-| `wlgui/` | Local copy of the custom Wayland widget library (window, input, widgets). |
-| `tests/backend_test.cpp` | Headless backend test suite (synthetic ELF/PE/NE/LX/NLM fixtures built in code). |
-| `tests/terminal_input_test.cpp` | Headless tests for the terminal input parser (byte stream → key/mouse events). |
-
-## Porting notes (frontends)
-
-The seam is `backend/include/xiew/editor.h`: a frontend feeds the
-controller `KeyEvent`s and mouse offsets, reports its cell geometry via
-`setViewport(bytesPerRow, visibleRows)`, drives held-key repeat with
-`tickRepeat(nowMs)`/`keyReleased()`, drains clipboard/quit requests
-after every event, and renders `visibleLines()`, `statusLine()`,
-`titleText()`, and the dialog view-model. `backend/` uses only the C++
-standard library plus runtime Capstone loading (dlopen on POSIX,
-`LoadLibrary` on Windows), so a frontend only needs to translate its
-native keyboard/pointer events into `KeyEvent` and draw cells. The
-Win32 frontend (`gui/windows/main.cpp`) does exactly that with GDI —
-double-buffered painting, held-key repeat taken from the OS's own
-`WM_KEYDOWN` repeats (the user's Windows repeat delay/rate settings;
-the frontend never synthesizes repeats), and Ctrl-modified character
-synthesis from `WM_KEYDOWN` (Alt characters arrive via `WM_SYSCHAR`
-and are not synthesized, to avoid duplicates). The Wayland frontend
-likewise follows the desktop's keyboard settings: it reads the
-compositor's `wl_keyboard.repeat_info` (e.g. KWin forwarding KDE
-Plasma's Keyboard KCM delay/rate — 300 ms / 40 repeats/s in the
-screenshot that motivated this) via wlgui's
-`wgui_window_key_repeat()` and programs the backend repeat timer
-with `setRepeatTiming(delay, 1000/rate)`; a rate of 0 disables
-repeat. Compositor-generated repeated key events, when a compositor
-sends them, still pass through and take over from the timer.
+HEM plugins (`F11`) are not supported (message only). The
+assembler is a subset (common integer instructions; assembler
+focus in Code edit opens the assembler line on typing). Crypt
+Trace steps a single command on the first unit of the block;
+macro looping stops after 100 iterations (timed playback itself
+is implemented). NE exports/entry table, the LX EntDDB page and
+import-procedure name listing, and Mach-O fat-binary arch
+selection are not parsed. Text-view wrap/line-feed interaction
+with Unicode tables is approximate.
 
 ## License
 
