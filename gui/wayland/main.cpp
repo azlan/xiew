@@ -484,18 +484,35 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 				if (isCursor) {
 					fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 						app.cellW + 1, kRowH - 2,
-						kCursorR, kCursorG, kCursorB);
+						1.0, 1.0, 1.0);
 				} else if (bc >= 0) {
 					fillRect(cr, cellX * app.cellW - 1, rowY + 1,
 						app.cellW + 1, kRowH - 2,
 						kBlockPalette[bc][0], kBlockPalette[bc][1],
 						kBlockPalette[bc][2]);
 				} else if (app.editor.isSelected(offset)) {
-					paintSelection(cellX, cellX + 1);
+					// Text selection: light-grey cells
+					// (glyphs overdrawn dark below).
+					fillRect(cr, cellX * app.cellW - 1, rowY + 1,
+						app.cellW + 1, kRowH - 2,
+						0.75, 0.75, 0.75);
 				}
 			}
 			drawText(cr, layout.textX * app.cellW, rowBottom - 5,
 				rowText, 0.33, 1.0, 1.0);
+			// Cursor + selected glyphs overdrawn dark.
+			for (size_t i = 0; i < line.length; ++i) {
+				size_t offset = static_cast<size_t>(line.offset) + i;
+				if (offset == cursor ||
+					app.editor.isSelected(offset)) {
+					float cx = layout.textX +
+						static_cast<float>(colOf[i]);
+					drawText(cr, cx * app.cellW, rowBottom - 5,
+						app.editor.xlatGlyph(
+							app.editor.byteAt(offset)),
+						0.0, 0.0, 0.66);
+				}
+			}
 			continue;
 		}
 
@@ -742,7 +759,7 @@ void drawDialog(App& app, cairo_t* cr) {
 	std::string body = app.editor.dialogText();
 	bool isFiles = dialog == Dialog::Files;
 	bool isTextDialog = dialog == Dialog::Message ||
-		dialog == Dialog::SaveConfirm ||
+		dialog == Dialog::SaveConfirm || dialog == Dialog::Replace ||
 		dialog == Dialog::Flags || dialog == Dialog::HeaderEntryEdit ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
@@ -823,9 +840,10 @@ void drawDialog(App& app, cairo_t* cr) {
 					++lines;
 			boxH = std::min(app.height - 80, 36 + lines * kRowH);
 		}
-	} else if (isSearch) {
+	} else if (isSearch || dialog == Dialog::Replace) {
 		boxW = std::min(app.width - 40, 760);
-		boxH = 210;
+		boxH = dialog == Dialog::Replace
+			? std::min(app.height - 80, 36 + 6 * kRowH) : 210;
 	} else if (isGrey) {
 		boxW = std::min(app.width - 40, 700);
 		boxH = 150;
@@ -848,7 +866,8 @@ void drawDialog(App& app, cairo_t* cr) {
 
 	bool isPanel = isHeader || isImport || isFiles || isStrings ||
 		isHelp || isMessage || isSearch || isGrey ||
-		dialog == Dialog::Flags || isEntryEdit;
+		dialog == Dialog::Flags || isEntryEdit ||
+		dialog == Dialog::Replace;
 	if (!isPanel) {
 		// Dim the editor behind ordinary dialogs.
 		fillRect(cr, 0, 0, app.width, app.height, 0, 0, 0);
@@ -907,7 +926,8 @@ void drawDialog(App& app, cairo_t* cr) {
 		cairo_set_line_width(cr, 1);
 		cairo_rectangle(cr, boxX + 0.5, boxY + 3.5, boxW - 1, boxH - 6);
 		cairo_stroke(cr);
-	} else if (isSearch || isGrey || dialog == Dialog::Flags) {
+	} else if (isSearch || isGrey || dialog == Dialog::Flags ||
+			dialog == Dialog::Replace) {
 		fillRect(cr, boxX, boxY, boxW, boxH, 0.75, 0.75, 0.75);
 		cairo_set_source_rgb(cr, 0, 0, 0);
 		cairo_set_line_width(cr, 1);
@@ -1049,9 +1069,16 @@ void drawDialog(App& app, cairo_t* cr) {
 				drawX = boxX + std::max(1,
 					(boxW - static_cast<int>(ext.x_advance)) / 2);
 			}
-			if (isSearch && (li == 1 || li == 2)) {
-				bool focused = (li == 2) ==
-					app.editor.searchHexFocus();
+			int focusedLine = -1;
+			if (isSearch)
+				focusedLine = app.editor.searchHexFocus() ? 2 : 1;
+			else if (dialog == Dialog::Replace) {
+				int rf = app.editor.replaceFocus();
+				focusedLine = rf == 0 ? 1 : rf == 1 ? 2
+					: rf == 2 ? 4 : 5;
+			}
+			if (focusedLine >= 0 && static_cast<int>(li) == focusedLine) {
+				bool focused = true;
 				int fieldX = drawX +
 					static_cast<int>(7 * app.cellW);
 				if (focused) {

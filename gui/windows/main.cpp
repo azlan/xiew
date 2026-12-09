@@ -598,11 +598,32 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 						rowY + 1, static_cast<int>(app.cellW + 1),
 						rowH - 2, blockColorRef(bc));
 				} else if (app.editor.isSelected(offset)) {
-					paintSelection(cellX, cellX + 1);
+					// Text selection: light-grey cells
+					// (glyphs overdrawn dark below), like
+					// Hiew's highlighted match in Text view.
+					fillRect(dc,
+						static_cast<int>(cellX * app.cellW - 1),
+						rowY + 1, static_cast<int>(app.cellW + 1),
+						rowH - 2, RGB(192, 192, 192));
 				}
 			}
 			drawText(dc, static_cast<int>(layout.textX * app.cellW),
 				rowBottom - baseGap, rowText, kMainFg);
+			// Selected glyphs overdrawn dark on grey.
+			for (size_t i = 0; i < line.length; ++i) {
+				size_t offset = static_cast<size_t>(line.offset) + i;
+				if (offset != cursor &&
+					app.editor.isSelected(offset)) {
+					float cx = layout.textX +
+						static_cast<float>(colOf[i]);
+					drawText(dc,
+						static_cast<int>(cx * app.cellW),
+						rowBottom - baseGap,
+						app.editor.xlatGlyph(
+							app.editor.byteAt(offset)),
+						RGB(0, 0, 168));
+				}
+			}
 			// Cursor glyph overdrawn dark on its white box.
 			if (cursor >= static_cast<size_t>(line.offset)
 				&& cursor < static_cast<size_t>(line.offset)
@@ -864,7 +885,7 @@ void drawDialog(App& app, HDC dc) {
 	std::string body = app.editor.dialogText();
 	bool isFiles = dialog == Dialog::Files;
 	bool isTextDialog = dialog == Dialog::Message ||
-		dialog == Dialog::SaveConfirm ||
+		dialog == Dialog::SaveConfirm || dialog == Dialog::Replace ||
 		dialog == Dialog::Flags || dialog == Dialog::HeaderEntryEdit ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
@@ -948,9 +969,11 @@ void drawDialog(App& app, HDC dc) {
 			boxH = std::min(app.height - spx(80),
 				spx(36) + lines * rowH);
 		}
-	} else if (isSearch) {
+	} else if (isSearch || dialog == Dialog::Replace) {
 		boxW = std::min(app.width - spx(40), spx(760));
-		boxH = spx(210);
+		boxH = dialog == Dialog::Replace
+			? std::min(app.height - spx(80), spx(36) + 6 * rowH)
+			: spx(210);
 	} else if (isGrey) {
 		boxW = std::min(app.width - spx(40), spx(700));
 		boxH = spx(150);
@@ -973,7 +996,8 @@ void drawDialog(App& app, HDC dc) {
 
 	bool isPanel = isHeader || isImport || isFiles || isStrings ||
 		isHelp || isMessage || isSearch || isGrey ||
-		dialog == Dialog::Flags || isEntryEdit;
+		dialog == Dialog::Flags || isEntryEdit ||
+		dialog == Dialog::Replace;
 	if (!isPanel)
 		fillRect(dc, 0, 0, app.width, app.height, RGB(0, 0, 0));
 	if (isPanel) {
@@ -1029,7 +1053,8 @@ void drawDialog(App& app, HDC dc) {
 		fillRect(dc, boxX, boxY, boxW, boxH, RGB(160, 32, 144));
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
 			RGB(0, 0, 0));
-	} else if (isSearch || isGrey || dialog == Dialog::Flags) {
+	} else if (isSearch || isGrey || dialog == Dialog::Flags ||
+			dialog == Dialog::Replace) {
 		const COLORREF kGrey = RGB(191, 191, 191);
 		fillRect(dc, boxX, boxY, boxW, boxH, kGrey);
 		frameRect(boxX, boxY + spx(3), boxW - 1, boxH - spx(6),
@@ -1147,11 +1172,18 @@ void drawDialog(App& app, HDC dc) {
 				float tw2 = textWidth(dc, shown);
 				drawX = boxX + (boxW - static_cast<int>(tw2)) / 2;
 			}
-			if (isSearch && (li == 1 || li == 2)) {
+			int focusedLine = -1;
+			if (isSearch)
+				focusedLine = app.editor.searchHexFocus() ? 2 : 1;
+			else if (dialog == Dialog::Replace) {
+				int rf = app.editor.replaceFocus();
+				focusedLine = rf == 0 ? 1 : rf == 1 ? 2
+					: rf == 2 ? 4 : 5;
+			}
+			if (focusedLine >= 0 && static_cast<int>(li) == focusedLine) {
 				// Dual-field panel: highlight the focused
 				// field (blue) and its input cursor.
-				bool focused = (li == 2) ==
-					app.editor.searchHexFocus();
+				bool focused = true;
 				int fieldX = drawX + static_cast<int>(7 * app.cellW);
 				if (focused) {
 					fillRect(dc, fieldX, lineY - spx(14),

@@ -2242,7 +2242,7 @@ std::vector<Editor::KeyBarItem> Editor::dialogKeyBar() const {
 			{ 12, "", false },
 		};
 	}
-	if (dialog_ == Dialog::Search) {
+	if (dialog_ == Dialog::Search || dialog_ == Dialog::Replace) {
 		return {
 			{ 1, "Help", true },
 			{ 2, "Direct", searchReverse_ },
@@ -3555,6 +3555,32 @@ std::string Editor::dialogText() const {
 			mark(Mode::Disasm) + "Code (disassembly)\n" +
 			mark(Mode::Text) + "Text\n\n" +
 			"Up/Down + Enter to select, Esc close";
+	}
+	if (dialog_ == Dialog::Replace) {
+		// Hiew replace panel: search toggles + dual fields,
+		// separator, replacement dual fields.
+		std::string dir = searchReverse_ ? "Backward" : "Forward";
+		std::string area = searchBlockScope_ ? "Block" : "File";
+		std::string cse = searchNoCase_ ? "noCase" : "Case";
+		std::string par = searchParity_ == 0 ? "Even"
+			: searchParity_ == 1 ? "Odd" : "Any";
+		auto slot = [&](int f) -> std::string {
+			if (f == replaceFocus_)
+				return dialogInput_;
+			return f == 0 ? replacePatternText_
+				: f == 1 ? replaceSearchHexText_
+				: f == 2 ? replaceValueText_
+				: replaceReplHexText_;
+		};
+		std::string sep(26, '-');
+		sep += " Replace ";
+		sep += std::string(26, '-');
+		return "[" + dir + "] [" + area + "] [" + cse + "] [" + par
+			+ "]\nASCII: " + slot(0)
+			+ "\n  Hex: " + slot(1)
+			+ "\n" + sep
+			+ "\nASCII: " + slot(2)
+			+ "\n  Hex: " + slot(3) + "\n";
 	}
 	if (dialog_ == Dialog::Search) {
 		// Hiew dual-field search panel: state toggles line,
@@ -6929,6 +6955,54 @@ void Editor::toggleSearchField() {
 		searchNoCase_ = !searchNoCase_;
 }
 
+void Editor::cycleReplaceField(int dir) {
+	auto& cur = (replaceFocus_ == 0 ? replacePatternText_
+		: replaceFocus_ == 1 ? replaceSearchHexText_
+		: replaceFocus_ == 2 ? replaceValueText_
+		: replaceReplHexText_);
+	cur = dialogInput_;
+	int from = replaceFocus_;
+	if (from == 1) {
+		std::vector<uint8_t> b;
+		if (parseHexPattern(replaceSearchHexText_, &b)) {
+			std::string t;
+			for (uint8_t x : b)
+				t += cp437Glyph(x);
+			replacePatternText_ = t;
+		}
+		replaceSearchHex_ = true;
+	} else if (from == 3) {
+		std::vector<uint8_t> b;
+		if (parseHexPattern(replaceReplHexText_, &b)) {
+			std::string t;
+			for (uint8_t x : b)
+				t += cp437Glyph(x);
+			replaceValueText_ = t;
+		}
+		replaceReplHex_ = true;
+	} else if (from == 0) {
+		replaceSearchHex_ = false;
+	} else if (from == 2) {
+		replaceReplHex_ = false;
+	}
+	int to = (replaceFocus_ + dir) % 4;
+	if (to < 0)
+		to += 4;
+	if (to == 1 && !hasWildMeta(replacePatternText_))
+		replaceSearchHexText_ = hexPattern(
+			xlatEncodeText(replacePatternText_));
+	if (to == 3 && !hasWildMeta(replaceValueText_))
+		replaceReplHexText_ = hexPattern(
+			xlatEncodeText(replaceValueText_));
+	replaceFocus_ = to;
+	dialogInput_ = (to == 0 ? replacePatternText_
+		: to == 1 ? replaceSearchHexText_
+		: to == 2 ? replaceValueText_
+		: replaceReplHexText_);
+	if (searchParity_ >= 0)
+		searchNoCase_ = !searchNoCase_;
+}
+
 void Editor::runSearchAssembler(const std::string& input) {
 	searchFailed_ = false;
 	// Search-dialog F7: call the assembler to search for an
@@ -7292,12 +7366,30 @@ void Editor::traceCryptLine() {
 }
 
 void Editor::applyReplaceAll(const std::string& replacementText) {
+	std::vector<uint8_t> replacement;
+	if (!parseHexPattern(replacementText, &replacement))
+		replacement = xlatEncodeText(replacementText);
+	applyReplaceAllMode(replacePatternText_, -1, replacement);
+}
+
+void Editor::applyReplaceAllMode(const std::string& patternInput,
+	int searchMode, const std::vector<uint8_t>& replacement) {
 	// Ctrl+F3 replace: fixed-length pattern (hex nibbles with '?'
 	// wildcards, plain hex, or wildcard text without '*') replaced
-	// by hex bytes or raw text, honoring scope/parity settings.
-	const std::string& input = replacePatternText_;
+	// by the given bytes, honoring scope/parity settings.
+	// searchMode: -1 sniff (legacy), 0 = ASCII field, 1 = Hex field.
+	const std::string& input = patternInput;
 	std::vector<int> nibbles;
-	bool hexMode = compileHexNibbles(input, &nibbles);
+	bool hexMode = false;
+	if (searchMode == 1) {
+		hexMode = compileHexNibbles(input, &nibbles);
+		if (!hexMode) {
+			showMessage("Invalid search pattern");
+			return;
+		}
+	} else if (searchMode == -1) {
+		hexMode = compileHexNibbles(input, &nibbles);
+	}
 	std::vector<WildTok> wild;
 	bool useWild = false;
 	std::vector<uint8_t> pattern;
@@ -7326,7 +7418,9 @@ void Editor::applyReplaceAll(const std::string& replacementText) {
 			return;
 		}
 	} else {
-		if (!parseHexPattern(input, &pattern))
+		bool parsedHex = searchMode != 0 &&
+			parseHexPattern(input, &pattern);
+		if (!parsedHex)
 			pattern = xlatEncodeText(input);
 		if (pattern.empty()) {
 			showMessage("Invalid search pattern");
@@ -7334,9 +7428,6 @@ void Editor::applyReplaceAll(const std::string& replacementText) {
 		}
 		fixedLen = pattern.size();
 	}
-	std::vector<uint8_t> replacement;
-	if (!parseHexPattern(replacementText, &replacement))
-		replacement = xlatEncodeText(replacementText);
 
 	size_t lo = 0, hi = doc_.size();
 	if (searchBlockScope_ && anchor_) {
@@ -7444,10 +7535,38 @@ void Editor::submitDialog() {
 		else
 			showMessage(message_.empty() ? "Calculator error" : message_);
 		break;
-	case Dialog::Replace:
-		replacePatternText_ = input;
-		openDialog(Dialog::ReplaceValue);
+	case Dialog::Replace: {
+		// Single-panel replace (Hiew style): save the focused
+		// field, execute, and stay open (count in message_).
+		if (replaceFocus_ == 0)
+			replacePatternText_ = input;
+		else if (replaceFocus_ == 1)
+			replaceSearchHexText_ = input;
+		else if (replaceFocus_ == 2)
+			replaceValueText_ = input;
+		else
+			replaceReplHexText_ = input;
+		std::vector<uint8_t> repl;
+		if (replaceReplHex_) {
+			if (!parseHexPattern(replaceReplHexText_, &repl))
+				repl = xlatEncodeText(replaceReplHexText_);
+		} else {
+			repl = xlatEncodeText(replaceValueText_);
+		}
+		applyReplaceAllMode(
+			replaceSearchHex_ ? replaceSearchHexText_
+				: replacePatternText_,
+			replaceSearchHex_ ? 1 : 0, repl);
+		if (dialog_ != Dialog::Message) {
+			std::string cur = replaceFocus_ == 0
+				? replacePatternText_
+				: replaceFocus_ == 1 ? replaceSearchHexText_
+				: replaceFocus_ == 2 ? replaceValueText_
+				: replaceReplHexText_;
+			openDialog(Dialog::Replace, cur);
+		}
 		break;
+	}
 	case Dialog::ReplaceValue:
 		applyReplaceAll(input);
 		break;
@@ -9021,7 +9140,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		}
 		return;
 	}
-	if (dialog_ == Dialog::Search) {
+	if (dialog_ == Dialog::Search || dialog_ == Dialog::Replace) {
 		// Hiew search-dialog keys: F2 direction, F4 scope
 		// (file/block), F6 UTF-16 even/odd offset, F7 assembler
 		// search for an instruction mnemonic.
@@ -9059,11 +9178,20 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 		case Key::Tab:
-		case Key::Up:
 		case Key::Down:
 			// Toggle ASCII/Hex field (and case in unicode
-			// parity modes), per hiew.txt [FindEdit].
-			toggleSearchField();
+			// parity modes), per hiew.txt [FindEdit]. In the
+			// Replace panel Tab/Down cycle the four fields.
+			if (dialog_ == Dialog::Replace)
+				cycleReplaceField(1);
+			else
+				toggleSearchField();
+			return;
+		case Key::Up:
+			if (dialog_ == Dialog::Replace)
+				cycleReplaceField(-1);
+			else
+				toggleSearchField();
 			return;
 		default:
 			break;
@@ -10159,6 +10287,9 @@ void Editor::handleKey(const KeyEvent& event) {
 		} else if (event.shift) {
 			openDialog(Dialog::InsertBytes);
 		} else if (event.ctrl) {
+			replaceFocus_ = 0;
+			replaceSearchHex_ = false;
+			replaceReplHex_ = false;
 			openDialog(Dialog::Replace, replacePatternText_);
 		} else {
 			enterEditMode();

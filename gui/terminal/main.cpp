@@ -136,8 +136,8 @@ struct Style {
 
 constexpr Style kDefault{ 97, 44 }; // white on blue (editor bg)
 constexpr Style kOff{ 96, 44 }; // bright cyan on blue
-constexpr Style kCursorCell{ 97, 46 }; // white on teal
-constexpr Style kSelCell{ 97, 104 }; // white on bright blue
+constexpr Style kCursorCell{ 30, 47 }; // black on white (Hiew cursor box)
+constexpr Style kSelCell{ 30, 47 }; // black on white (Hiew selection)
 constexpr Style kTopBar{ 30, 47 }; // black on light grey
 constexpr Style kTopBarNoFile{ 97, 41 }; // white on red
 constexpr Style kRuler{ 97, 46 }; // white on teal (contrast)
@@ -776,7 +776,7 @@ void drawDialog(App& app, Frame& fr) {
 	std::string body = app.editor.dialogText();
 	bool isFiles = dialog == Dialog::Files;
 	bool isTextDialog = dialog == Dialog::Message ||
-		dialog == Dialog::SaveConfirm ||
+		dialog == Dialog::SaveConfirm || dialog == Dialog::Replace ||
 		dialog == Dialog::Flags || dialog == Dialog::HeaderEntryEdit ||
 		dialog == Dialog::Help || dialog == Dialog::Sections ||
 		dialog == Dialog::ModeMenu || dialog == Dialog::OffsetsTable ||
@@ -843,9 +843,9 @@ void drawDialog(App& app, Frame& fr) {
 		for (char c : body)
 			if (c == '\n')
 				++boxH;
-	} else if (isSearch) {
+	} else if (isSearch || dialog == Dialog::Replace) {
 		boxW = std::min(app.width - 4, 96);
-		boxH = 8;
+		boxH = dialog == Dialog::Replace ? 10 : 8;
 	} else if (isGrey) {
 		boxW = std::min(app.width - 4, 88);
 		boxH = 6;
@@ -876,12 +876,14 @@ void drawDialog(App& app, Frame& fr) {
 		: (isImport || isFiles || isStrings) ? Style{ 30, 46 }
 		: isHelp ? Style{ 92, 42 }
 		: isMessage ? Style{ 97, 41 }
-		: (isSearch || isGrey || dialog == Dialog::Flags)
+		: (isSearch || isGrey || dialog == Dialog::Flags ||
+			dialog == Dialog::Replace)
 			? Style{ 30, 47 }
 		: Style{ 97, 44 };
 	bool isPanel = isHeader || isImport || isFiles || isStrings ||
 		isHelp || isMessage || isSearch || isGrey ||
-		dialog == Dialog::Flags || isEntryEdit;
+		dialog == Dialog::Flags || isEntryEdit ||
+		dialog == Dialog::Replace;
 	if (!isPanel) {
 		for (int ry = 0; ry < app.height; ++ry)
 			fr.fillRow(ry, Style{ 30, 40 });
@@ -1009,10 +1011,17 @@ void drawDialog(App& app, Frame& fr) {
 					static_cast<size_t>(std::max(0, boxW - 4)),
 					' '));
 			}
-			if (isSearch && (li == 1 || li == 2)) {
+			int focusedLine = -1;
+			if (isSearch)
+				focusedLine = app.editor.searchHexFocus() ? 2 : 1;
+			else if (dialog == Dialog::Replace) {
+				int rf = app.editor.replaceFocus();
+				focusedLine = rf == 0 ? 1 : rf == 1 ? 2
+					: rf == 2 ? 4 : 5;
+			}
+			if (focusedLine >= 0 && static_cast<int>(li) == focusedLine) {
 				// Dual-field panel: label + focused field.
-				bool focused = (li == 2) ==
-					app.editor.searchHexFocus();
+				bool focused = true;
 				std::string label = shown.size() > 7
 					? shown.substr(0, 7) : shown;
 				std::string field = shown.size() > 7

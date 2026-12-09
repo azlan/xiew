@@ -2445,14 +2445,15 @@ int main(int argc, char** argv) {
 		check(w.dialog() == xiew::Dialog::Replace, "Ctrl+F3 opens Replace");
 		for (char ch2 : std::string("xiew"))
 			w.handleKey(ch(static_cast<char32_t>(ch2)));
-		w.handleKey(key(xiew::Key::Enter));
-		check(w.dialog() == xiew::Dialog::ReplaceValue,
-			"Replace asks for the replacement");
+		w.handleKey(key(xiew::Key::Tab)); // search Hex field
+		w.handleKey(key(xiew::Key::Tab)); // replacement ASCII field
 		for (char ch2 : std::string("XIEX"))
 			w.handleKey(ch(static_cast<char32_t>(ch2)));
 		w.handleKey(key(xiew::Key::Enter));
-		check(w.byteAt(7) == 'X' && w.byteAt(10) == 'X',
+		check(w.dialog() == xiew::Dialog::Replace &&
+			w.byteAt(7) == 'X' && w.byteAt(10) == 'X',
 			"Replace rewrites the match");
+		w.handleKey(key(xiew::Key::Escape)); // close panel
 	}
 
 	// Ctrl+F11/F12 command-line file cycling.

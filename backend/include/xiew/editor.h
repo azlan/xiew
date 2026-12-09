@@ -241,6 +241,7 @@ public:
 	size_t namesCount() const { return names_.size(); }
 	bool searchReverse() const { return searchReverse_; }
 	bool searchHexFocus() const { return searchHexFocus_; }
+	int replaceFocus() const { return replaceFocus_; }
 	bool searchNoCase() const { return searchNoCase_; }
 	bool searchBlockScope() const { return searchBlockScope_; }
 	int searchParity() const { return searchParity_; } // -1 any, 0 even, 1 odd
@@ -425,6 +426,9 @@ private:
 	void applyReadBlock(const std::string& path);
 	void applyInsertBytes(const std::string& input);
 	void applyReplaceAll(const std::string& replacementText);
+	void applyReplaceAllMode(const std::string& patternInput, int searchMode,
+		const std::vector<uint8_t>& replacement);
+	void cycleReplaceField(int dir);
 	bool evalCalculatorExpr(const std::string& expr);
 	void cycleArgFile(int dir);
 	void enterBitsEdit(int unit);
@@ -571,7 +575,13 @@ private:
 	std::map<size_t, uint8_t> bitsOriginals_; // byte -> value before bits edits
 	uint64_t calcResult_ = 0; // calculator accumulator (Alt+=), stateful
 	std::string lastSearchText_; // raw last search input (wildcard repeat)
-	std::string replacePatternText_; // Ctrl+F3 pattern, kept for ReplaceValue
+	std::string replacePatternText_; // Ctrl+F3 search ASCII slot
+	std::string replaceSearchHexText_; // Ctrl+F3 search Hex slot
+	std::string replaceValueText_; // Ctrl+F3 replacement ASCII slot
+	std::string replaceReplHexText_; // Ctrl+F3 replacement Hex slot
+	int replaceFocus_ = 0; // 0 search ASCII, 1 search Hex, 2 repl ASCII, 3 repl Hex
+	bool replaceSearchHex_ = false; // search section mode (hex field last used)
+	bool replaceReplHex_ = false; // replacement section mode
 	std::vector<std::string> argFiles_; // command-line files (Ctrl+F11/F12)
 	std::optional<Mode> initialMode_; // pending /oc|/oh|/ot switch
 	bool openAtEntry_ = false; // pending /oep switch
