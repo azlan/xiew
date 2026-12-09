@@ -1834,26 +1834,36 @@ std::string Editor::topBarLeft() const {
 }
 
 std::string Editor::topBarRight() const {
-	if (!executable_.valid())
-		return hexOffset(cursor_);
-	std::string fmt = formatName(executable_.format,
-		executable_.is64Bit);
 	// Hiew top bar (verified against hiew32.exe live): the disasm
 	// arch token ("a16"/"a32"/"a64") prefixes the format only in
 	// Code view ("a32 PE .00400000", "a64 PE+ …"); Hex/Text show
-	// just the format ("PE .00400000"). Raw files show the offset.
+	// just the format ("PE .00400000"). Raw files show the offset
+	// (with the arch token in Code view: "a32 00000000").
+	std::string modeTok = disasmArch_ == 2 ? "a64"
+		: disasmArch_ == 1 ? "a32"
+		: "a" + std::to_string(disasmMode_);
+	if (!executable_.valid()) {
+		std::string off = hexOffset(cursor_);
+		return mode_ == Mode::Disasm ? modeTok + " " + off : off;
+	}
+	std::string fmt = formatName(executable_.format,
+		executable_.is64Bit);
 	char buf[96];
 	uint64_t va = displayAddressForOffset(cursor_);
-	if (mode_ == Mode::Disasm) {
-		std::string modeTok = disasmArch_ == 2 ? "a64"
-			: disasmArch_ == 1 ? "a32"
-			: "a" + std::to_string(disasmMode_);
-		std::snprintf(buf, sizeof(buf), "%s %s .%08llX",
-			modeTok.c_str(), fmt.c_str(),
-			static_cast<unsigned long long>(va));
+	char vaBuf[40];
+	if (va >= 0x100000000ull) {
+		std::snprintf(vaBuf, sizeof(vaBuf), "%08llX`%08llX",
+			static_cast<unsigned long long>(va >> 32),
+			static_cast<unsigned long long>(va & 0xFFFFFFFFull));
 	} else {
-		std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
+		std::snprintf(vaBuf, sizeof(vaBuf), "%08llX",
 			static_cast<unsigned long long>(va));
+	}
+	if (mode_ == Mode::Disasm) {
+		std::snprintf(buf, sizeof(buf), "%s %s .%s",
+			modeTok.c_str(), fmt.c_str(), vaBuf);
+	} else {
+		std::snprintf(buf, sizeof(buf), "%s .%s", fmt.c_str(), vaBuf);
 	}
 	std::string out = buf;
 	if (const SectionInfo* sec =

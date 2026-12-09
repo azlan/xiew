@@ -679,7 +679,11 @@ record. Remaining work, roughly in suggested order:
   F9/F10/F12, Files F11/F12) are silent no-ops — ours previously
   popped messages and quit on ELF F10. 16-bit disp16 pads to
   5 digits. Mach-O: orig hiew32 does not recognize it (shows
-  the MZ page); ours parses Mach-O (deliberate divergence).)
+  the MZ page); ours parses Mach-O (deliberate divergence).
+  ARM branch operands print as bare VAs and the top bar shows
+  the arch token for raw files too (PE64 VAs hi\`lo); SSE/x87:
+  `t,` size letter, explicit `st(0),` on fadd-family (Capstone
+  knowing `rdrand` where orig shows #UD is accepted).)
 - Real-world ELF comparison (only synthetic fixtures so far);
   16-bit disassembly operand formatting (disp16 padding);
   Mach-O/NE/LE/LX/NLM pages live-check if sample files appear.

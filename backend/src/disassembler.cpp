@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <vector>
 #include <cstdio>
 #include <cstring>
@@ -527,9 +528,12 @@ std::string formatHiewOperands(DisasmArch arch,
 				letter = 'd';
 			else if (word == "qword")
 				letter = 'q';
+			else if (word == "tbyte" || word == "xword")
+				letter = 't'; // Hiew: "t,[...]" for fld tbyte
 			bool sized = word == "byte" || word == "word"
 				|| word == "dword" || word == "qword"
-				|| word == "tbyte" || word == "xmmword"
+				|| word == "tbyte" || word == "xword"
+				|| word == "xmmword"
 				|| word == "ymmword" || word == "zmmword";
 			if (sized && w < t.size()
 				&& (t[w] == ' ' || t[w] == '\t')) {
@@ -1196,9 +1200,61 @@ Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
 			instruction.immSize = fields.immSize;
 		}
 	}
-	instruction.operands = formatHiewOperands(arch,
-		instruction.mnemonic, insns[0].op_str, immRaw, immSize,
-		fields.addrSize);
+	// ARM/ARM64 direct branches: Hiew prints the target as a
+	// bare VA ("b 0000000C"), not Capstone's "#0xc" (verified
+	// live). Branch keys parse the same token either way.
+	std::optional<std::string> armBranchOps;
+	if (arch == DisasmArch::ARM || arch == DisasmArch::ARM64) {
+		const std::string& m = instruction.mnemonic;
+		bool isBr = m == "b" || m == "bl" || m.rfind("b.", 0) == 0
+			|| m == "cbz" || m == "cbnz";
+		std::string ops = insns[0].op_str;
+		size_t p = ops.find_first_not_of(" \t");
+		if (isBr && p != std::string::npos && ops[p] == '#') {
+			size_t ds = p + 1;
+			if (ops.compare(ds, 2, "0x") == 0 ||
+				ops.compare(ds, 2, "0X") == 0)
+				ds += 2;
+			std::string digits;
+			for (size_t k = ds; k < ops.size() && std::isxdigit(
+				static_cast<unsigned char>(ops[k])); ++k)
+				digits += ops[k];
+			if (!digits.empty()) {
+				uint64_t v = parseHexValue(digits);
+				char vb[40];
+				if (v >= 0x100000000ull)
+					std::snprintf(vb, sizeof(vb),
+						"%08llX`%08llX",
+						static_cast<unsigned long long>(v >> 32),
+						static_cast<unsigned long long>(v & 0xFFFFFFFFull));
+				else
+					std::snprintf(vb, sizeof(vb), "%08llX",
+						static_cast<unsigned long long>(v));
+				armBranchOps = vb;
+			}
+		}
+	}
+	instruction.operands = armBranchOps ? *armBranchOps
+		: formatHiewOperands(arch,
+			instruction.mnemonic, insns[0].op_str, immRaw, immSize,
+			fields.addrSize);
+	// x87 arithmetic with a register operand: Hiew spells the
+	// implicit destination explicitly ("fadd st(0),st(1)").
+	if (arch == DisasmArch::X86 &&
+		(instruction.mnemonic == "fadd" ||
+		 instruction.mnemonic == "fmul" ||
+		 instruction.mnemonic == "fcom" ||
+		 instruction.mnemonic == "fcomp" ||
+		 instruction.mnemonic == "fsub" ||
+		 instruction.mnemonic == "fsubr" ||
+		 instruction.mnemonic == "fdiv" ||
+		 instruction.mnemonic == "fdivr")) {
+		const std::string& o = instruction.operands;
+		if (o.size() >= 5 && o.compare(0, 3, "st(") == 0 &&
+			o.back() == ')' &&
+			o.find(',') == std::string::npos)
+			instruction.operands = "st(0)," + o;
+	}
 	if (arch == DisasmArch::X86 && fields.hasDisp
 		&& fields.dispSize > 0 && fields.dispValue == 0
 		&& fields.dispOffset + static_cast<size_t>(fields.dispSize)
