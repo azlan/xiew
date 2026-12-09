@@ -2,6 +2,8 @@
 
 #include "internal.h"
 
+#include <wayland-version.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -541,10 +543,19 @@ void pointerAxisRelativeDirection(void*, wl_pointer*, unsigned int,
 void pointerWarp(void*, wl_pointer*, wl_fixed_t, wl_fixed_t) {
 }
 
+// Tail fields are libwayland-version dependent (present in
+// 1.24 headers: axis_value120 = wl_pointer v8,
+// axis_relative_direction = v9; warp arrived after 1.24).
+// Too many initializers is a hard error, so gate them.
 wl_pointer_listener pointerListener = {
 	pointerEnter, pointerLeave, pointerMotion, pointerButton, pointerAxis,
 	pointerFrame, pointerAxisSource, pointerAxisStop, pointerAxisDiscrete,
-	pointerAxisValue120, pointerAxisRelativeDirection, pointerWarp
+#if WAYLAND_VERSION_AT_LEAST(1, 24, 0)
+	pointerAxisValue120, pointerAxisRelativeDirection,
+#endif
+#if WAYLAND_VERSION_AT_LEAST(1, 25, 0)
+	pointerWarp,
+#endif
 };
 
 // --- seat --------------------------------------------------------------
