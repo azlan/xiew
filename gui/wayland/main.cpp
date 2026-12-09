@@ -350,15 +350,26 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 					(hexW + 31) * app.cellW, kRowH - 2,
 					kBlockPalette[bc][0], kBlockPalette[bc][1],
 					kBlockPalette[bc][2]);
-			} else if (selected || isCursor) {
+			} else if (selected && !isCursor) {
 				paintSelection(layout.disasmX - 1,
 					layout.disasmX + hexW + 30);
+			} else if (isCursor) {
+				// Hiew Code cursor: tight box on the first
+				// opcode byte only (like the Hex cursor).
+				fillRect(cr, layout.disasmX * app.cellW - 1,
+					rowBottom - 5 - kFontSize,
+					app.cellW * 2 + 1, kFontSize + 4,
+					0.75, 0.75, 0.75);
 			}
 			std::string padded = line.opcodes;
 			if (padded.size() < hexColCells)
 				padded += std::string(hexColCells - padded.size(), ' ');
 			drawText(cr, layout.disasmX * app.cellW, rowBottom - 5,
 				padded, kOffR, kOffG, kOffB);
+			if (isCursor && line.opcodes.size() >= 2) {
+				drawText(cr, layout.disasmX * app.cellW, rowBottom - 5,
+					line.opcodes.substr(0, 2), 0.0, 0.0, 0.66);
+			}
 			// Syntax coloring (Hiew palette): cyan mnemonic,
 			// white registers/plain text, magenta immediates,
 			// green [memory], yellow resolved names, olive branch

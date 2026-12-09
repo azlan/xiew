@@ -463,15 +463,30 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 					rowY + 1,
 					static_cast<int>((hexW + 31) * app.cellW), rowH - 2,
 					blockColorRef(bc));
-			} else if (selected || isCursor) {
+			} else if (selected && !isCursor) {
 				paintSelection(layout.disasmX - 1,
 					layout.disasmX + hexW + 30);
+			} else if (isCursor) {
+				// Hiew Code cursor: tight box on the first
+				// opcode byte only (like the Hex cursor).
+				fillRect(dc,
+					static_cast<int>(layout.disasmX * app.cellW - 1),
+					rowBottom - baseGap - g_app.fontHeight +
+						scaledPx(app, 1),
+					static_cast<int>(app.cellW * 2 + 1),
+					g_app.fontHeight, RGB(192, 192, 192));
 			}
 			std::string padded = line.opcodes;
 			if (padded.size() < hexColCells)
 				padded += std::string(hexColCells - padded.size(), ' ');
 			drawText(dc, static_cast<int>(layout.disasmX * app.cellW),
 				rowBottom - baseGap, padded, kOff);
+			if (isCursor && line.opcodes.size() >= 2) {
+				drawText(dc,
+					static_cast<int>(layout.disasmX * app.cellW),
+					rowBottom - baseGap,
+					line.opcodes.substr(0, 2), RGB(0, 0, 168));
+			}
 			float mnemX = (layout.disasmX + hexW) * app.cellW;
 			if (line.destKey) {
 				char kbd[2] = { line.destKey, '\0' };

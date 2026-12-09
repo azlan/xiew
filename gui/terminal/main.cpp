@@ -486,15 +486,25 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 			Style rowStyle = kDefault;
 			if (bc >= 0 && !isCursor)
 				rowStyle = Style{ 96, kBlockBg[std::max(0, std::min(15, bc))] };
-			else if (selected || isCursor)
+			else if (selected && !isCursor)
 				rowStyle = Style{ 96, 104 };
 			if (rowStyle.bg != kDefault.bg)
 				fr.fillRow(y, rowStyle);
 			std::string padded = line.opcodes;
 			if (padded.size() < hexColCells)
 				padded += std::string(hexColCells - padded.size(), ' ');
-			fr.drawAt(y, layout.disasmX, Style{ 96, rowStyle.bg },
-				padded, app.width);
+			if (isCursor && padded.size() >= 2) {
+				// Hiew Code cursor: inverted first opcode
+				// byte only (like the Hex cursor cell).
+				fr.drawAt(y, layout.disasmX, kCursorCell,
+					padded.substr(0, 2), app.width);
+				fr.drawAt(y, layout.disasmX + 2,
+					Style{ 96, rowStyle.bg }, padded.substr(2),
+					app.width);
+			} else {
+				fr.drawAt(y, layout.disasmX, Style{ 96, rowStyle.bg },
+					padded, app.width);
+			}
 			int tx = layout.disasmX + static_cast<int>(hexColCells);
 			if (line.destKey) {
 				char kbd[2] = { line.destKey, '\0' };
