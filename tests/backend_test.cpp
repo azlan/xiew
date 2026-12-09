@@ -821,6 +821,47 @@ int main(int argc, char** argv) {
 		editor.handleKey(key(xiew::Key::Right));
 		check(editor.isSelected(2) && editor.isSelected(4),
 			"block survives arrow moves");
+		// Second '*': freezes the block (Hiew cycle). Cursor
+		// movement afterwards must not extend or shrink it.
+		editor.handleKey(ch(U'*'));
+		check(editor.isSelected(2) && editor.isSelected(4),
+			"second '*' closes (freezes) block");
+		editor.handleKey(key(xiew::Key::Right));
+		editor.handleKey(key(xiew::Key::Right)); // cursor now 6
+		check(editor.isSelected(2) && editor.isSelected(4) &&
+			!editor.isSelected(5) && !editor.isSelected(6),
+			"closed block stays frozen while cursor moves");
+		// Third '*': clears the closed block (Hiew cycle).
+		editor.handleKey(ch(U'*'));
+		check(!editor.blockActive() && !editor.isSelected(2),
+			"third '*' clears closed block");
+		// Marking started with Shift+Right freezes on '*' too,
+		// and a later Shift+Right reopens it live.
+		editor.setCursorOffset(2);
+		{
+			xiew::KeyEvent sr = key(xiew::Key::Right);
+			sr.shift = true;
+			editor.handleKey(sr);
+			editor.handleKey(sr); // cursor 4, block 2..4
+		}
+		check(editor.isSelected(2) && editor.isSelected(4),
+			"shift+arrow starts marking");
+		editor.handleKey(ch(U'*')); // freeze at 4
+		editor.handleKey(key(xiew::Key::Right)); // cursor 5
+		check(editor.isSelected(4) && !editor.isSelected(5),
+			"shift-started block freezes on '*'");
+		{
+			xiew::KeyEvent sr = key(xiew::Key::Right);
+			sr.shift = true;
+			editor.handleKey(sr); // cursor 6, live again 2..6
+		}
+		check(editor.isSelected(5) && editor.isSelected(6),
+			"shift+arrow reopens frozen block");
+		// Restore a live 2..4 block for the F2 PutBlk flow below.
+		editor.setCursorOffset(2);
+		editor.handleKey(ch(U'*'));
+		editor.handleKey(key(xiew::Key::Right));
+		editor.handleKey(key(xiew::Key::Right));
 		// F2 writes the block.
 		editor.handleKey(key(xiew::Key::F2));
 		check(editor.dialog() == xiew::Dialog::WriteBlock,

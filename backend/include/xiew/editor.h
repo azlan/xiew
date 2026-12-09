@@ -198,8 +198,11 @@ public:
 	bool editorModeReadOnly() const { return !editMode_; }
 	size_t cursorOffset() const { return cursor_; }
 	bool hasSelectionAnchor() const { return static_cast<bool>(anchor_); }
-	// Inclusive [lo, hi] of the current selection anchor..cursor.
+	// Inclusive [lo, hi] of the current block: the frozen
+	// '*' range when closed, else anchor..cursor.
 	std::pair<size_t, size_t> anchorRange() const {
+		if (blockClosed_)
+			return { blockLo_, blockHi_ };
 		if (!anchor_)
 			return { cursor_, cursor_ };
 		return { std::min(*anchor_, cursor_),
@@ -359,7 +362,14 @@ private:
 	void clampCursor();
 	void moveBy(long long delta, const KeyEvent& event);
 	void ensureVisible();
-	void clearSelection() { anchor_.reset(); pendingHex_.clear(); }
+	void clearSelection() {
+		anchor_.reset();
+		blockClosed_ = false;
+		pendingHex_.clear();
+	}
+	// Current block bounds: frozen '*' range when closed,
+	// else live anchor..cursor. False when no block exists.
+	bool selectionBounds(size_t* lo, size_t* hi) const;
 	// Shift-clear helper: plain moves keep a '*' block (Hiew: '*',
 	// move, '*' again). Only an explicit '*' press or mode/search
 	// jumps clear it; ordinary arrows leave the block in place.
@@ -760,7 +770,12 @@ private:
 	std::vector<uint8_t> lastSearch_;
 	std::vector<size_t> history_; // Backspace back-jump stack
 	std::optional<std::vector<uint8_t>> editSnapshot_;
-	size_t blockStart_ = 0; // '*' block anchor (separate from shift anchor)
+	// '*' block state (Hiew cycle: '*' starts live marking from
+	// anchor_, '*' again freezes [blockLo_, blockHi_], '*' a
+	// third time clears). anchor_ stays set while frozen;
+	// shift-extending reopens the live range from anchor_.
+	bool blockClosed_ = false;
+	size_t blockLo_ = 0, blockHi_ = 0;
 
 	std::vector<Instruction> disasmCache_;
 	size_t disasmStartOffset_ = 0; // first byte the cache decodes from

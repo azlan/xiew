@@ -1441,6 +1441,7 @@ bool Editor::switchToBuffer(const std::string& key) {
 	editSnapshot_.reset();
 	undoStack_.clear();
 	anchor_.reset();
+	blockClosed_ = false;
 	pendingHex_.clear();
 	history_.clear();
 	colShift_ = 0;
@@ -1708,6 +1709,7 @@ void Editor::resetAfterOpen() {
 	topInstr_ = 0;
 	asciiFocus_ = false;
 	anchor_.reset();
+	blockClosed_ = false;
 	pendingHex_.clear();
 	colShift_ = 0;
 	editMode_ = false;
@@ -3945,12 +3947,22 @@ std::string Editor::dialogText() const {
 	return "";
 }
 
-bool Editor::isSelected(size_t offset) const {
+bool Editor::selectionBounds(size_t* lo, size_t* hi) const {
+	if (blockClosed_) {
+		*lo = blockLo_;
+		*hi = blockHi_;
+		return true;
+	}
 	if (!anchor_)
 		return false;
-	size_t lo = std::min(*anchor_, cursor_);
-	size_t hi = std::max(*anchor_, cursor_);
-	return offset >= lo && offset <= hi;
+	*lo = std::min(*anchor_, cursor_);
+	*hi = std::max(*anchor_, cursor_);
+	return true;
+}
+
+bool Editor::isSelected(size_t offset) const {
+	size_t lo = 0, hi = 0;
+	return selectionBounds(&lo, &hi) && offset >= lo && offset <= hi;
 }
 
 void Editor::pushHistory(size_t offset) {
@@ -4745,8 +4757,11 @@ void Editor::moveTextRow(int rows, const KeyEvent& event) {
 		return;
 	if (!event.shift)
 		clearSelectionUnlessBlock();
-	if (event.shift && !anchor_)
-		anchor_ = cursor_;
+	if (event.shift) {
+		if (!anchor_)
+			anchor_ = cursor_;
+		blockClosed_ = false; // shift-extending reopens a frozen block
+	}
 	size_t curRow = textRowStartFor(cursor_);
 	size_t col = cursor_ - curRow;
 	size_t target = textRowAdvance(curRow, rows);
@@ -4798,12 +4813,11 @@ bool Editor::loadBlockColorsFromText(const std::string& path) {
 }
 
 void Editor::applyBlockColor(int color) {
-	if (!anchor_) {
+	size_t lo = 0, hi = 0;
+	if (!selectionBounds(&lo, &hi)) {
 		message_ = "Mark a block first";
 		return;
 	}
-	size_t lo = std::min(*anchor_, cursor_);
-	size_t hi = std::max(*anchor_, cursor_);
 	blockColors_.erase(std::remove_if(blockColors_.begin(),
 		blockColors_.end(), [&](const BlockColor& b) {
 			return b.lo <= hi && b.hi >= lo;
@@ -4843,21 +4857,9 @@ std::vector<std::pair<std::string, size_t>> Editor::offsetTableRows() const {
 	return rows;
 }
 
-namespace {
-bool selectionRange(const Editor& /*unused*/, bool hasAnchor,
-	size_t anchor, size_t cursor, size_t* lo, size_t* hi) {
-	if (!hasAnchor)
-		return false;
-	*lo = std::min(anchor, cursor);
-	*hi = std::max(anchor, cursor);
-	return true;
-}
-} // namespace
-
 void Editor::deleteBlock() {
 	size_t lo = 0, hi = 0;
-	if (!selectionRange(*this, anchor_.has_value(),
-		anchor_ ? *anchor_ : 0, cursor_, &lo, &hi)) {
+	if (!selectionBounds(&lo, &hi)) {
 		message_ = "No block marked";
 		return;
 	}
@@ -4873,8 +4875,7 @@ void Editor::deleteBlock() {
 
 void Editor::copyBlock() {
 	size_t lo = 0, hi = 0;
-	if (!selectionRange(*this, anchor_.has_value(),
-		anchor_ ? *anchor_ : 0, cursor_, &lo, &hi)) {
+	if (!selectionBounds(&lo, &hi)) {
 		message_ = "No block marked";
 		return;
 	}
@@ -4893,8 +4894,7 @@ void Editor::copyBlock() {
 
 void Editor::moveBlock() {
 	size_t lo = 0, hi = 0;
-	if (!selectionRange(*this, anchor_.has_value(),
-		anchor_ ? *anchor_ : 0, cursor_, &lo, &hi)) {
+	if (!selectionBounds(&lo, &hi)) {
 		message_ = "No block marked";
 		return;
 	}
@@ -4941,12 +4941,7 @@ void Editor::applyXor(const std::string& input) {
 		return;
 	}
 	size_t lo = cursor_, hi = cursor_;
-	if (anchor_) {
-		lo = std::min(*anchor_, cursor_);
-		hi = std::max(*anchor_, cursor_);
-	} else {
-		hi = cursor_;
-	}
+	selectionBounds(&lo, &hi); // no-op without a block
 	if (doc_.empty())
 		return;
 	UndoEdit undo;
@@ -4997,8 +4992,7 @@ void Editor::applyFill(const std::string& input) {
 		return;
 	}
 	size_t lo = 0, hi = 0;
-	if (!selectionRange(*this, anchor_.has_value(),
-		anchor_ ? *anchor_ : 0, cursor_, &lo, &hi)) {
+	if (!selectionBounds(&lo, &hi)) {
 		message_ = "Mark a block first (Alt+F2 fills it)";
 		return;
 	}
@@ -6174,8 +6168,11 @@ void Editor::moveInstrBy(long long delta, const KeyEvent& event) {
 		return;
 	if (!event.shift)
 		clearSelectionUnlessBlock();
-	else if (!anchor_)
-		anchor_ = cursor_;
+	else {
+		if (!anchor_)
+			anchor_ = cursor_;
+		blockClosed_ = false; // shift-extending reopens a frozen block
+	}
 	// Stepping above the anchor (e.g. Up at the entry point after
 	// F8+F5): Hiew still moves. Re-anchor decoding at the containing
 	// executable section start so earlier instructions become
@@ -6409,8 +6406,11 @@ void Editor::moveBy(long long delta, const KeyEvent& event) {
 		return;
 	if (!event.shift)
 		clearSelectionUnlessBlock();
-	if (event.shift && !anchor_)
-		anchor_ = cursor_;
+	if (event.shift) {
+		if (!anchor_)
+			anchor_ = cursor_;
+		blockClosed_ = false; // shift-extending reopens a frozen block
+	}
 
 	long long target = static_cast<long long>(cursor_) + delta;
 	if (target < 0)
@@ -6434,8 +6434,10 @@ void Editor::setCursorOffset(size_t offset) {
 }
 
 void Editor::setSelectionAnchor(size_t offset) {
-	if (!doc_.empty())
+	if (!doc_.empty()) {
 		anchor_ = std::min(offset, doc_.size() - 1);
+		blockClosed_ = false; // mouse drag starts a live selection
+	}
 }
 
 void Editor::gotoPercent(double fraction) {
@@ -6696,10 +6698,7 @@ bool Editor::writeBlockTo(const std::string& path) {
 	if (path.empty() || doc_.empty())
 		return false;
 	size_t lo = cursor_, hi = cursor_;
-	if (anchor_) {
-		lo = std::min(*anchor_, cursor_);
-		hi = std::max(*anchor_, cursor_);
-	}
+	selectionBounds(&lo, &hi); // no-op without a block
 	std::ofstream out(path, std::ios::binary | std::ios::trunc);
 	if (!out)
 		return false;
@@ -7118,9 +7117,12 @@ void Editor::runSearchMode(const std::string& input, int mode) {
 	}
 	// Search scope (dialog F4): whole file, or the marked block.
 	size_t lo = 0, hi = doc_.size();
-	if (searchBlockScope_ && anchor_) {
-		lo = std::min(*anchor_, cursor_);
-		hi = std::max(*anchor_, cursor_) + 1;
+	if (searchBlockScope_) {
+		size_t blo = 0, bhi = 0;
+		if (selectionBounds(&blo, &bhi)) {
+			lo = blo;
+			hi = bhi + 1;
+		}
 	}
 	// Case-insensitive text search (dialog noCase toggle):
 	// match against a folded copy of document/pattern.
@@ -7232,8 +7234,10 @@ void Editor::runSearchMode(const std::string& input, int mode) {
 	lastFoundOffset_ = *found;
 	// Hiew highlights the whole match in Text view (selection
 	// covers it); in Hex/Code only the cursor cell is boxed.
-	if (mode_ == Mode::Text && foundSpan > 1)
+	if (mode_ == Mode::Text && foundSpan > 1) {
 		anchor_ = *found + foundSpan - 1;
+		blockClosed_ = false;
+	}
 	else
 		clearSelection();
 	centerCursor();
@@ -7554,10 +7558,7 @@ bool Editor::applyCryptProgram() {
 		cmds.push_back(std::move(cmd));
 	}
 	size_t lo = cursor_, hi = cursor_;
-	if (anchor_) {
-		lo = std::min(*anchor_, cursor_);
-		hi = std::max(*anchor_, cursor_);
-	} else {
+	if (!selectionBounds(&lo, &hi)) {
 		hi = std::min(cursor_ + static_cast<size_t>(cryptSize_) - 1,
 			doc_.size() - 1);
 	}
@@ -7642,9 +7643,8 @@ void Editor::traceCryptLine() {
 			cryptIp_ = static_cast<size_t>(cmd.args[0].imm - 1);
 		return;
 	}
-	size_t lo = cursor_;
-	if (anchor_)
-		lo = std::min(*anchor_, cursor_);
+	size_t lo = cursor_, hiTmp = cursor_;
+	selectionBounds(&lo, &hiTmp); // lo = block start if any
 	size_t len = std::min(static_cast<size_t>(cryptSize_),
 		doc_.size() - lo);
 	uint64_t value = 0;
@@ -7738,9 +7738,12 @@ void Editor::applyReplaceAllMode(const std::string& patternInput,
 	}
 
 	size_t lo = 0, hi = doc_.size();
-	if (searchBlockScope_ && anchor_) {
-		lo = std::min(*anchor_, cursor_);
-		hi = std::max(*anchor_, cursor_) + 1;
+	if (searchBlockScope_) {
+		size_t blo = 0, bhi = 0;
+		if (selectionBounds(&blo, &bhi)) {
+			lo = blo;
+			hi = bhi + 1;
+		}
 	}
 	auto matchesAt = [&](size_t pos) {
 		if (searchParity_ >= 0 && pos % 2 != static_cast<size_t>(searchParity_))
@@ -11005,8 +11008,11 @@ void Editor::handleKey(const KeyEvent& event) {
 	if (event.ctrl && event.key == Key::Home) {
 		if (!event.shift)
 			clearSelectionUnlessBlock();
-		else if (!anchor_)
-			anchor_ = cursor_;
+		else {
+			if (!anchor_)
+				anchor_ = cursor_;
+			blockClosed_ = false;
+		}
 		if (mode_ == Mode::Disasm) {
 			// Re-anchor decoding at the file start so offset 0 is
 			// actually a decodable instruction boundary on screen.
@@ -11021,8 +11027,11 @@ void Editor::handleKey(const KeyEvent& event) {
 	if (event.ctrl && event.key == Key::End) {
 		if (!event.shift)
 			clearSelectionUnlessBlock();
-		else if (!anchor_)
-			anchor_ = cursor_;
+		else {
+			if (!anchor_)
+				anchor_ = cursor_;
+			blockClosed_ = false;
+		}
 		if (mode_ == Mode::Disasm) {
 			// Land on the last instruction start, not the final byte.
 			ensureDisasmCount(SIZE_MAX);
@@ -11057,8 +11066,11 @@ void Editor::handleKey(const KeyEvent& event) {
 		case Key::Home:
 			if (!event.shift)
 				clearSelection();
-			else if (!anchor_)
-				anchor_ = cursor_;
+			else {
+				if (!anchor_)
+					anchor_ = cursor_;
+				blockClosed_ = false;
+			}
 			cursor_ = disasmCache_.empty() ? cursor_
 				: disasmCache_[0].offset;
 			ensureVisible();
@@ -11066,8 +11078,11 @@ void Editor::handleKey(const KeyEvent& event) {
 		case Key::End:
 			if (!event.shift)
 				clearSelection();
-			else if (!anchor_)
-				anchor_ = cursor_;
+			else {
+				if (!anchor_)
+					anchor_ = cursor_;
+				blockClosed_ = false;
+			}
 			ensureDisasmCount(SIZE_MAX);
 			if (!disasmCache_.empty())
 				cursor_ = disasmCache_.back().offset;
@@ -11136,8 +11151,11 @@ void Editor::handleKey(const KeyEvent& event) {
 		moveBy(bpr * std::max(1, visibleRows_), event);
 		return;
 	case Key::Home:
-		if (event.shift && !anchor_)
-			anchor_ = cursor_;
+		if (event.shift) {
+			if (!anchor_)
+				anchor_ = cursor_;
+			blockClosed_ = false;
+		}
 		if (mode_ == Mode::Text)
 			cursor_ = textRowStartFor(cursor_);
 		else
@@ -11148,8 +11166,11 @@ void Editor::handleKey(const KeyEvent& event) {
 		ensureVisible();
 		return;
 	case Key::End: {
-		if (event.shift && !anchor_)
-			anchor_ = cursor_;
+		if (event.shift) {
+			if (!anchor_)
+				anchor_ = cursor_;
+			blockClosed_ = false;
+		}
 		if (mode_ == Mode::Text && textWrap_) {
 			size_t ls = textLineStart(cursor_);
 			size_t ce = textLineContentEnd(ls);
@@ -11272,37 +11293,46 @@ void Editor::handleKey(const KeyEvent& event) {
 			return;
 		}
 		if (event.ch == U'*' && event.ctrl && !event.alt) {
-			// Ctrl+*: extend the block to the whole file.
+			// Ctrl+*: mark the whole file as a closed block.
 			if (!doc_.empty()) {
 				anchor_ = 0;
-				blockStart_ = 0;
 				cursor_ = doc_.size() - 1;
+				blockLo_ = 0;
+				blockHi_ = cursor_;
+				blockClosed_ = true;
 				ensureVisible();
 				message_ = "Block: whole file";
 			}
 			return;
 		}
 		if (event.ch == U'*' && event.alt && !event.ctrl) {
-			// Alt+*: resize the block start to the cursor.
+			// Alt+*: resize the block start to the cursor
+			// (reopens a closed block as live from there).
 			anchor_ = cursor_;
-			blockStart_ = cursor_;
+			blockClosed_ = false;
 			message_ = "Block resized at " + hexOffset(cursor_);
 			return;
 		}
 		if (event.ch == U'*' && !event.ctrl && !event.alt) {
-			// Hiew block mark: press * to start, move, press * again
-			// to close. Uses the same anchor as shift-selection so
-			// rendering and Ctrl+C keep working.
+			// Hiew block-mark cycle (verified vs hiew32):
+			// '*' starts live marking at the cursor, moving
+			// extends it; '*' again freezes the block (cursor
+			// movement no longer changes it); '*' a third
+			// time clears it. Shares anchor_ with
+			// shift-selection, so a shift-started marking
+			// closes the same way.
 			if (!anchor_) {
 				anchor_ = cursor_;
-				blockStart_ = cursor_;
+				blockClosed_ = false;
 				message_ = "Block start at " + hexOffset(cursor_);
-			} else {
+			} else if (!blockClosed_) {
+				blockLo_ = std::min(*anchor_, cursor_);
+				blockHi_ = std::max(*anchor_, cursor_);
+				blockClosed_ = true;
 				message_ = "Block marked";
-				// Second '*' closes in Hiew; keep the selection
-				// visible but remember it is closed so the next
-				// '*' starts a new block.
-				blockStart_ = cursor_;
+			} else {
+				clearSelection();
+				message_ = "Block cleared";
 			}
 			return;
 		}
@@ -11311,17 +11341,21 @@ void Editor::handleKey(const KeyEvent& event) {
 			resyncDisasm();
 			return;
 		}
-		if (event.ch == U'[' && anchor_) {
-			size_t lo = std::min(*anchor_, cursor_);
-			cursor_ = lo;
-			ensureVisible();
-			return;
+		if (event.ch == U'[') {
+			size_t lo = 0, hi = 0;
+			if (selectionBounds(&lo, &hi)) {
+				cursor_ = lo;
+				ensureVisible();
+				return;
+			}
 		}
-		if (event.ch == U']' && anchor_) {
-			size_t hi = std::max(*anchor_, cursor_);
-			cursor_ = hi;
-			ensureVisible();
-			return;
+		if (event.ch == U']') {
+			size_t lo = 0, hi = 0;
+			if (selectionBounds(&lo, &hi)) {
+				cursor_ = hi;
+				ensureVisible();
+				return;
+			}
 		}
 		if (event.ch == U'+' && !event.ctrl && !event.alt && !editMode_) {
 			// Hiew: '+' saves to this view's bookmark stack (max 8).
@@ -11517,10 +11551,7 @@ void Editor::copySelection() {
 		return;
 	size_t lo = cursor_;
 	size_t hi = cursor_;
-	if (anchor_) {
-		lo = std::min(*anchor_, cursor_);
-		hi = std::max(*anchor_, cursor_);
-	}
+	selectionBounds(&lo, &hi); // no-op without a block
 	std::string text;
 	char buffer[4];
 	for (size_t offset = lo; offset <= hi; ++offset) {
