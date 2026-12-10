@@ -1585,7 +1585,20 @@ bool Editor::openOrSwitchToFile(const std::string& path) {
 		closeDialog();
 		return true;
 	}
-	return openFile(path);
+	// Files Ctrl+F9 Sta___: with keep-state on, the next file
+	// opened from Files inherits the current cursor/mode
+	// instead of opening fresh at the top.
+	bool keepState = filesKeepState_ && !currentBufferKey_.empty();
+	size_t prevCursor = cursor_;
+	Mode prevMode = mode_;
+	if (!openFile(path))
+		return false;
+	if (keepState && !doc_.empty()) {
+		setMode(prevMode);
+		cursor_ = std::min(prevCursor, doc_.size() - 1);
+		ensureVisible();
+	}
+	return true;
 }
 
 void Editor::leaveCurrentBuffer() {
@@ -6513,6 +6526,29 @@ bool Editor::takeBeepRequest() {
 	return requested;
 }
 
+void Editor::pasteIntoPrompt(const std::string& text) {
+	if (dialog_ == Dialog::None || dialogPrompt().empty())
+		return;
+	std::string clean;
+	for (size_t i = 0; i < text.size(); ++i) {
+		unsigned char u = static_cast<unsigned char>(text[i]);
+		if (u == '\r' || u == '\n' || u == '\t') {
+			clean += ' ';
+			if (u == '\r' && i + 1 < text.size() &&
+				text[i + 1] == '\n')
+				++i; // CRLF counts as one space
+		} else if (u >= 0x20 && u != 0x7F) {
+			clean += text[i];
+		}
+	}
+	if (clean.empty())
+		return;
+	if (promptCursor_ > dialogInput_.size())
+		promptCursor_ = dialogInput_.size();
+	dialogInput_.insert(promptCursor_, clean);
+	promptCursor_ += clean.size();
+}
+
 std::vector<LineView> Editor::visibleLines() {
 	std::vector<LineView> lines;
 	if (doc_.empty() || visibleRows_ <= 0)
@@ -7851,6 +7887,7 @@ void Editor::saveOrPrompt() {
 void Editor::openDialog(Dialog kind, const std::string& initial) {
 	dialog_ = kind;
 	dialogInput_ = initial;
+	promptCursor_ = dialogInput_.size();
 	if (kind == Dialog::Help)
 		helpIndex_ = 0;
 }
@@ -9796,6 +9833,47 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			return std::nullopt;
 		};
+		// FastKey type-ahead (ImportAll/Export lists):
+		// printable chars jump to the next entry starting
+		// with that letter; '*' repeats the last char.
+		if (event.key == Key::Char && !event.ctrl && !event.alt &&
+			(headerPage_ == 2 || headerPage_ == 3)) {
+			std::vector<std::string> ens;
+			if (headerPage_ == 2) {
+				for (size_t idx : importOrder()) {
+					const ImportInfo& imp =
+						executable_.imports[idx];
+					ens.push_back(importFilterDll_
+						? imp.dll : imp.name);
+				}
+			} else {
+				for (const ExportInfo& ex : visibleExports())
+					ens.push_back(ex.name);
+			}
+			if (!ens.empty()) {
+				char32_t c = event.ch;
+				if (c >= U'A' && c <= U'Z')
+					c = c - U'A' + U'a';
+				if (c == U'*' && lastFastChar_ != 0) {
+					c = lastFastChar_;
+				} else {
+					lastFastChar_ = c;
+				}
+				size_t nn = ens.size();
+				for (size_t step = 1; step <= nn; ++step) {
+					size_t idx =
+						(sectionsDialogIndex_ + step) % nn;
+					std::string nm = lowerAscii(ens[idx]);
+					if (!nm.empty() &&
+						static_cast<char32_t>(
+							static_cast<unsigned char>(nm[0])) == c) {
+						sectionsDialogIndex_ = idx;
+						break;
+					}
+				}
+			}
+			return;
+		}
 		switch (event.key) {
 		case Key::Escape:
 			// Sub-pages pop back to the fields page (Hiew's
@@ -10415,6 +10493,9 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		}
 	}
 	if (dialog_ == Dialog::Files) {
+		// FastKey prefix resets on any non-Char/non-Tab key.
+		if (event.key != Key::Char && event.key != Key::Tab)
+			filesTypePrefix_.clear();
 		// F9 Files dialog keys (Hiew bottom bar): F1 Help,
 		// F2 Hidden, F3 byName, F4 byExt, F5 byTime, F6 Size,
 		// F7 Unsort, F8 Revers, F9 FilHis, F10 Filter. Up/Down
@@ -10666,6 +10747,28 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			return;
 		}
+		case Key::Tab: {
+			// FastKey Tab completion on the typed prefix:
+			// a unique match selects it; multiple matches
+			// narrow the filter to prefix*.
+			if (filesTypePrefix_.empty())
+				return;
+			size_t matches = 0, found = 0;
+			for (size_t i = 0; i < n; ++i) {
+				if (lowerAscii(list[i].name).rfind(
+						filesTypePrefix_, 0) == 0) {
+					++matches;
+					found = i;
+				}
+			}
+			if (matches == 1)
+				filesIndex_ = found;
+			else if (matches > 1) {
+				filesFilter_ = filesTypePrefix_ + "*";
+				filesIndex_ = 0;
+			}
+			return;
+		}
 		case Key::Char: {
 			if (event.ctrl && event.ch == U'\\' && !filesHistoryMode_) {
 				loadFilesDir("/");
@@ -10674,11 +10777,20 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			}
 			// Type-ahead: jump to the next entry starting with
 			// the typed character (wrapping, so repeats cycle).
+			// '*' repeats the last quick-search character.
 			if (event.ctrl || event.alt || n == 0)
 				return;
 			char32_t c = event.ch;
 			if (c >= U'A' && c <= U'Z')
 				c = c - U'A' + U'a';
+			if (c == U'*' && lastFastChar_ != 0) {
+				c = lastFastChar_;
+			} else {
+				lastFastChar_ = c;
+				if (c >= 0x20 && c < 0x80)
+					filesTypePrefix_ +=
+						static_cast<char>(c);
+			}
 			for (size_t step = 1; step <= n; ++step) {
 				size_t idx = (filesIndex_ + step) % n;
 				std::string name = lowerAscii(list[idx].name);
@@ -11601,9 +11713,14 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		else
 			gotoHistoryIndex_ = gotoHistory_.size() - 1;
 		dialogInput_ = gotoHistory_[gotoHistoryIndex_];
+		promptCursor_ = dialogInput_.size();
 		return;
 	}
 
+	// Clamp after wholesale input replacements (field toggles,
+	// goto history): the prompt cursor follows at most the end.
+	if (promptCursor_ > dialogInput_.size())
+		promptCursor_ = dialogInput_.size();
 	switch (event.key) {
 	case Key::Escape:
 		if (dialog_ == Dialog::SaveAs)
@@ -11618,25 +11735,62 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		// both forms in one field, so Tab is a no-op that simply
 		// consumes the key instead of cycling focus.
 		return;
+	case Key::Left:
+		// StringEdit: move the prompt cursor one codepoint left.
+		if (promptCursor_ > 0) {
+			size_t i = promptCursor_ - 1;
+			while (i > 0 &&
+				(static_cast<uint8_t>(dialogInput_[i]) & 0xC0) == 0x80)
+				--i;
+			promptCursor_ = i;
+		}
+		return;
+	case Key::Right:
+		if (promptCursor_ < dialogInput_.size()) {
+			size_t i = promptCursor_ + 1;
+			while (i < dialogInput_.size() &&
+				(static_cast<uint8_t>(dialogInput_[i]) & 0xC0) == 0x80)
+				++i;
+			promptCursor_ = i;
+		}
+		return;
+	case Key::Home:
+		promptCursor_ = 0;
+		return;
+	case Key::End:
+		if (event.ctrl) {
+			// StringEdit: Ctrl+End truncates at the cursor.
+			dialogInput_.resize(promptCursor_);
+		} else {
+			promptCursor_ = dialogInput_.size();
+		}
+		return;
+	case Key::Insert:
+		// StringEdit: toggle insert/overstrike in the prompt.
+		promptInsert_ = !promptInsert_;
+		return;
 	case Key::PageUp:
 		// StringEdit: PgUp clears the prompt line.
 		dialogInput_.clear();
+		promptCursor_ = 0;
 		asmReplaceAll_ = false;
 		return;
 	case Key::Backspace:
 		if (asmReplaceAll_ && (dialog_ == Dialog::ValueEdit ||
 			dialog_ == Dialog::Base)) {
 			dialogInput_.clear();
+			promptCursor_ = 0;
 			asmReplaceAll_ = false;
 			return;
 		}
-		if (!dialogInput_.empty()) {
-			// Pop one UTF-8 codepoint (lead + continuations).
-			size_t i = dialogInput_.size() - 1;
+		if (promptCursor_ > 0) {
+			// Erase the codepoint ending at the cursor.
+			size_t i = promptCursor_ - 1;
 			while (i > 0 &&
 				(static_cast<uint8_t>(dialogInput_[i]) & 0xC0) == 0x80)
 				--i;
-			dialogInput_.resize(i);
+			dialogInput_.erase(i, promptCursor_ - i);
+			promptCursor_ = i;
 		}
 		return;
 	case Key::Char: {
@@ -11649,7 +11803,22 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		if (asmReplaceAll_ && (dialog_ == Dialog::ValueEdit ||
 			dialog_ == Dialog::Base)) {
 			dialogInput_.clear();
+			promptCursor_ = 0;
 			asmReplaceAll_ = false;
+		}
+		// StringEdit: Alt+X truncates the line at the cursor.
+		if (event.alt && (cp == U'x' || cp == U'X')) {
+			dialogInput_.resize(promptCursor_);
+			return;
+		}
+		// Search dialog Alt+?: insert the any-byte wildcard
+		// "??" at the cursor (single '?' is a nibble wildcard).
+		if (event.alt && cp == U'?' &&
+			(dialog_ == Dialog::Search ||
+				dialog_ == Dialog::Replace)) {
+			dialogInput_.insert(promptCursor_, "??");
+			promptCursor_ += 2;
+			return;
 		}
 		// Hiew goto prompt silently filters its charset:
 		// hex digits, h/t/o/i suffixes, x, '.', '+', '-'.
@@ -11673,29 +11842,35 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				&& c != ' ' && c != '?')
 				return;
 		}
+		std::string enc;
 		if (cp < 0x80) {
-			dialogInput_.push_back(static_cast<char>(cp));
+			enc += static_cast<char>(cp);
 		} else if (cp < 0x800) {
-			dialogInput_.push_back(
-				static_cast<char>(0xC0 | (cp >> 6)));
-			dialogInput_.push_back(
-				static_cast<char>(0x80 | (cp & 0x3F)));
+			enc += static_cast<char>(0xC0 | (cp >> 6));
+			enc += static_cast<char>(0x80 | (cp & 0x3F));
 		} else if (cp < 0x10000) {
-			dialogInput_.push_back(
-				static_cast<char>(0xE0 | (cp >> 12)));
-			dialogInput_.push_back(
-				static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-			dialogInput_.push_back(
-				static_cast<char>(0x80 | (cp & 0x3F)));
+			enc += static_cast<char>(0xE0 | (cp >> 12));
+			enc += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+			enc += static_cast<char>(0x80 | (cp & 0x3F));
 		} else {
-			dialogInput_.push_back(
-				static_cast<char>(0xF0 | (cp >> 18)));
-			dialogInput_.push_back(
-				static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-			dialogInput_.push_back(
-				static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-			dialogInput_.push_back(
-				static_cast<char>(0x80 | (cp & 0x3F)));
+			enc += static_cast<char>(0xF0 | (cp >> 18));
+			enc += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+			enc += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+			enc += static_cast<char>(0x80 | (cp & 0x3F));
+		}
+		if (promptInsert_ ||
+			promptCursor_ >= dialogInput_.size()) {
+			dialogInput_.insert(promptCursor_, enc);
+			promptCursor_ += enc.size();
+		} else {
+			// Overstrike: replace the codepoint at the cursor.
+			size_t end = promptCursor_ + 1;
+			while (end < dialogInput_.size() &&
+				(static_cast<uint8_t>(dialogInput_[end]) & 0xC0) == 0x80)
+				++end;
+			dialogInput_.replace(promptCursor_,
+				end - promptCursor_, enc);
+			promptCursor_ += enc.size();
 		}
 		return;
 	}

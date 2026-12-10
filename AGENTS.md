@@ -339,8 +339,9 @@ Sources. The core trait: **read mode is the default**; nothing edits
 until F3. Stray keystrokes must never corrupt bytes.
 
 - F-key bars are **exact Hiew 8.x** (verified against hiewdocs demo
-  frames): read Hex/Text `1Help 2PutBlk 3Edit 4Mode 5Goto 6DatRef
-  7Search 8Header 9Files 10Quit 11Hem 12Names`; read Code is the same
+  frames): read Hex `1Help 2PutBlk 3Edit 4Mode 5Goto 6DatRef
+  7Search 8Header 9Files 10Quit 11Hem 12Names`; read Text differs
+  (`2Wrap`, `6LnFeed`, `8Table`); read Code is the same as Hex
   with `6Refer`; edit mode is a different bar — `1Help 2Asm` (code
   only, blank in Hex/Text) `3Undo 4Byte 5Word 6Dword 7Crypt 8Xor
   9Update 10Trunc`. `mainKeyBar()` encodes them and `handleKey`
@@ -349,8 +350,8 @@ until F3. Stray keystrokes must never corrupt bytes.
 - `F3` enters edit mode (snapshot taken, also in Disasm view for
   opcode-hex editing). In edit mode `F3` = Undo last edit, `Esc`
   discards to the snapshot, `F9` Update saves and leaves. `Tab` in
-  edit mode switches hex↔ASCII focus (code: hex↔assembler — focus
-  state only, no assembler). `Backspace` in edit mode steps back a
+  edit mode switches hex↔ASCII focus (code: hex↔assembler focus;
+  Enter/F2 or typing in asm focus opens the Assembler dialog). `Backspace` in edit mode steps back a
   byte / cancels half-typed hex; in read mode it pops the separate
   back-jump history stack.
 - `Enter` in read mode cycles Hex → Disasm → Text. Plain `F4` is a
@@ -377,8 +378,8 @@ until F3. Stray keystrokes must never corrupt bytes.
   `Shift+F2` Delete block), `F3` Edit (`Shift+F3` Insert zero bytes),
   `F5` Goto (`Shift+F5` Copy block), `F6` DatRef/Refer
   (`Ctrl+F6` next, `Shift+F6` Move block), `F7` Search (`Shift+F7` /
-  `Ctrl+Enter` repeat, `Alt+F7` direction), `F8` Headers (only for
-  ELF/PE), `F9` Files (`Shift+F9` offsets table, `Shift+F10` follow
+  `Ctrl+Enter` repeat, `Alt+F7` direction), `F8` Headers (ELF/PE/MZ/
+  NE/LE/LX/NLM/Mach-O), `F9` Files (`Shift+F9` offsets table, `Shift+F10` follow
   offset at cursor), `F10`
   Quit, `Ctrl+C` copy block as hex. Modified variants must dispatch
   to their own actions — never fall through to the plain-F-key action.
@@ -393,10 +394,13 @@ until F3. Stray keystrokes must never corrupt bytes.
   `+n`/`-n` relative, `.VA` virtual address; a plain number mapping
   as a VA in an executable jumps by VA. `PgDn` in the dialog cycles
   the entry history (stored inputs, newest first).
-- `F7` search accepts a hex pattern (`DE AD`, `?` = nibble wildcard)
-  *or* plain text (`xiew`, with `?`/`*`/`{ABC}`/`{!ABC}` wildcards)
-  in the single field — hex tried first, other input is raw bytes;
-  `Tab` inside is a consumed no-op. Dialog keys: `F2` direction,
+- `F7` search opens the dual ASCII/Hex-field panel (`Tab`/`Up`/
+  `Down` switch fields, converting the pattern; `[Forward][File]
+  [Case][Even]` prompt toggles): the Hex field forces hex nibbles
+  (`?` = nibble wildcard, `Alt+?` inserts the any-byte wildcard
+  `??`), the ASCII field searches text (`?`/`*`/`{ABC}`/`{!ABC}`
+  wildcards). Internal repeats (mode -1) sniff hex first, then
+  wildcards, then raw text. Dialog keys: `F2` direction,
   `F4` scope (file/block), `F5` GoLast, `F6` UTF-16 even/odd parity,
   `F7` assembler instruction search (decode-and-compare per offset).
   Direction/scope/parity state persists and shows in the prompt.
@@ -500,7 +504,19 @@ until F3. Stray keystrokes must never corrupt bytes.
   ctrl bit 16 -> `MouseEvent::ctrl`, Win32 `MK_CONTROL`,
   Wayland polled modifiers); plain `F10` quit touches the
   file mtime when unmodified (saving timestamp), `Esc` quit
-  does not;
+  does not; prompt (StringEdit) cursor editing in the generic
+  prompt handler — Left/Right/Home/End move `promptCursor_`,
+  `Insert` toggles insert/overstrike, `Ctrl+End`/`Alt+X`
+  truncate at cursor, `PgUp` clears, `pasteIntoPrompt()`
+  inserts clipboard text (Win32 Shift+Ins reads the OS
+  clipboard; terminal bracketed paste arrives as chars);
+  FastKey in Files/Imports/Exports — type-ahead char jump,
+  `*` repeats the last quick-search char, Files `Tab`
+  completes the typed prefix (unique selects, multiple sets
+  the `prefix*` filter); Files `Ctrl+F9` Sta___ is now
+  functional: with keep-state on, opening a *new* file from
+  Files inherits the previous cursor/mode (existing buffers
+  switch as usual);
   screen shifts `Ctrl+PgDn`/`Ctrl+PgUp` (±1 line) and
   `Ctrl+Right`/`Ctrl+Left` (Hex/Text horizontal shift with cursor,
   Code opcode-column pad). Multi-file buffers: every opened file is
@@ -559,8 +575,9 @@ until F3. Stray keystrokes must never corrupt bytes.
   only (absolute `0x…` operands).
 - Arch (x86 vs x86-64) comes from the parsed executable; raw files
   keep the previous mode, overridable with Ctrl+F1 (16/32/64). F3
-  edit works in disasm view for opcode-hex bytes (assembler text
-  entry does not exist yet).
+  edit works in disasm view for opcode-hex bytes; Enter/F2 (or
+  typing in asm focus) opens the Assembler dialog (subset
+  encoder, Capstone-decode-validated).
 - Disassembler machines (Shift+F1 toggles x86<->ARM, Ctrl+F1 cycles
   x86 size 16/32/64 and toggles Thumb in ARM; Hiew's four top-bar
   modes are 16/32/64/a32): x86 (16/32/64), ARM (A32/Thumb), ARM64

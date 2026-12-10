@@ -1180,9 +1180,11 @@ void drawDialog(App& app, cairo_t* cr) {
 	} else {
 		drawText(cr, boxX + 10, inputY, input, 1, 1, 0);
 	}
-	// Block cursor after the input text.
+	// Block cursor at the prompt cursor position.
+	std::string cursorPrefix = input.substr(0,
+		std::min(app.editor.promptCursor(), input.size()));
 	cairo_text_extents_t extents;
-	cairo_text_extents(cr, input.c_str(), &extents);
+	cairo_text_extents(cr, cursorPrefix.c_str(), &extents);
 	double cursorX = boxX + (isGrey ? 14 : 10) + extents.x_advance;
 	fillRect(cr, cursorX, inputY - kFontSize + 2, app.cellW,
 		kRowH - 4, 1, 1, 0);

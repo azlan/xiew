@@ -1197,6 +1197,8 @@ void drawDialog(App& app, Frame& fr) {
 	fr.drawAt(promptRow, boxX + 1, panelStyle,
 		app.editor.dialogPrompt(), boxX + boxW - 1);
 	std::string input = app.editor.dialogInput();
+	size_t promptCursor = std::min(app.editor.promptCursor(),
+		input.size());
 	if (isGrey) {
 		// Grey panels: full-width blue input field.
 		fr.drawAt(inputRow, boxX + 1, Style{ 97, 44 },
@@ -1207,9 +1209,18 @@ void drawDialog(App& app, Frame& fr) {
 	fr.drawAt(inputRow, boxX + 1,
 		isGrey ? Style{ 97, 44 } : Style{ 93, panelStyle.bg }, input,
 		boxX + boxW - 1);
-	int inputW = strWidth(input);
-	if (boxX + 1 + inputW < boxX + boxW - 1) {
-		fr.drawAt(inputRow, boxX + 1 + inputW, Style{ 30, 43 }, " ",
+	int cursorW = strWidth(input.substr(0, promptCursor));
+	if (promptCursor < input.size()) {
+		// Block cursor over the char at the prompt cursor.
+		size_t end = promptCursor + 1;
+		while (end < input.size() &&
+			(static_cast<uint8_t>(input[end]) & 0xC0) == 0x80)
+			++end;
+		fr.drawAt(inputRow, boxX + 1 + cursorW, Style{ 30, 43 },
+			input.substr(promptCursor, end - promptCursor),
+			boxX + boxW);
+	} else if (boxX + 1 + cursorW < boxX + boxW - 1) {
+		fr.drawAt(inputRow, boxX + 1 + cursorW, Style{ 30, 43 }, " ",
 			boxX + boxW);
 	}
 }

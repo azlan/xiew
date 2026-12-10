@@ -314,6 +314,13 @@ public:
 	std::string dialogTitle() const;
 	std::string dialogPrompt() const;
 	const std::string& dialogInput() const { return dialogInput_; }
+	// Prompt-line cursor (byte index into dialogInput_) and
+	// insert/overstrike mode (StringEdit Insert key).
+	size_t promptCursor() const { return promptCursor_; }
+	bool promptInsert() const { return promptInsert_; }
+	// Shift+Ins paste: insert clipboard text at the prompt
+	// cursor (no-op without an active prompt dialog).
+	void pasteIntoPrompt(const std::string& text);
 	std::string dialogText() const; // body for Message/Help dialogs
 	std::vector<std::string> helpLines() const; // F1 help by mode/edit state
 	// F-key bar labels for the current dialog (empty outside F8).
@@ -738,6 +745,8 @@ private:
 
 	Dialog dialog_ = Dialog::None;
 	std::string dialogInput_;
+	size_t promptCursor_ = 0; // byte index into dialogInput_
+	bool promptInsert_ = true; // StringEdit insert mode
 	size_t sectionsDialogIndex_ = 0; // selection in the Sections dialog
 	int headerPage_ = 0; // F8 dialog: 0 fields, 1 sections (F6), 2 imports (F7)
 	int64_t baseOffset_ = 0; // Ctrl+F5 Basing constant
@@ -799,6 +808,8 @@ private:
 	int blockColorDialogIndex_ = 0; // Alt+M colour selection
 	std::vector<std::string> storedDirs_ = { "", "", "", "" }; // FileList Ctrl+F1..F8
 	bool filesKeepState_ = false; // FileList Ctrl+F9 Sta___ toggle (state kept)
+	char32_t lastFastChar_ = 0; // FastKey quick-search repeat ('*')
+	std::string filesTypePrefix_; // FastKey Tab-completion prefix (Files)
 	size_t namesIndex_ = 0; // Names window selection
 	int namesSort_ = 0; // 0 local offset, 1 global VA, 2 by name
 	bool namesShowComments_ = true; // Names window F2

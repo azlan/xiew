@@ -3923,6 +3923,107 @@ int main(int argc, char** argv) {
 			fs::file_time_type::clock::now(), ec);
 	}
 
+	// Prompt cursor editing, Alt+? wildcard, FastKey, Sta___.
+	{
+		xiew::Editor pf;
+		pf.setViewport(16, 24);
+		check(pf.openFile(samplePath + ".exe"),
+			"open PE for prompt cursor tests");
+		pf.handleKey(key(xiew::Key::F5)); // Goto prompt
+		pf.handleKey(ch(U'1'));
+		pf.handleKey(ch(U'0'));
+		check(pf.dialogInput() == "10" && pf.promptCursor() == 2,
+			"prompt typing appends, cursor at end");
+		pf.handleKey(key(xiew::Key::Left));
+		pf.handleKey(ch(U'5'));
+		check(pf.dialogInput() == "150" && pf.promptCursor() == 2,
+			"prompt insert at cursor");
+		pf.handleKey(key(xiew::Key::Insert)); // overstrike
+		check(!pf.promptInsert(), "prompt Insert toggles overstrike");
+		pf.handleKey(ch(U'9'));
+		check(pf.dialogInput() == "159" && pf.promptCursor() == 3,
+			"prompt overstrike replaces char at cursor");
+		pf.handleKey(key(xiew::Key::Insert)); // back to insert
+		pf.handleKey(key(xiew::Key::Home));
+		xiew::KeyEvent altX = ch(U'x');
+		altX.alt = true;
+		pf.handleKey(altX);
+		check(pf.dialogInput().empty(),
+			"Alt+X truncates prompt at cursor");
+		pf.pasteIntoPrompt("a\r\nb\tc");
+		check(pf.dialogInput() == "a b c" && pf.promptCursor() == 5,
+			"pasteIntoPrompt inserts sanitized text at cursor");
+		pf.handleKey(key(xiew::Key::Escape));
+		// Alt+? inserts the any-byte wildcard in Search.
+		pf.setCursorOffset(5);
+		pf.handleKey(key(xiew::Key::F7));
+		xiew::KeyEvent altQ = ch(U'?');
+		altQ.alt = true;
+		pf.handleKey(altQ);
+		check(pf.dialogInput() == "??",
+			"Alt+? inserts any-byte wildcard ??");
+		pf.handleKey(key(xiew::Key::Enter));
+		check(pf.cursorOffset() == 6,
+			"search ?? matches any byte at cursor+1");
+		// FastKey + keep-state in a controlled directory.
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		fs::path savedCwd = fs::current_path(ec);
+		fs::path root = fs::path(samplePath).parent_path();
+		if (root.empty())
+			root = ".";
+		fs::path dir = root / "xiew_fastkey_test";
+		fs::remove_all(dir, ec);
+		fs::create_directories(dir, ec);
+		writeBytes((dir / "f1.bin").string(),
+			std::vector<uint8_t>(100, 'A'));
+		writeBytes((dir / "f2.bin").string(),
+			std::vector<uint8_t>(20, 'B'));
+		writeBytes((dir / "f3.bin").string(),
+			std::vector<uint8_t>(20, 'C'));
+		xiew::Editor fk;
+		fk.setViewport(16, 24);
+		check(fk.openFile((dir / "f1.bin").string()),
+			"open f1 for FastKey");
+		fs::current_path(dir, ec);
+		fk.setCursorOffset(7);
+		fk.handleKey(key(xiew::Key::F9)); // Files dialog (cwd)
+		xiew::KeyEvent cf9 = key(xiew::Key::F9);
+		cf9.ctrl = true;
+		fk.handleKey(cf9); // Sta___ on
+		fk.handleKey(key(xiew::Key::Down));
+		fk.handleKey(key(xiew::Key::Down)); // -> f2.bin
+		fk.handleKey(key(xiew::Key::Enter));
+		check(fk.cursorOffset() == 7,
+			"keep-state on: new file inherits cursor");
+		// Tab completion on typed prefix "f2" selects f2.bin.
+		fk.handleKey(key(xiew::Key::F9));
+		fk.handleKey(ch(U'f'));
+		fk.handleKey(ch(U'2'));
+		fk.handleKey(key(xiew::Key::Tab));
+		{
+			auto lst = fk.fileList();
+			size_t si = fk.filesSelectedIndex();
+			check(si < lst.size() &&
+				lst[si].name.find("f2") != std::string::npos,
+				"FastKey Tab completes typed prefix");
+		}
+		// '*' repeats the last quick-search char ('2' typed
+		// last -> no match far away; type 'f' then '*').
+		fk.handleKey(ch(U'f')); // jump to next f-file after f2
+		fk.handleKey(ch(U'*')); // repeat 'f' -> wraps to f1
+		{
+			auto lst = fk.fileList();
+			size_t si = fk.filesSelectedIndex();
+			check(si < lst.size() &&
+				lst[si].name.find("f1") != std::string::npos,
+				"FastKey * repeats last search char");
+		}
+		fk.handleKey(key(xiew::Key::Escape));
+		fs::current_path(savedCwd, ec);
+		fs::remove_all(dir, ec);
+	}
+
 	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,
 	// .cmarkers persistence, cleared by a resizing block op.
 	{

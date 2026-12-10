@@ -1482,7 +1482,8 @@ void drawDialog(App& app, HDC dc) {
 		drawText(dc, boxX + spx(10), inputY, input, RGB(255, 255, 0));
 	}
 	float cursorX = boxX + spx(isGrey ? 14 : 10) +
-		textWidth(dc, input);
+		textWidth(dc, input.substr(0,
+			std::min(app.editor.promptCursor(), input.size())));
 	fillRect(dc, static_cast<int>(cursorX),
 		inputY - g_app.fontHeight + spx(2),
 		static_cast<int>(app.cellW), rowH - spx(6), RGB(255, 255, 0));
@@ -1690,6 +1691,8 @@ bool pointerToOffset(App& app, int x, int y, size_t* offset, bool* ascii,
 	return true;
 }
 
+std::string wideToUtf8(const wchar_t* s); // defined below wndProc
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 	LPARAM lParam) {
 	App& app = g_app;
@@ -1769,6 +1772,29 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		return 0;
 	case WM_KEYDOWN:
 	case WM_SYSKEYDOWN: {
+		if (wParam == VK_INSERT &&
+			(GetKeyState(VK_SHIFT) & 0x8000)) {
+			// Shift+Ins: paste clipboard text into the
+			// prompt at its cursor (StringEdit).
+			noteActivity(app);
+			if (OpenClipboard(hwnd)) {
+				HGLOBAL mem = GetClipboardData(
+					CF_UNICODETEXT);
+				if (mem) {
+					const wchar_t* wide =
+						static_cast<const wchar_t*>(
+							GlobalLock(mem));
+					if (wide) {
+						app.editor.pasteIntoPrompt(
+							wideToUtf8(wide));
+						GlobalUnlock(mem);
+					}
+				}
+				CloseClipboard();
+			}
+			finishEvent(app);
+			return 0;
+		}
 		auto ev = translateKeyDown(wParam, lParam, msg == WM_SYSKEYDOWN);
 		if (ev)
 			handleKeyEvent(app, *ev);
