@@ -6,6 +6,11 @@
 # The runner must carry the label "xiew-builder" (see README/setup
 # notes) and have the build dependencies preinstalled (they are not
 # installed per-run: this is a dedicated self-hosted machine).
+#
+# Capstone libraries are cached in ~/xiew-capstone-cache/<version>/
+# <target>/ on the runner (home dirs persist across jobs, unlike
+# $RUNNER_TEMP and the checkout workspace). Bump the version
+# segment when the Capstone version or build flags below change.
 name: build
 
 on:
@@ -34,24 +39,31 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
 
-      - name: Build Capstone shared library (for disassembly tests)
+      - name: Capstone shared library (cached, for disassembly tests)
         run: |
-          git clone --depth 1 --branch 5.0.6 \
-            https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
-          cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-            -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
-            -DCAPSTONE_ARM64_SUPPORT=ON \
-            -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
-            -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
-            -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
-            -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
-            -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
-            -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
-            -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
-            -DCAPSTONE_XCORE_SUPPORT=OFF
-          cmake --build "$RUNNER_TEMP/capstone-build" --parallel
-          cp "$RUNNER_TEMP/capstone-build"/libcapstone.so* build/
+          CACHE="$HOME/xiew-capstone-cache/5.0.6/linux-x64"
+          mkdir -p "$CACHE"
+          if [ ! -f "$CACHE/libcapstone.so.5" ]; then
+            git clone --depth 1 --branch 5.0.6 \
+              https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
+            cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+              -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
+              -DCAPSTONE_ARM64_SUPPORT=ON \
+              -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
+              -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
+              -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
+              -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
+              -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
+              -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
+              -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
+              -DCAPSTONE_XCORE_SUPPORT=OFF
+            cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+            cp "$RUNNER_TEMP/capstone-build"/libcapstone.so* "$CACHE"/
+          else
+            echo "Capstone cache hit: $CACHE"
+          fi
+          cp "$CACHE"/libcapstone.so* build/
 
       - name: Test
         run: LD_LIBRARY_PATH="$PWD/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ctest --test-dir build --output-on-failure
@@ -75,24 +87,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build Capstone 5.0.6 DLL (x86 + ARM + ARM64)
+      - name: Capstone 5.0.6 DLL (cached, x86 + ARM + ARM64)
         run: |
-          git clone --depth 1 --branch 5.0.6 \
-            https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
-          cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw-w64-x86_64.cmake" \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-            -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
-            -DCAPSTONE_ARM64_SUPPORT=ON \
-            -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
-            -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
-            -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
-            -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
-            -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
-            -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
-            -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
-            -DCAPSTONE_XCORE_SUPPORT=OFF
-          cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+          CACHE="$HOME/xiew-capstone-cache/5.0.6/mingw-x64"
+          mkdir -p "$CACHE"
+          if [ ! -f "$CACHE/libcapstone.dll" ]; then
+            git clone --depth 1 --branch 5.0.6 \
+              https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
+            cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
+              -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw-w64-x86_64.cmake" \
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+              -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
+              -DCAPSTONE_ARM64_SUPPORT=ON \
+              -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
+              -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
+              -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
+              -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
+              -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
+              -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
+              -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
+              -DCAPSTONE_XCORE_SUPPORT=OFF
+            cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+            cp "$RUNNER_TEMP/capstone-build/libcapstone.dll" "$CACHE"/
+          else
+            echo "Capstone cache hit: $CACHE"
+          fi
 
       - name: Build xiew (MinGW x86_64)
         run: |
@@ -100,7 +119,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build-win --parallel
-          cp "$RUNNER_TEMP/capstone-build/libcapstone.dll" build-win/capstone.dll
+          cp "$HOME/xiew-capstone-cache/5.0.6/mingw-x64/libcapstone.dll" build-win/capstone.dll
           file build-win/xiew.exe
           x86_64-w64-mingw32-objdump -p build-win/xiew.exe | grep -i subsystem
 
@@ -131,24 +150,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build Capstone 5.0.6 DLL (i686)
+      - name: Capstone 5.0.6 DLL (cached, i686)
         run: |
-          git clone --depth 1 --branch 5.0.6 \
-            https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
-          cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw-w64-i686.cmake" \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-            -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
-            -DCAPSTONE_ARM64_SUPPORT=ON \
-            -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
-            -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
-            -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
-            -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
-            -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
-            -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
-            -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
-            -DCAPSTONE_XCORE_SUPPORT=OFF
-          cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+          CACHE="$HOME/xiew-capstone-cache/5.0.6/mingw-i686"
+          mkdir -p "$CACHE"
+          if [ ! -f "$CACHE/libcapstone.dll" ]; then
+            git clone --depth 1 --branch 5.0.6 \
+              https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
+            cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
+              -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw-w64-i686.cmake" \
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+              -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
+              -DCAPSTONE_ARM64_SUPPORT=ON \
+              -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
+              -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
+              -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
+              -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
+              -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
+              -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
+              -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
+              -DCAPSTONE_XCORE_SUPPORT=OFF
+            cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+            cp "$RUNNER_TEMP/capstone-build/libcapstone.dll" "$CACHE"/
+          else
+            echo "Capstone cache hit: $CACHE"
+          fi
 
       - name: Build xiew (MinGW i686)
         run: |
@@ -156,7 +182,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake \
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build-win32 --parallel
-          cp "$RUNNER_TEMP/capstone-build/libcapstone.dll" build-win32/capstone.dll
+          cp "$HOME/xiew-capstone-cache/5.0.6/mingw-i686/libcapstone.dll" build-win32/capstone.dll
           # Header audit only (no 32-bit Wine): expect PE32 + subsystem 5.01.
           file build-win32/xiew.exe
           i686-w64-mingw32-objdump -p build-win32/xiew.exe | grep -i subsystem
