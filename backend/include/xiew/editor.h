@@ -481,7 +481,7 @@ private:
 	struct ByteChange { size_t offset; uint8_t before; uint8_t after; };
 	struct UndoEdit {
 		std::vector<ByteChange> changes;
-		std::optional<std::vector<uint8_t>> priorData; // truncate restore
+		std::optional<DocumentSnapshot> priorData; // truncate restore
 		size_t cursor = 0;
 	};
 	void recordUndo(UndoEdit edit) { undoStack_.push_back(std::move(edit)); }
@@ -638,6 +638,9 @@ private:
 	void ensureDisasmUpTo(size_t offset);
 	void ensureDisasmCount(size_t count);
 	void decodeNext(size_t offset);
+	// Decode one instruction at offset from a small windowed
+	// read (paged-safe; no contiguous document required).
+	Instruction decodeAtOffset(size_t offset, uint64_t addr) const;
 	size_t instrIndexForOffset(size_t offset);
 	void ensureDisasmVisible();
 	void moveInstrBy(long long delta, const KeyEvent& event);
@@ -861,7 +864,7 @@ private:
 	// last search (F7 reopens the dialog prefilled with it)
 	std::vector<uint8_t> lastSearch_;
 	std::vector<size_t> history_; // Backspace back-jump stack
-	std::optional<std::vector<uint8_t>> editSnapshot_;
+	std::optional<DocumentSnapshot> editSnapshot_;
 	// '*' block state (Hiew cycle: '*' starts live marking from
 	// anchor_, '*' again freezes [blockLo_, blockHi_], '*' a
 	// third time clears). anchor_ stays set while frozen;

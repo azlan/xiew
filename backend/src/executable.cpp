@@ -15,7 +15,7 @@ namespace {
 
 // --- endian-aware readers (return 0 when out of range) -------------------
 
-uint16_t read16(const std::vector<uint8_t>& d, size_t off, bool little) {
+uint16_t read16(const ByteReader& d, size_t off, bool little) {
 	if (off + 2 > d.size())
 		return 0;
 	if (little)
@@ -25,7 +25,7 @@ uint16_t read16(const std::vector<uint8_t>& d, size_t off, bool little) {
 		d[off + 1]);
 }
 
-uint32_t read32(const std::vector<uint8_t>& d, size_t off, bool little) {
+uint32_t read32(const ByteReader& d, size_t off, bool little) {
 	if (off + 4 > d.size())
 		return 0;
 	uint32_t v = 0;
@@ -39,7 +39,7 @@ uint32_t read32(const std::vector<uint8_t>& d, size_t off, bool little) {
 	return v;
 }
 
-uint64_t read64(const std::vector<uint8_t>& d, size_t off, bool little) {
+uint64_t read64(const ByteReader& d, size_t off, bool little) {
 	if (off + 8 > d.size())
 		return 0;
 	uint64_t v = 0;
@@ -53,7 +53,7 @@ uint64_t read64(const std::vector<uint8_t>& d, size_t off, bool little) {
 	return v;
 }
 
-bool rangeOk(const std::vector<uint8_t>& d, size_t off, size_t len) {
+bool rangeOk(const ByteReader& d, size_t off, size_t len) {
 	return off <= d.size() && len <= d.size() - off;
 }
 
@@ -125,7 +125,7 @@ std::string subsystemName(uint16_t subsystem) {
 	}
 }
 
-std::string fixedString(const std::vector<uint8_t>& d, size_t off,
+std::string fixedString(const ByteReader& d, size_t off,
 	size_t maxLen) {
 	std::string out;
 	for (size_t i = 0; i < maxLen && off + i < d.size(); ++i) {
@@ -139,7 +139,7 @@ std::string fixedString(const std::vector<uint8_t>& d, size_t off,
 }
 
 // Length-prefixed (Pascal) string at off, capped at maxLen chars.
-std::string pascalAt(const std::vector<uint8_t>& d, size_t off,
+std::string pascalAt(const ByteReader& d, size_t off,
 	size_t maxLen) {
 	if (off >= d.size())
 		return std::string();
@@ -161,7 +161,7 @@ bool nameOffValid(size_t strSize, uint32_t nameOff) {
 	return nameOff < strSize;
 }
 
-ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
+ExecutableInfo parseElf(const ByteReader& d) {
 	ExecutableInfo info;
 	info.format = ExecutableFormat::Elf;
 	// e_ident: 0x7f 'E' 'L' 'F'
@@ -571,7 +571,7 @@ ExecutableInfo parseElf(const std::vector<uint8_t>& d) {
 
 // --- DOS MZ --------------------------------------------------------------
 
-ExecutableInfo parseMz(const std::vector<uint8_t>& d) {
+ExecutableInfo parseMz(const ByteReader& d) {
 	ExecutableInfo info;
 	info.format = ExecutableFormat::Mz;
 	info.isLittleEndian = true;
@@ -635,7 +635,7 @@ ExecutableInfo parseMz(const std::vector<uint8_t>& d) {
 
 // --- Mach-O --------------------------------------------------------------
 
-ExecutableInfo parseMachO(const std::vector<uint8_t>& d) {
+ExecutableInfo parseMachO(const ByteReader& d) {
 	ExecutableInfo info;
 	info.format = ExecutableFormat::MachO;
 	// Fat binaries: record the arch count and stop (single-arch only).
@@ -742,7 +742,7 @@ ExecutableInfo parseMachO(const std::vector<uint8_t>& d) {
 
 // --- PE/COFF -------------------------------------------------------------
 
-ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
+ExecutableInfo parsePe(const ByteReader& d, size_t coffOff) {
 	ExecutableInfo info;
 	info.format = ExecutableFormat::Pecoff;
 	// COFF header at coffOff: Machine(2) NumSec(2) TimeDate(4) SymTab(4)
@@ -1840,7 +1840,7 @@ ExecutableInfo parsePe(const std::vector<uint8_t>& d, size_t coffOff) {
 // Sections are reported MZ-style (VA == file offset) so the
 // editor's offset<->address mapping and entry jump work as for MZ.
 
-ExecutableInfo parseNe(const std::vector<uint8_t>& d, size_t peOff) {
+ExecutableInfo parseNe(const ByteReader& d, size_t peOff) {
 	ExecutableInfo info;
 	info.format = ExecutableFormat::Ne;
 	info.isLittleEndian = true;
@@ -1980,7 +1980,7 @@ ExecutableInfo parseNe(const std::vector<uint8_t>& d, size_t peOff) {
 // offsets). Objects become sections (VA == first page file offset,
 // MZ-style); entry maps EIP-object/EIP through the page table.
 
-ExecutableInfo parseLeLx(const std::vector<uint8_t>& d, size_t peOff,
+ExecutableInfo parseLeLx(const ByteReader& d, size_t peOff,
 	bool isLe) {
 	ExecutableInfo info;
 	info.format = ExecutableFormat::LeLx;
@@ -2180,7 +2180,7 @@ ExecutableInfo parseLeLx(const std::vector<uint8_t>& d, size_t peOff,
 // Variable header follows: description length+text, stack size,
 // screen/thread names (only the description is surfaced here).
 
-ExecutableInfo parseNlm(const std::vector<uint8_t>& d) {
+ExecutableInfo parseNlm(const ByteReader& d) {
 	ExecutableInfo info;
 	info.format = ExecutableFormat::Nlm;
 	info.isLittleEndian = true;
@@ -2300,7 +2300,7 @@ ExecutableInfo parseNlm(const std::vector<uint8_t>& d) {
 	return info;
 }
 
-bool looksLikePe(const std::vector<uint8_t>& d) {
+bool looksLikePe(const ByteReader& d) {
 	if (d.size() < 0x40)
 		return false;
 	// MZ signature only. Bytes 2..3 are part of the DOS header
@@ -2317,7 +2317,7 @@ bool looksLikePe(const std::vector<uint8_t>& d) {
 		d[peOff + 2] == 0 && d[peOff + 3] == 0;
 }
 
-bool looksLikeCoff(const std::vector<uint8_t>& d) {
+bool looksLikeCoff(const ByteReader& d) {
 	if (d.size() < 20)
 		return false;
 	// A bare COFF object starts with a known machine type and a small
@@ -2369,7 +2369,7 @@ const SectionInfo* ExecutableInfo::sectionForAddress(uint64_t va) const {
 	return nullptr;
 }
 
-ExecutableInfo parseExecutable(const std::vector<uint8_t>& data) {
+ExecutableInfo parseExecutable(const ByteReader& data) {
 	ExecutableInfo empty;
 	if (data.size() >= 4 && data[0] == 0x7f && data[1] == 'E' &&
 		data[2] == 'L' && data[3] == 'F') {
@@ -2453,6 +2453,19 @@ std::optional<size_t> addressToFileOffset(const ExecutableInfo& info,
 	if (delta >= sec->fileSize)
 		return std::nullopt;
 	return static_cast<size_t>(sec->fileOffset + delta);
+}
+
+ExecutableInfo parseExecutable(const std::vector<uint8_t>& data) {
+	struct VectorReader final : ByteReader {
+		const std::vector<uint8_t>& v;
+		explicit VectorReader(const std::vector<uint8_t>& vec)
+			: v(vec) {}
+		size_t size() const override { return v.size(); }
+		uint8_t operator[](size_t i) const override {
+			return i < v.size() ? v[i] : 0;
+		}
+	};
+	return parseExecutable(VectorReader(data));
 }
 
 } // namespace xiew

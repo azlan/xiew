@@ -260,9 +260,18 @@ struct ExecutableInfo {
 	const SectionInfo* sectionForAddress(uint64_t va) const;
 };
 
+// Random-access byte source for the parser (a whole-file
+// vector, or a paged Document for large files).
+struct ByteReader {
+	virtual ~ByteReader() = default;
+	virtual size_t size() const = 0;
+	virtual uint8_t operator[](size_t index) const = 0;
+};
+
 // Parses data as ELF (32/64-bit, either endianness) or PE/COFF
 // (PE32/PE32+, either endianness, plus plain COFF objects). Returns a
 // default (invalid) summary when the bytes match neither format.
+ExecutableInfo parseExecutable(const ByteReader& data);
 ExecutableInfo parseExecutable(const std::vector<uint8_t>& data);
 
 // VA <-> file-offset conversion helpers, built on the section table.

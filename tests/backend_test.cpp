@@ -4,7 +4,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -4022,6 +4024,63 @@ int main(int argc, char** argv) {
 		fk.handleKey(key(xiew::Key::Escape));
 		fs::current_path(savedCwd, ec);
 		fs::remove_all(dir, ec);
+	}
+
+	// Paged large-file mode (>16MiB sparse fixture).
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		std::string bigPath = samplePath + ".big";
+		fs::remove(bigPath, ec);
+		{
+			std::ofstream out(bigPath,
+				std::ios::binary | std::ios::trunc);
+			out.seekp(20 * 1024 * 1024 - 4);
+			out.write("END!", 4);
+			out.seekp(5 * 1024 * 1024);
+			out.write("HELLO", 5);
+		}
+		xiew::Document doc;
+		check(doc.load(bigPath) && doc.isPaged() &&
+			doc.size() == 20 * 1024 * 1024,
+			"large file loads in paged mode");
+		check(doc.byteAt(5 * 1024 * 1024) == 'H' &&
+			doc.byteAt(20 * 1024 * 1024 - 1) == '!',
+			"paged byteAt reads sparse ends");
+		uint8_t rbuf[5] = {};
+		check(doc.readRange(5 * 1024 * 1024, rbuf, 5) == 5 &&
+			std::memcmp(rbuf, "HELLO", 5) == 0,
+			"paged readRange");
+		auto snap = doc.snapshot();
+		doc.setByte(5 * 1024 * 1024, 'X');
+		check(doc.byteAt(5 * 1024 * 1024) == 'X' &&
+			doc.restoreSnapshot(snap) &&
+			doc.byteAt(5 * 1024 * 1024) == 'H',
+			"paged snapshot/restore around setByte");
+		doc.insertBytesAt(10, std::vector<uint8_t>{ 'Z', 'Z' });
+		check(doc.size() == 20 * 1024 * 1024 + 2 &&
+			doc.byteAt(10) == 'Z' && doc.byteAt(12) == 0,
+			"paged insertBytesAt");
+		doc.eraseRange(10, 2);
+		check(doc.size() == 20 * 1024 * 1024,
+			"paged eraseRange restores size");
+		doc.setByte(20 * 1024 * 1024 - 1, '?');
+		check(doc.save() && !doc.modified(), "paged save");
+		xiew::Document doc2;
+		check(doc2.load(bigPath) &&
+			doc2.byteAt(20 * 1024 * 1024 - 1) == '?' &&
+			doc2.byteAt(5 * 1024 * 1024) == 'H',
+			"paged save round-trip reload");
+		xiew::Editor pe2;
+		pe2.setViewport(16, 24);
+		check(pe2.openFile(bigPath), "open paged file in editor");
+		pe2.handleKey(key(xiew::Key::F7));
+		for (char c2 : std::string("HELLO"))
+			pe2.handleKey(ch(static_cast<char32_t>(c2)));
+		pe2.handleKey(key(xiew::Key::Enter));
+		check(pe2.cursorOffset() == 5 * 1024 * 1024,
+			"search finds pattern in paged file");
+		fs::remove(bigPath, ec);
 	}
 
 	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,

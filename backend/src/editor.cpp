@@ -1650,8 +1650,21 @@ void Editor::reloadCurrentFile() {
 	}
 }
 
+namespace {
+
+struct DocumentByteReader final : ByteReader {
+	const Document& doc;
+	explicit DocumentByteReader(const Document& d) : doc(d) {}
+	size_t size() const override { return doc.size(); }
+	uint8_t operator[](size_t i) const override {
+		return doc.byteAt(i);
+	}
+};
+
+} // namespace
+
 void Editor::refreshExecutableMetadata() {
-	executable_ = parseExecutable(doc_.data());
+	executable_ = parseExecutable(DocumentByteReader(doc_));
 	relocOffsets_.clear();
 	for (const RelocationInfo& rel : executable_.relocations)
 		if (rel.hasFileOffset)
@@ -2006,11 +2019,10 @@ void Editor::resetAfterOpen() {
 	// Verified live (F2 label Wrap on text.txt, Unwrap on
 	// binaries). F2 still toggles Wrap manually afterwards.
 	{
-		const auto& data = doc_.data();
-		size_t n = std::min<size_t>(data.size(), 4096);
+		size_t n = std::min<size_t>(doc_.size(), 4096);
 		size_t good = 0;
 		for (size_t i = 0; i < n; ++i) {
-			uint8_t b = data[i];
+			uint8_t b = doc_.byteAt(i);
 			if ((b >= 0x20 && b < 0x7F) || b == '\t'
 				|| b == '\r' || b == '\n')
 				++good;
@@ -4417,7 +4429,7 @@ void Editor::undoEdit() {
 	UndoEdit edit = std::move(undoStack_.back());
 	undoStack_.pop_back();
 	if (edit.priorData) {
-		doc_.restoreSnapshot(edit.priorData);
+		doc_.restoreSnapshot(*edit.priorData);
 	} else {
 		for (auto it = edit.changes.rbegin(); it != edit.changes.rend(); ++it)
 			doc_.setByte(it->offset, it->before);
@@ -4437,7 +4449,7 @@ void Editor::exitEditMode(bool save) {
 	if (save) {
 		if (doSave())
 			message_ = "Saved (F9)";
-	} else if (doc_.restoreSnapshot(editSnapshot_)) {
+	} else if (editSnapshot_ && doc_.restoreSnapshot(*editSnapshot_)) {
 		refreshExecutableMetadata();
 		clampCursor();
 		ensureVisible();
@@ -5771,9 +5783,8 @@ void Editor::copyBlock() {
 		message_ = "No block marked";
 		return;
 	}
-	std::vector<uint8_t> bytes(
-		doc_.data().begin() + static_cast<long>(lo),
-		doc_.data().begin() + static_cast<long>(hi + 1));
+	std::vector<uint8_t> bytes(hi - lo + 1);
+	doc_.readRange(lo, bytes.data(), bytes.size());
 	if (insertMode_)
 		doc_.insertBytesAt(cursor_, bytes);
 	else
@@ -5794,9 +5805,8 @@ void Editor::moveBlock() {
 		message_ = "Cannot move block into itself";
 		return;
 	}
-	std::vector<uint8_t> bytes(
-		doc_.data().begin() + static_cast<long>(lo),
-		doc_.data().begin() + static_cast<long>(hi + 1));
+	std::vector<uint8_t> bytes(hi - lo + 1);
+	doc_.readRange(lo, bytes.data(), bytes.size());
 	size_t len = bytes.size();
 	size_t dest = cursor_;
 	doc_.eraseRange(lo, len);
@@ -5857,9 +5867,8 @@ void Editor::applyFill(const std::string& input) {
 	// Alt+F2: fill the marked block with a repeating pattern; in
 	// code view without a block, NOP the current instruction.
 	if (!anchor_ && mode_ == Mode::Disasm && !doc_.empty()) {
-		Instruction ins = disassembler_.decodeAtMode(
-			doc_.data().data() + cursor_, doc_.size() - cursor_,
-			displayAddressForOffset(cursor_), disasmMode_);
+		Instruction ins = decodeAtOffset(cursor_,
+			displayAddressForOffset(cursor_));
 		size_t len = std::max<size_t>(ins.size, 1);
 		UndoEdit undo;
 		undo.cursor = cursor_;
@@ -5959,7 +5968,7 @@ void Editor::applyInsertBytes(const std::string& input) {
 	}
 	if (editMode_) {
 		UndoEdit undo;
-		undo.priorData = doc_.data();
+		undo.priorData = doc_.snapshot();
 		undo.cursor = cursor_;
 		recordUndo(std::move(undo));
 	}
@@ -6243,9 +6252,8 @@ void Editor::cycleArgFile(int dir) {
 std::string Editor::currentDisasmText() const {
 	if (doc_.empty() || cursor_ >= doc_.size())
 		return std::string();
-	Instruction ins = disassembler_.decodeAtMode(
-		doc_.data().data() + cursor_, doc_.size() - cursor_,
-		displayAddressForOffset(cursor_), disasmMode_);
+	Instruction ins = decodeAtOffset(cursor_,
+		displayAddressForOffset(cursor_));
 	std::string out = ins.mnemonic;
 	if (!ins.operands.empty())
 		out += " " + ins.operands;
@@ -6266,7 +6274,7 @@ bool Editor::assembleAtCursor(const std::string& text) {
 	}
 	if (editMode_) {
 		UndoEdit undo;
-		undo.priorData = doc_.data();
+		undo.priorData = doc_.snapshot();
 		undo.cursor = cursor_;
 		recordUndo(std::move(undo));
 	}
@@ -6645,11 +6653,8 @@ std::vector<LineView> Editor::visibleLines() {
 							else if (target < doc_.size())
 								toff = static_cast<size_t>(target);
 							if (toff && *toff < doc_.size()) {
-								Instruction th = disassembler_
-									.decodeAtMode(
-										doc_.data().data() + *toff,
-										doc_.size() - *toff,
-										target, disasmMode_);
+								Instruction th = decodeAtOffset(
+									*toff, target);
 								size_t bb = 0, ee = 0;
 								int64_t disp = 0;
 								if (th.valid
@@ -7188,6 +7193,16 @@ void Editor::moveInstrBy(long long delta, const KeyEvent& event) {
 	ensureVisible();
 }
 
+Instruction Editor::decodeAtOffset(size_t offset, uint64_t addr) const {
+	uint8_t buf[64];
+	size_t avail = doc_.size() > offset
+		? doc_.readRange(offset, buf, sizeof(buf)) : 0;
+	Instruction ins = disassembler_.decodeAtMode(buf, avail, addr,
+		disasmMode_, signImmediate_, signDisplacement_, shortImmed_);
+	ins.offset = offset;
+	return ins;
+}
+
 void Editor::decodeNext(size_t offset) {
 	if (offset >= doc_.size())
 		return;
@@ -7211,8 +7226,10 @@ void Editor::decodeNext(size_t offset) {
 		disasmCache_.push_back(std::move(packed));
 		return;
 	}
+	uint8_t windowBuf[64];
+	size_t avail = doc_.readRange(offset, windowBuf, sizeof(windowBuf));
 	Instruction instruction = disassembler_.decodeArch(
-		doc_.data().data() + offset, doc_.size() - offset,
+		windowBuf, avail,
 		displayAddressForOffset(offset),
 		static_cast<DisasmArch>(disasmArch_), disasmMode_, thumbMode_,
 		signImmediate_, signDisplacement_, shortImmed_);
@@ -7710,9 +7727,18 @@ bool Editor::writeBlockTo(const std::string& path) {
 	std::ofstream out(path, std::ios::binary | std::ios::trunc);
 	if (!out)
 		return false;
-	out.write(reinterpret_cast<const char*>(
-		doc_.data().data() + lo),
-		static_cast<std::streamsize>(hi - lo + 1));
+	{
+		std::array<uint8_t, 64 * 1024> buf;
+		for (size_t off = lo; off <= hi;) {
+			size_t chunk = std::min(buf.size(), hi - off + 1);
+			size_t got = doc_.readRange(off, buf.data(), chunk);
+			if (got == 0)
+				break;
+			out.write(reinterpret_cast<const char*>(buf.data()),
+				static_cast<std::streamsize>(got));
+			off += got;
+		}
+	}
 	out.flush();
 	return static_cast<bool>(out);
 }
@@ -8165,17 +8191,25 @@ void Editor::runSearchMode(const std::string& input, int mode) {
 	}
 	// Case-insensitive text search (dialog noCase toggle):
 	// match against a folded copy of document/pattern.
+	// Paged documents search through byteAt/readRange
+	// instead (no whole-file fold copy or haystack).
+	bool paged = doc_.isPaged();
+	auto foldByte = [](uint8_t b) {
+		return (b >= 'A' && b <= 'Z')
+			? static_cast<uint8_t>(b + 32) : b;
+	};
 	std::vector<uint8_t> foldedDoc;
-	const std::vector<uint8_t>* hay = &doc_.data();
+	const std::vector<uint8_t>* hay = nullptr;
+	if (!paged) {
+		hay = &doc_.data();
+		if (searchNoCase_ && !hexMode) {
+			foldedDoc = doc_.data();
+			for (uint8_t& b : foldedDoc)
+				b = foldByte(b);
+			hay = &foldedDoc;
+		}
+	}
 	if (searchNoCase_ && !hexMode) {
-		auto foldByte = [](uint8_t b) {
-			return (b >= 'A' && b <= 'Z')
-				? static_cast<uint8_t>(b + 32) : b;
-		};
-		foldedDoc = doc_.data();
-		for (uint8_t& b : foldedDoc)
-			b = foldByte(b);
-		hay = &foldedDoc;
 		if (useWild) {
 			for (WildTok& t : wild) {
 				if (t.kind == 0) {
@@ -8212,12 +8246,44 @@ void Editor::runSearchMode(const std::string& input, int mode) {
 			*spanOut = minLen;
 			return true;
 		}
-		if (useWild)
+		if (useWild) {
+			if (paged) {
+				// Windowed wildcard match: read a
+				// window at pos and let wildMatchAt
+				// work on it, doubling the window
+				// (a '*' span may reach further) until
+				// the match is decided or the window
+				// covers the rest of the search area.
+				size_t availTotal = hi - pos;
+				size_t win = std::min<size_t>(availTotal, 64 * 1024);
+				std::vector<uint8_t> window;
+				while (true) {
+					window.resize(win);
+					doc_.readRange(pos, window.data(), win);
+					if (wildMatchAt(wild, window.data(), win,
+							spanOut))
+						return true;
+					if (win >= availTotal)
+						return false;
+					win = std::min(availTotal, win * 2);
+				}
+			}
 			return wildMatchAt(wild, hay->data() + pos,
 				hi - pos, spanOut);
+		}
 		if (pos + pattern.size() > hi)
 			return false;
 		*spanOut = pattern.size();
+		if (paged) {
+			for (size_t i = 0; i < pattern.size(); ++i) {
+				uint8_t b = doc_.byteAt(pos + i);
+				if (searchNoCase_)
+					b = foldByte(b);
+				if (b != pattern[i])
+					return false;
+			}
+			return true;
+		}
 		return std::equal(pattern.begin(), pattern.end(),
 			hay->begin() + static_cast<long>(pos));
 	};
@@ -8431,9 +8497,8 @@ void Editor::runSearchAssembler(const std::string& input) {
 	}
 	std::string mnemonic = norm.substr(0, norm.find(' '));
 	auto candidateAt = [&](size_t pos) -> std::string {
-		Instruction ins = disassembler_.decodeAtMode(
-			doc_.data().data() + pos, doc_.size() - pos,
-			displayAddressForOffset(pos), disasmMode_);
+		Instruction ins = decodeAtOffset(pos,
+			displayAddressForOffset(pos));
 		if (!ins.valid)
 			return std::string();
 		std::string cand = lowerAscii(ins.mnemonic);
@@ -8886,7 +8951,7 @@ void Editor::applyReplaceAllMode(const std::string& patternInput,
 		doc_.data().end());
 	if (editMode_) {
 		UndoEdit undo;
-		undo.priorData = doc_.data();
+		undo.priorData = doc_.snapshot();
 		undo.cursor = cursor_;
 		recordUndo(std::move(undo));
 	}
@@ -9455,9 +9520,19 @@ void Editor::submitDialog() {
 					std::ofstream out(input,
 						std::ios::binary | std::ios::trunc);
 					if (out) {
-						out.write(reinterpret_cast<const char*>(
-							doc_.data().data() + begin),
-							static_cast<std::streamsize>(end - begin));
+						std::array<uint8_t, 64 * 1024> buf;
+						for (size_t off = begin; off < end;) {
+							size_t chunk = std::min(
+								buf.size(), end - off);
+							size_t got = doc_.readRange(
+								off, buf.data(), chunk);
+							if (got == 0)
+								break;
+							out.write(reinterpret_cast<
+								const char*>(buf.data()),
+								static_cast<std::streamsize>(got));
+							off += got;
+						}
 						out.flush();
 						ok = static_cast<bool>(out);
 					}
@@ -12247,7 +12322,7 @@ void Editor::handleKey(const KeyEvent& event) {
 			// Trunc: shorten the file at the cursor.
 			if (!doc_.empty() && cursor_ < doc_.size()) {
 				UndoEdit undo;
-				undo.priorData = doc_.data();
+				undo.priorData = doc_.snapshot();
 				undo.cursor = cursor_;
 				recordUndo(std::move(undo));
 				doc_.truncateTo(cursor_);
@@ -13103,7 +13178,7 @@ void Editor::handleCharInput(const KeyEvent& event) {
 		}
 		if (insertMode_) {
 			UndoEdit undo;
-			undo.priorData = doc_.data();
+			undo.priorData = doc_.snapshot();
 			undo.cursor = start;
 			recordUndo(undo);
 			doc_.insertBytesAt(start, bytes);
@@ -13141,7 +13216,7 @@ void Editor::handleCharInput(const KeyEvent& event) {
 	uint8_t value = static_cast<uint8_t>(event.ch);
 	if (insertMode_) {
 		UndoEdit undo;
-		undo.priorData = doc_.data();
+		undo.priorData = doc_.snapshot();
 		undo.cursor = cursor_;
 		recordUndo(undo);
 		doc_.insertBytesAt(cursor_, { value });

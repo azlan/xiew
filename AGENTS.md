@@ -192,6 +192,19 @@ timeout 8 wine64 build-win32/xiew.exe build-win32/xiew_backend_test_sample.bin  
   implement Esc-discards-edit (and undo of truncate/insert).
   Byte edits invalidate the disassembly cache from the edited offset;
   successful saves re-parse executable metadata.
+- **Big files:** regular files >16 MiB load in *paged* mode — a
+  piece table (`DocumentPiece`: file ranges read through a 4 MiB
+  LRU page cache via seek+read, or immutable memory buffers for
+  edited ranges, COW-materialized on edit) instead of a whole-file
+  vector. Structural edits are piece splits; snapshots share
+  buffers (no full-file copies for Esc/undo); save streams pieces
+  via temp-file+rename. ≤16 MiB files and non-regular inputs keep
+  the historical in-memory path. 32-bit builds still cap at
+  `size_t` range (clean "too large" failure rather than OOM).
+  `parseExecutable` takes a `ByteReader` (vector adapter retained
+  for tests); disassembler/search/block paths use windowed
+  `readRange`, search&replace still materializes (documented v1
+  limitation).
 - `Executable` (`backend/src/executable.cpp`) is a bounds-checked,
   byte-by-byte ELF/PE-COFF parser detected by content, not extension.
   Truncated/hostile input must yield "not an executable", never UB.
