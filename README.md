@@ -34,6 +34,25 @@ console (`xiew-term`).
   calculator.
 - Multi-file buffers (`Tab` to cycle, `Ctrl+BkSp` history manager).
 
+## Screenshots
+
+Hex view — offset gutter, grouped hex bytes, ASCII pane, Hiew F-key bar:
+
+![xiew Hex view](docs/screenshots/gui-hex.png)
+
+Code view at the entry point — syntax-colored disassembly with
+branch annotations (`--↓1`):
+
+![xiew Code view](docs/screenshots/gui-code.png)
+
+`F8` header dialog (PE fields page):
+
+![xiew F8 header dialog](docs/screenshots/gui-header.png)
+
+Terminal frontend (`xiew-term`) in Hex view:
+
+![xiew-term Hex view](docs/screenshots/term-hex.png)
+
 ## Build
 
 Requirements: CMake ≥ 3.16, a C++17 compiler, and pkg-config packages
