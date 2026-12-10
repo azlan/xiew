@@ -3403,17 +3403,65 @@ int main(int argc, char** argv) {
 		}
 	}
 
-	// Ctrl+F5 goto origin.
+	// Ctrl+F5 Base (input/change base offset).
 	{
 		xiew::Editor og;
 		og.setViewport(16, 24);
-		check(og.openFile(samplePath + ".exe"), "open PE for origin");
+		check(og.openFile(samplePath + ".exe"), "open PE for Base");
 		og.setCursorOffset(0x300);
 		xiew::KeyEvent cf5 = key(xiew::Key::F5);
 		cf5.ctrl = true;
 		og.handleKey(cf5);
-		check(og.cursorOffset() == 0,
-			"Ctrl+F5 goes to origin");
+		check(og.dialog() == xiew::Dialog::Base,
+			"Ctrl+F5 opens Base dialog");
+		og.handleKey(cf5); // inside: base = current offset
+		check(og.dialog() == xiew::Dialog::None &&
+			og.baseOffset() == 0x300,
+			"Ctrl+F5 in Base sets base to current offset");
+		og.setCursorOffset(0x200);
+		{
+			auto lines = og.visibleLines();
+			check(!lines.empty() &&
+				lines[0].displayAddress ==
+					lines[0].address + 0x300,
+				"gutter display address includes base");
+		}
+		og.handleKey(cf5); // reopen Base dialog
+		for (char c2 : std::string("1000"))
+			og.handleKey(ch(static_cast<char32_t>(c2)));
+		og.handleKey(key(xiew::Key::Enter));
+		check(og.baseOffset() == 0x1000,
+			"Base dialog Enter sets typed base");
+		// SavSta persists the base too.
+		{
+			namespace fs = std::filesystem;
+			std::error_code ec;
+			std::string sav = samplePath + ".exe.sav";
+			fs::remove(sav, ec);
+			og.handleKey(cf5); // reopen (prefill 1000)
+			og.handleKey(key(xiew::Key::Escape));
+			xiew::KeyEvent cf10 = key(xiew::Key::F10);
+			cf10.ctrl = true;
+			og.handleKey(cf10); // SavSta prompt
+			og.handleKey(key(xiew::Key::Enter)); // default name
+			xiew::Editor ld2;
+			ld2.setViewport(16, 24);
+			ld2.applyCommandLine(
+				{ "/SAV=" + sav, samplePath + ".exe" });
+			check(ld2.openFile(samplePath + ".exe") &&
+				ld2.baseOffset() == 0x1000,
+				"/SAV= restores base offset");
+			fs::remove(sav, ec);
+		}
+		// Goto *XX: cursor stays, base makes it display XX.
+		og.setCursorOffset(0x200);
+		og.handleKey(key(xiew::Key::F5));
+		for (char c2 : std::string("*50"))
+			og.handleKey(ch(static_cast<char32_t>(c2)));
+		og.handleKey(key(xiew::Key::Enter));
+		check(og.baseOffset() == 0x50 - 0x200 &&
+			og.cursorOffset() == 0x200,
+			"Goto *XX sets base so cursor displays XX");
 	}
 
 	// Command-line /o switches + edit-mode F12 Names window.

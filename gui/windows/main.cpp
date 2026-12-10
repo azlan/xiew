@@ -502,10 +502,10 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 		char offsetText[24];
 		if (app.editor.hasExecutable()) {
 			std::snprintf(offsetText, sizeof(offsetText), ".%08llX:",
-				static_cast<unsigned long long>(line.address));
+				static_cast<unsigned long long>(line.displayAddress));
 		} else {
 			std::snprintf(offsetText, sizeof(offsetText), "%08llX:",
-				static_cast<unsigned long long>(line.offset));
+				static_cast<unsigned long long>(line.displayAddress));
 		}
 		// Gutter in Hex only: hiew32.exe Text view is gutterless
 		// text starting at the left margin (verified live).

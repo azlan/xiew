@@ -700,7 +700,14 @@ were missing at the time of analysis. Priority order decided:
   back; chart colours are tracked state shown in the header —
   dialog body uses theme colours), custom codepage (F4 in the
   Xlat dialog, Unicode tables only: remaps U+0080–U+00FF through
-  CP437/Latin1/CP1251), Ctrl+F5 goto origin (image-base offset),
+  CP437/Latin1/CP1251), Ctrl+F5 Basing (`Dialog::Base` prompt:
+  baseOffset_ added to displayed addresses — gutter via
+  `LineView.displayAddress`, top bar, status line; `*XX` in
+  Goto sets base so the cursor displays XX; Ctrl+F5 inside
+  the dialog sets base = current offset; saved by SavSta.
+  Supersedes the earlier gotoOrigin shortcut — the
+  image-base jump remains via F8+F5 / `.VA` goto, and
+  `gotoOrigin()` is retained as an internal helper),
   Text wrap
   mode + LnFeed (LF/CRLF/CR), MZ header view + Mach-O segments/LC_MAIN
   entry, block colours (Alt+M, `.cmarkers` sidecar), FileList extras

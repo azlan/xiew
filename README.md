@@ -209,6 +209,7 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | `Shift+F11` | Hex: toggle fixed-16/adaptive hex width · Code: follow branch at cursor · Text: jump by signed value at cursor |
 | `/` (Hex) | Toggle cursor to line begin and back |
 | `Ctrl+F10` | Save state (cursor, mode, bookmarks, last search) to a `.sav` file; reload on open with `/SAV=<file>` |
+| `Ctrl+F5` | Base: set the constant added to displayed addresses (also `*XX` in Goto; `Ctrl+F5` inside the dialog = current offset) |
 | `$` in Goto | Calculator result (`Alt+=`) substituted (`$`, `+$`, `.$`) |
 | `Alt+B` / `Ctrl+Alt` | Toggle error beeps / show file + version info |
 | `Ctrl+F7`, `Alt+F9`, `Alt+F11` | Find next different byte / scan step (command↔byte) / naked addresses (Code view) |

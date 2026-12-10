@@ -80,6 +80,7 @@ enum class Dialog {
 	SaveConfirm,
 	SaveState,
 	Info,
+	Base,
 	Quit
 };
 
@@ -106,6 +107,7 @@ struct NameEntry {
 struct LineView {
 	uint64_t offset = 0; // first byte shown on this row (file offset)
 	uint64_t address = 0; // VA when the file is an executable, else == offset
+	uint64_t displayAddress = 0; // address + baseOffset_ (Basing display)
 	size_t length = 0; // bytes shown (row width in hex/text, instr size in disasm)
 	std::string disasm; // disasm mode only: "mnemonic operands"
 	std::string opcodes; // disasm mode only: raw bytes hex, e.g. "48 89 E5"
@@ -260,6 +262,8 @@ public:
 	bool naked() const { return naked_; }
 	// Alt+F9 ScanStep: true = step by instruction (Code search).
 	bool scanStepCommand() const { return scanStepCommand_; }
+	// Ctrl+F5 Basing offset added to displayed addresses.
+	int64_t baseOffset() const { return baseOffset_; }
 	// Parse the argv tail: Hiew-style /o switches (/oc, /oh, /ot,
 	// /oep, /oc=oep, ...) are consumed (initial mode / open at
 	// entry point, applied on the first successful openFile);
@@ -608,6 +612,7 @@ private:
 	size_t preferredDisasmStart() const;
 	std::optional<size_t> entryFileOffset() const;
 	uint64_t displayAddressForOffset(size_t offset) const;
+	uint64_t basedAddressForOffset(size_t offset) const;
 
 	// character entry
 	void handleCharInput(const KeyEvent& event);
@@ -728,6 +733,7 @@ private:
 	std::string dialogInput_;
 	size_t sectionsDialogIndex_ = 0; // selection in the Sections dialog
 	int headerPage_ = 0; // F8 dialog: 0 fields, 1 sections (F6), 2 imports (F7)
+	int64_t baseOffset_ = 0; // Ctrl+F5 Basing constant
 	size_t oldHdrOffset_ = 0; // OldHdr (page 10) MZ header offset (F11/F12 Prev/Next)
 	bool dirShowRva_ = true; // F8 Dir page (9): show RVA vs file offset (F5)
 	bool sectionsShowOffset_ = true; // sections page: jump/display by file offset (F6) vs RVA (F5)
