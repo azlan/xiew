@@ -846,16 +846,29 @@ void drawDialog(App& app, cairo_t* cr) {
 		app.dialogHit.boxH = kRowH;
 		std::string input = app.editor.dialogInput();
 		int y = layout.firstRowY + kRowH - 5;
-		// Console-style prompt: replace the cells under the
-		// input and cursor with the editor background first.
-		cairo_text_extents_t ext0;
-		cairo_text_extents(cr, input.c_str(), &ext0);
-		fillRect(cr, 0, layout.firstRowY,
-			ext0.x_advance + app.cellW, kRowH, kBlueR, kBlueG, kBlueB);
-		drawText(cr, 0, y, input, 0.33, 1.0, 1.0);
+		// Console-style prompt: input starts at the gutter
+		// column and the field is erased up to the 5th hex
+		// byte's column (hiew32 Goto prompt), so row glyphs
+		// underneath don't show through after the cursor and
+		// the erase never cuts a byte in half. Longer inputs
+		// extend the field; the block sits at the prompt
+		// cursor.
+		size_t pc = std::min(app.editor.promptCursor(), input.size());
+		double promptX = layout.offsetX * app.cellW;
+		cairo_text_extents_t preExt;
+		cairo_text_extents(cr, input.substr(0, pc).c_str(), &preExt);
 		cairo_text_extents_t ext;
 		cairo_text_extents(cr, input.c_str(), &ext);
-		fillRect(cr, ext.x_advance, y - 2, app.cellW, 3, 1, 1, 0);
+		double cursorX = promptX + preExt.x_advance;
+		double endX = std::min(static_cast<double>(app.width),
+			std::max((layout.hexX + 12.0) *
+					static_cast<double>(app.cellW),
+				std::max(promptX + ext.x_advance,
+					cursorX + app.cellW)));
+		fillRect(cr, promptX, layout.firstRowY, endX - promptX,
+			kRowH, kBlueR, kBlueG, kBlueB);
+		drawText(cr, promptX, y, input, 0.33, 1.0, 1.0);
+		fillRect(cr, cursorX, y - 2, app.cellW, 3, 1, 1, 0);
 		return;
 	}
 	if (isSearch)

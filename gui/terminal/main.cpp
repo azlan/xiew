@@ -938,11 +938,37 @@ void drawDialog(App& app, Frame& fr) {
 		app.dialogHit.boxW = app.width;
 		app.dialogHit.boxH = 1;
 		std::string input = app.editor.dialogInput();
-		fr.drawAt(layout.firstRowY, 0, kOff, input, app.width);
+		size_t pc = std::min(app.editor.promptCursor(), input.size());
 		int iw = strWidth(input);
-		if (iw < app.width)
-			fr.drawAt(layout.firstRowY, iw, Style{ 30, 43 }, " ",
+		int cursorW = strWidth(input.substr(0, pc));
+		// Hiew32 Goto prompt: input starts at the gutter
+		// column (column 1, past the PercentBar) and the
+		// field is erased up to the 5th hex byte's column,
+		// so no offset/hex remnants show after the cursor
+		// and the erase never cuts a byte in half. Longer
+		// inputs extend the field to cover them.
+		int startCol = layout.offsetX;
+		int endCol = std::min(app.width,
+			std::max(layout.hexX + 12,
+				std::max(startCol + iw, startCol + cursorW + 1)));
+		fr.drawAt(layout.firstRowY, startCol, kDefault,
+			std::string(
+				static_cast<size_t>(std::max(0, endCol - startCol)),
+				' '),
+			app.width);
+		fr.drawAt(layout.firstRowY, startCol, kOff, input, app.width);
+		if (pc < input.size()) {
+			size_t end = pc + 1;
+			while (end < input.size() &&
+				(static_cast<uint8_t>(input[end]) & 0xC0) == 0x80)
+				++end;
+			fr.drawAt(layout.firstRowY, startCol + cursorW,
+				Style{ 30, 43 }, input.substr(pc, end - pc),
 				app.width);
+		} else if (startCol + cursorW < app.width) {
+			fr.drawAt(layout.firstRowY, startCol + cursorW,
+				Style{ 30, 43 }, " ", app.width);
+		}
 		return;
 	}
 	if (isSearch)

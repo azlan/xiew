@@ -1152,13 +1152,24 @@ void drawDialog(App& app, HDC dc) {
 		app.dialogHit.boxH = rowH;
 		std::string input = app.editor.dialogInput();
 		int y = layout.firstRowY + rowH - spx(5);
-		// Console-style prompt: replace the cells under the
-		// input and cursor with the editor background first, so
-		// the row glyphs underneath don't show through.
-		float cursorX = textWidth(dc, input);
-		fillRect(dc, 0, layout.firstRowY,
-			static_cast<int>(cursorX + app.cellW), rowH, kBlue);
-		drawText(dc, 0, y, input, kMainFg);
+		// Console-style prompt: input starts at the gutter
+		// column and the field is erased up to the 5th hex
+		// byte's column (hiew32 Goto prompt), so row glyphs
+		// underneath don't show through after the cursor and
+		// the erase never cuts a byte in half. Longer inputs
+		// extend the field; the block sits at the prompt
+		// cursor.
+		size_t pc = std::min(app.editor.promptCursor(), input.size());
+		float promptX = layout.offsetX * app.cellW;
+		float cursorX = promptX +
+			textWidth(dc, input.substr(0, pc));
+		float inputW = textWidth(dc, input);
+		float endX = std::min(static_cast<float>(app.width),
+			std::max((layout.hexX + 12) * app.cellW,
+				std::max(promptX + inputW, cursorX + app.cellW)));
+		fillRect(dc, static_cast<int>(promptX), layout.firstRowY,
+			static_cast<int>(endX - promptX), rowH, kBlue);
+		drawText(dc, static_cast<int>(promptX), y, input, kMainFg);
 		fillRect(dc, static_cast<int>(cursorX), y - spx(2),
 			static_cast<int>(app.cellW), spx(3), RGB(255, 255, 0));
 		return;

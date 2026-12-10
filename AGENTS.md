@@ -642,7 +642,10 @@ until F3. Stray keystrokes must never corrupt bytes.
   8-slot bookmark field (`-` empty, `■` saved).
 - Dialogs vs hiew32.exe (live): Goto is a bare top-line prompt
   (empty field, charset-filtered, landing centered like the
-  original); Search is a dual
+  original; input starts at the gutter column past the
+  PercentBar and the field is erased up to the 5th hex byte's
+  column — no offset/hex remnants after the cursor, never
+  cutting a byte in half); Search is a dual
   ASCII/Hex-field grey panel with `[Forward][File][Case][Even]`
   title toggles (F2/F4/F6, Tab/Up/Down field switch; ASCII field
   searches literal text, Hex field searches hex — no sniffing);
