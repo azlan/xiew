@@ -250,6 +250,15 @@ public:
 	// adaptive (window-sized) row width. Frontends consult this
 	// in their layout computation.
 	bool hexFixedWidth() const { return hexFixedWidth_; }
+	// Code-view display toggles (Alt+D/I/T/L, hiew8.ini defaults).
+	bool signDisplacement() const { return signDisplacement_; }
+	bool signImmediate() const { return signImmediate_; }
+	bool shortImmed() const { return shortImmed_; }
+	bool highlightCodePart() const { return highlightCodePart_; }
+	// Alt+F11 Naked: hide import/export/symbol names in Code view.
+	bool naked() const { return naked_; }
+	// Alt+F9 ScanStep: true = step by instruction (Code search).
+	bool scanStepCommand() const { return scanStepCommand_; }
 	// Parse the argv tail: Hiew-style /o switches (/oc, /oh, /ot,
 	// /oep, /oc=oep, ...) are consumed (initial mode / open at
 	// entry point, applied on the first successful openFile);
@@ -459,6 +468,7 @@ private:
 	bool findDataRef(bool fromCursor);
 	bool findCodeRef(bool fromCursor);
 	bool followOffsetAtCursor(); // Shift+F10 GoCurs
+	bool findOtherByte(); // Ctrl+F7 Other
 	bool relativeJumpAtCursor(); // Shift+F11 (Text mode)
 	void shiftF11(); // Shift+F11: hex width (Hex) / branch (Code)
 	void toggleHexLineStart(); // '/' in Hex mode
@@ -796,6 +806,12 @@ private:
 	std::optional<std::string> clipboardRequest_;
 	bool beepsEnabled_ = true; // Alt+B toggles error beeps
 	bool beepRequest_ = false; // drained via takeBeepRequest()
+	bool signDisplacement_ = true; // Alt+D (ini default On)
+	bool signImmediate_ = false; // Alt+I (ini default Off)
+	bool shortImmed_ = true; // Alt+T (ini default On)
+	bool highlightCodePart_ = false; // Alt+L
+	bool naked_ = false; // Alt+F11: hide import names in Code
+	bool scanStepCommand_ = true; // Alt+F9 (ini default Command)
 
 	// last search (F7 reopens the dialog prefilled with it)
 	std::vector<uint8_t> lastSearch_;

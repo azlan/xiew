@@ -4268,6 +4268,31 @@ bool Editor::followOffsetAtCursor() {
 	return false;
 }
 
+bool Editor::findOtherByte() {
+	// Ctrl+F7 Other: find the next byte whose value differs
+	// from the byte at the cursor, in the current search
+	// direction (Alt+F7 toggles), wrapping around the file.
+	if (doc_.empty())
+		return false;
+	uint8_t current = doc_.byteAt(cursor_);
+	size_t size = doc_.size();
+	for (size_t step = 1; step < size; ++step) {
+		size_t pos = searchReverse_
+			? (cursor_ + size - step) % size
+			: (cursor_ + step) % size;
+		if (doc_.byteAt(pos) != current) {
+			pushHistory(cursor_);
+			cursor_ = pos;
+			clearSelection();
+			ensureVisible();
+			message_ = "Other byte at " + hexOffset(cursor_);
+			return true;
+		}
+	}
+	showMessage("Other byte not found");
+	return false;
+}
+
 bool Editor::relativeJumpAtCursor() {
 	// Shift+F11 (Text mode; Code mode follows the branch at
 	// the cursor instead, Hex mode toggles the hex width):
@@ -6053,6 +6078,30 @@ std::vector<LineView> Editor::visibleLines() {
 		ensureDisasmVisible();
 		auto entry = entryFileOffset();
 		std::vector<BranchMark> branches = visibleBranches();
+		// Alt+L highlight: contiguous valid-instruction run
+		// containing the cursor instruction.
+		size_t hlLo = static_cast<size_t>(-1), hlHi = 0;
+		if (highlightCodePart_) {
+			size_t ci = instrIndexForOffset(cursor_);
+			if (ci < disasmCache_.size() &&
+				disasmCache_[ci].valid) {
+				size_t loI = ci, hiI = ci;
+				while (loI > 0 && disasmCache_[loI - 1].valid &&
+					disasmCache_[loI - 1].offset +
+						disasmCache_[loI - 1].size ==
+					disasmCache_[loI].offset)
+					--loI;
+				while (hiI + 1 < disasmCache_.size() &&
+					disasmCache_[hiI + 1].valid &&
+					disasmCache_[hiI].offset +
+						disasmCache_[hiI].size ==
+					disasmCache_[hiI + 1].offset)
+					++hiI;
+				hlLo = disasmCache_[loI].offset;
+				hlHi = disasmCache_[hiI].offset +
+					disasmCache_[hiI].size;
+			}
+		}
 		for (int row = 0; row < visibleRows_; ++row) {
 			size_t index = topInstr_ + static_cast<size_t>(row);
 			if (index >= disasmCache_.size())
@@ -6401,6 +6450,13 @@ std::vector<LineView> Editor::visibleLines() {
 			for (size_t i = 0; i < line.colors.size()
 				&& instruction.offset + i < doc_.size(); ++i)
 				line.colors[i] = blockColorAt(instruction.offset + i);
+			if (hlLo != static_cast<size_t>(-1) &&
+				instruction.offset >= hlLo &&
+				instruction.offset < hlHi) {
+				for (size_t i = 0; i < line.colors.size(); ++i)
+					if (line.colors[i] < 0)
+						line.colors[i] = 13;
+			}
 			line.isEntryPoint = entry && *entry == instruction.offset;
 			lines.push_back(std::move(line));
 		}
@@ -6660,7 +6716,8 @@ void Editor::decodeNext(size_t offset) {
 	Instruction instruction = disassembler_.decodeArch(
 		doc_.data().data() + offset, doc_.size() - offset,
 		displayAddressForOffset(offset),
-		static_cast<DisasmArch>(disasmArch_), disasmMode_, thumbMode_);
+		static_cast<DisasmArch>(disasmArch_), disasmMode_, thumbMode_,
+		signImmediate_, signDisplacement_, shortImmed_);
 	instruction.offset = offset;
 	disasmCache_.push_back(std::move(instruction));
 }
@@ -6937,7 +6994,8 @@ std::optional<size_t> Editor::branchTarget(const Instruction& ins) const {
 
 std::optional<std::string> Editor::resolveVaName(uint64_t va) const {
 	// User naming (per-buffer Names) wins, then import/export/symbol
-	// tables parsed from the executable.
+	// tables parsed from the executable. Alt+F11 Naked hides the
+	// latter (raw addresses instead), keeping user names.
 	std::optional<size_t> off;
 	if (executable_.valid())
 		off = addressToFileOffset(executable_, va);
@@ -6948,6 +7006,8 @@ std::optional<std::string> Editor::resolveVaName(uint64_t va) const {
 		if (it != names_.end() && !it->second.name.empty())
 			return it->second.name;
 	}
+	if (naked_)
+		return std::nullopt;
 	for (const ImportInfo& imp : executable_.imports)
 		if (imp.address == va && !imp.name.empty())
 			return imp.name;
@@ -7194,10 +7254,10 @@ std::vector<Editor::KeyBarItem> Editor::mainKeyBar(
 			return {
 				{ 1, "Global", true }, { 2, "FilBlk", true },
 				{ 3, "", false }, { 4, "ReLoad", true },
-				{ 5, "OrdLdr", true }, { 6, "String", true },
+				{ 5, "OrdLdr", false }, { 6, "String", true },
 				{ 7, "Direct", true }, { 8, "Table", true },
-				{ 9, "1byte", true }, { 10, "Leave", true },
-				{ 11, "Naked", true }, { 12, "AddNam", true },
+				{ 9, "1byte", !scanStepCommand_ }, { 10, "Leave", true },
+				{ 11, "Naked", naked_ }, { 12, "AddNam", true },
 			};
 		return {
 			{ 1, "Global", true }, { 2, "FilBlk", true },
@@ -7614,6 +7674,52 @@ void Editor::runSearchMode(const std::string& input, int mode) {
 		return std::equal(pattern.begin(), pattern.end(),
 			hay->begin() + static_cast<long>(pos));
 	};
+	// Alt+F9 ScanStep: in Code view with command stepping,
+	// candidates advance instruction-by-instruction through
+	// the decoded cache (byte stepping otherwise).
+	auto instrStepFwd = [&](size_t pos) -> size_t {
+		if (!scanStepCommand_ || mode_ != Mode::Disasm ||
+			pos >= doc_.size())
+			return 1;
+		ensureDisasmUpTo(pos);
+		size_t loI = 0, hiI = disasmCache_.size();
+		while (loI < hiI) {
+			size_t mid = (loI + hiI) / 2;
+			if (disasmCache_[mid].offset < pos)
+				loI = mid + 1;
+			else
+				hiI = mid;
+		}
+		if (loI < disasmCache_.size() &&
+			disasmCache_[loI].offset == pos)
+			return std::max<size_t>(disasmCache_[loI].size, 1);
+		return 1;
+	};
+	auto instrStepBwd = [&](size_t pos) -> size_t {
+		if (!scanStepCommand_ || mode_ != Mode::Disasm ||
+			pos == 0 || pos >= doc_.size())
+			return 1;
+		ensureDisasmUpTo(pos);
+		size_t loI = 0, hiI = disasmCache_.size();
+		while (loI < hiI) {
+			size_t mid = (loI + hiI) / 2;
+			if (disasmCache_[mid].offset <= pos)
+				loI = mid + 1;
+			else
+				hiI = mid;
+		}
+		if (loI == 0)
+			return 1;
+		const Instruction& ins = disasmCache_[loI - 1];
+		if (pos == ins.offset) {
+			if (loI >= 2) {
+				const Instruction& prev = disasmCache_[loI - 2];
+				return std::max<size_t>(pos - prev.offset, 1);
+			}
+			return 1;
+		}
+		return std::max<size_t>(pos - ins.offset, 1);
+	};
 	std::optional<size_t> found;
 	size_t foundSpan = 0;
 	if (!searchReverse_) {
@@ -7621,7 +7727,8 @@ void Editor::runSearchMode(const std::string& input, int mode) {
 		for (size_t pass = 0; pass < 2 && !found; ++pass) {
 			size_t begin = pass == 0 ? start : lo;
 			size_t end = pass == 0 ? hi : start;
-			for (size_t pos = begin; pos < end; ++pos) {
+			for (size_t pos = begin; pos < end;
+				pos += instrStepFwd(pos)) {
 				size_t span = 0;
 				if (matchesAt(pos, &span)) {
 					found = pos;
@@ -7638,7 +7745,10 @@ void Editor::runSearchMode(const std::string& input, int mode) {
 				: static_cast<long long>(hi) - 1;
 			long long end = pass == 0
 				? static_cast<long long>(lo) - 1 : startPos;
-			for (long long pos = begin; pos > end; --pos) {
+			for (long long pos = begin; pos > end;
+				pos -= static_cast<long long>(instrStepBwd(
+					pos <= 0 ? size_t(0)
+						: static_cast<size_t>(pos)))) {
 				if (pos < 0)
 					continue;
 				size_t span = 0;
@@ -11023,6 +11133,44 @@ void Editor::handleKey(const KeyEvent& event) {
 			beepRequest_ = true;
 		return;
 	}
+	if (event.alt && event.key == Key::Char &&
+		mode_ == Mode::Disasm) {
+		// Code-view display toggles (hiew8.ini defaults:
+		// SignDisplacement=On, SignImmediate=Off,
+		// ShortImmed=On). D/I/T re-decode via the cache
+		// clear; L only recolors in visibleLines().
+		char32_t lc = event.ch;
+		if (lc >= U'A' && lc <= U'Z')
+			lc = lc - U'A' + U'a';
+		if (lc == U'd') {
+			signDisplacement_ = !signDisplacement_;
+			disasmCache_.clear();
+			message_ = signDisplacement_
+				? "Sign displacement on" : "Sign displacement off";
+			return;
+		}
+		if (lc == U'i') {
+			signImmediate_ = !signImmediate_;
+			disasmCache_.clear();
+			message_ = signImmediate_
+				? "Sign immediate on" : "Sign immediate off";
+			return;
+		}
+		if (lc == U't') {
+			shortImmed_ = !shortImmed_;
+			disasmCache_.clear();
+			message_ = shortImmed_
+				? "Short immediate on" : "Short immediate off";
+			return;
+		}
+		if (lc == U'l') {
+			highlightCodePart_ = !highlightCodePart_;
+			message_ = highlightCodePart_
+				? "Code part highlight on"
+				: "Code part highlight off";
+			return;
+		}
+	}
 	if (event.ctrl && event.key == Key::Backspace) {
 		// Ctrl+BkSp: file history manager (Files dialog in FilHis mode).
 		std::error_code ec;
@@ -11298,6 +11446,10 @@ void Editor::handleKey(const KeyEvent& event) {
 			copyBlock();
 		} else if (event.ctrl) {
 			gotoOrigin();
+		} else if (event.alt) {
+			// Alt+F5 OrdLdr: ordinal-import naming from
+			// hiew7.ord is not implemented yet.
+			showMessage("OrdLdr: ordinal names are not available yet");
 		} else if (!event.alt) {
 			// Hiew's F8 then F5 idiom: in the headers dialog F5 jumps to
 			// the entry point; here F5 is Goto. The headers dialog handles
@@ -11342,7 +11494,9 @@ void Editor::handleKey(const KeyEvent& event) {
 		} else if (event.shift) {
 			repeatSearch();
 		} else if (event.ctrl) {
-			openDialog(Dialog::Crypt);
+			// Ctrl+F7 Other: find next byte != byte at cursor
+			// (edit-mode Ctrl+F7 CrySet stays in edit dispatch).
+			findOtherByte();
 		} else {
 			// Hiew reopens the search panel with empty
 			// fields (repeat search uses Shift+F7/Ctrl+Enter).
@@ -11363,7 +11517,17 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F9:
-		if (event.shift) {
+		if (event.alt) {
+			// Alt+F9 ScanStep (Code view): toggle search
+			// stepping between instructions and bytes.
+			if (mode_ == Mode::Disasm) {
+				scanStepCommand_ = !scanStepCommand_;
+				message_ = scanStepCommand_
+					? "Scan step: command" : "Scan step: byte";
+			} else {
+				message_ = "ScanStep applies in Code view";
+			}
+		} else if (event.shift) {
 			// Shift+F9 OffTbl: table of offsets under the cursor.
 			offsetsWinSize_ = effectiveDisasmBits() == 64 ? 8
 				: effectiveDisasmBits() == 32 ? 4 : 2;
@@ -11399,7 +11563,13 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F11:
-		if (event.shift) {
+		if (event.alt) {
+			// Alt+F11 Naked: hide import/export/symbol
+			// names in Code view (raw addresses instead).
+			naked_ = !naked_;
+			message_ = naked_ ? "Naked addresses on"
+				: "Import names on";
+		} else if (event.shift) {
 			shiftF11();
 		} else if (event.ctrl) {
 			cycleArgFile(-1);

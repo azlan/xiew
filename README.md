@@ -211,6 +211,8 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | `Ctrl+F10` | Save state (cursor, mode, bookmarks, last search) to a `.sav` file; reload on open with `/SAV=<file>` |
 | `$` in Goto | Calculator result (`Alt+=`) substituted (`$`, `+$`, `.$`) |
 | `Alt+B` / `Ctrl+Alt` | Toggle error beeps / show file + version info |
+| `Ctrl+F7`, `Alt+F9`, `Alt+F11` | Find next different byte / scan step (command↔byte) / naked addresses (Code view) |
+| `Alt+D`, `Alt+I`, `Alt+T`, `Alt+L` | Toggle signed displacement / signed immediate / short immediate / code-part highlight (Code view) |
 | `Alt+P` / `Shift+F4` | Copy screen as text / marked block as hexdump to the clipboard |
 | Mouse | Click to place the cursor / switch pane; drag to select bytes; wheel scrolls; PercentBar click jumps by percent, wheel on it pages, wheel-click returns, double-click marks a block |
 

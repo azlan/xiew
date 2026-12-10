@@ -232,8 +232,9 @@ std::string padHexValue(uint64_t v, size_t width) {
 // larger values zero-pad to (field width + 1) digits. The field
 // tier comes from Capstone's raw digit count: 1-2 digits mean a
 // byte field (pad to 3), 3+ digits a 32-bit field (pad to 9).
-std::string formatMagnitude(uint64_t v, size_t rawDigits) {
-	if (v <= 9)
+std::string formatMagnitude(uint64_t v, size_t rawDigits,
+	bool shortForm = true) {
+	if (v <= 9 && shortForm)
 		return hexUpperValue(v);
 	return padHexValue(v, rawDigits >= 3 ? 9 : 3);
 }
@@ -274,7 +275,7 @@ bool isHexNumberToken(const std::string& t, std::string* digits) {
 // Format one "[...]" memory operand's inner text. RIP-relative
 // forms stay in the internal "[rip+<hex>]" shape for the editor.
 std::string formatBracketInner(const std::string& inner,
-	int addrSize = 4) {
+	int addrSize = 4, bool signDisplacement = true) {
 	std::string t = trimSpaces(inner);
 	if (t.compare(0, 3, "rip") == 0) {
 		size_t i = 3;
@@ -342,7 +343,7 @@ std::string formatBracketInner(const std::string& inner,
 		if (isHexNumberToken(term.text, &digits)) {
 			uint64_t v = parseHexValue(digits);
 			out += "[";
-			if (term.sign == '-')
+			if (term.sign == '-' && signDisplacement)
 				out += "-";
 			// 16-bit addressing displacements pad to
 			// 5 digits ("[bx][01234]"); others by tier.
@@ -363,7 +364,10 @@ std::string formatBracketInner(const std::string& inner,
 // negative only in [-9,-1]; otherwise the unsigned field value
 // prints minimal (<=9) or zero-padded to field-width+1 digits
 // (imm64 small values pad to 9; imm64 >= 2^32 prints hi`lo).
-std::string formatImmValue(uint64_t raw, int fieldBytes) {
+// Alt+I (signImmediate) prints every negative as -<magnitude>;
+// Alt+T (shortImmed) off pads even small values to full width.
+std::string formatImmValue(uint64_t raw, int fieldBytes,
+	bool signImmediate = false, bool shortImmed = true) {
 	if (fieldBytes <= 0)
 		return hexUpperValue(raw);
 	if (fieldBytes < 8)
@@ -377,11 +381,16 @@ std::string formatImmValue(uint64_t raw, int fieldBytes) {
 	} else {
 		sv = static_cast<int64_t>(raw);
 	}
-	if (sv < 0 && sv >= -9)
-		return "-" + std::to_string(-sv);
+	if (sv < 0) {
+		uint64_t mag = static_cast<uint64_t>(-(sv + 1)) + 1;
+		if (signImmediate)
+			return "-" + hexUpperValue(mag);
+		if (sv >= -9)
+			return "-" + std::to_string(-sv);
+	}
 	if (fieldBytes == 8 && raw >= 0x100000000ull)
 		return formatVaValue(raw);
-	if (raw <= 9)
+	if (raw <= 9 && shortImmed)
 		return hexUpperValue(raw);
 	size_t width = fieldBytes == 8 ? 9
 		: static_cast<size_t>(fieldBytes * 2 + 1);
@@ -394,7 +403,8 @@ std::string formatImmValue(uint64_t raw, int fieldBytes) {
 // When immSize > 0 the caller also passes the encoding's raw
 // immediate field, which replaces the last hex token's text.
 std::string formatPlainOperand(const std::string& text,
-	bool wordImm = false, uint64_t immRaw = 0, int immSize = 0) {
+	bool wordImm = false, uint64_t immRaw = 0, int immSize = 0,
+	bool signImmediate = false, bool shortImmed = true) {
 	std::string out;
 	out.reserve(text.size() + 4);
 	size_t immSpanStart = std::string::npos;
@@ -428,20 +438,27 @@ std::string formatPlainOperand(const std::string& text,
 				bool converted = false;
 				if (!neg && wordImm
 					&& digits.size() == 4
-					&& v >= 0xFFF6ull && v <= 0xFFFFull) {
+					&& ((signImmediate && v >= 0x8000ull)
+						|| (!signImmediate
+							&& v >= 0xFFF6ull && v <= 0xFFFFull))) {
 					neg = true;
 					v = 0x10000ull - v;
 					converted = true;
 				} else if (!neg && !wordImm
 					&& digits.size() >= 7
 					&& digits.size() <= 8
-					&& v >= 0xFFFFFFF6ull
-					&& v <= 0xFFFFFFFFull) {
+					&& ((signImmediate && v >= 0x80000000ull)
+						|| (!signImmediate
+							&& v >= 0xFFFFFFF6ull
+							&& v <= 0xFFFFFFFFull))) {
 					neg = true;
 					v = 0x100000000ull - v;
 					converted = true;
 				} else if (!neg && digits.size() >= 13
-					&& v >= 0xFFFFFFFFFFFFFFF7ull) {
+					&& ((signImmediate
+							&& v >= 0x8000000000000000ull)
+						|| (!signImmediate
+							&& v >= 0xFFFFFFFFFFFFFFF7ull))) {
 					neg = true;
 					v = ~v + 1;
 					converted = true;
@@ -454,11 +471,11 @@ std::string formatPlainOperand(const std::string& text,
 					out += formatVaValue(v);
 				} else if (!neg && wordImm
 					&& digits.size() >= 3) {
-					out += v <= 9 ? hexUpperValue(v)
+					out += (v <= 9 && shortImmed) ? hexUpperValue(v)
 						: padHexValue(v, 5);
 				} else {
 					out += formatMagnitude(v,
-						hexUpperValue(v).size());
+						hexUpperValue(v).size(), shortImmed);
 				}
 				immSpanStart = tokStart;
 				immSpanEnd = out.size();
@@ -466,18 +483,38 @@ std::string formatPlainOperand(const std::string& text,
 				continue;
 			}
 		}
+		// Bare numeric token (Capstone prints small immediates
+		// without a 0x prefix, e.g. "mov eax, 5"): track it as
+		// a candidate immediate span so the known-field
+		// replacement below can still format it (Alt+T etc.).
+		if (std::isdigit(static_cast<unsigned char>(c)) &&
+			(i == 0 || text[i - 1] == ' ' || text[i - 1] == '\t' ||
+				text[i - 1] == ',')) {
+			size_t j = i;
+			while (j < text.size() && std::isalnum(
+				static_cast<unsigned char>(text[j])))
+				++j;
+			immSpanStart = out.size();
+			out += text.substr(i, j - i);
+			immSpanEnd = out.size();
+			i = j;
+			continue;
+		}
 		out += c;
 		++i;
 	}
 	if (immSize > 0 && immSpanStart != std::string::npos)
 		out.replace(immSpanStart, immSpanEnd - immSpanStart,
-			formatImmValue(immRaw, immSize));
+			formatImmValue(immRaw, immSize, signImmediate,
+				shortImmed));
 	return out;
 }
 
 std::string formatHiewOperands(DisasmArch arch,
 	const std::string& mnemonic, const std::string& ops,
-	uint64_t immRaw = 0, int immSize = 0, int addrSize = 4) {
+	uint64_t immRaw = 0, int immSize = 0, int addrSize = 4,
+	bool signImmediate = false, bool signDisplacement = true,
+	bool shortImmed = true) {
 	if (arch != DisasmArch::X86 || ops.empty())
 		return ops;
 	// Split operands on top-level commas.
@@ -575,7 +612,8 @@ std::string formatHiewOperands(DisasmArch arch,
 			size_t e = t.find(']');
 			if (e != std::string::npos) {
 				operand = seg + formatBracketInner(
-					t.substr(1, e - 1), addrSize);
+					t.substr(1, e - 1), addrSize,
+					signDisplacement);
 				// (Hiew shows no size letter on nop hints.)
 				if (first && !sizeLetter.empty()
 					&& mnemonic != "nop")
@@ -611,7 +649,8 @@ std::string formatHiewOperands(DisasmArch arch,
 			// belongs to the last operand's last token.
 			bool lastPart = partIndex + 1 == parts.size();
 			operand = seg + formatPlainOperand(t, wordCtx,
-				immRaw, lastPart ? immSize : 0);
+				immRaw, lastPart ? immSize : 0,
+				signImmediate, shortImmed);
 		}
 		if (!out.empty())
 			out += ",";
@@ -1106,12 +1145,15 @@ Instruction Disassembler::decodeAt(const uint8_t* code, size_t length,
 }
 
 Instruction Disassembler::decodeAtMode(const uint8_t* code, size_t length,
-	uint64_t addr, int modeBits) const {
-	return decodeArch(code, length, addr, DisasmArch::X86, modeBits, false);
+	uint64_t addr, int modeBits, bool signImmediate,
+	bool signDisplacement, bool shortImmed) const {
+	return decodeArch(code, length, addr, DisasmArch::X86, modeBits,
+		false, signImmediate, signDisplacement, shortImmed);
 }
 
 Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
-	uint64_t addr, DisasmArch arch, int modeBits, bool thumb) const {
+	uint64_t addr, DisasmArch arch, int modeBits, bool thumb,
+	bool signImmediate, bool signDisplacement, bool shortImmed) const {
 	if (!code || length == 0)
 		return byteFallback(0);
 
@@ -1250,7 +1292,8 @@ Instruction Disassembler::decodeArch(const uint8_t* code, size_t length,
 	instruction.operands = armBranchOps ? *armBranchOps
 		: formatHiewOperands(arch,
 			instruction.mnemonic, insns[0].op_str, immRaw, immSize,
-			fields.addrSize);
+			fields.addrSize, signImmediate, signDisplacement,
+			shortImmed);
 	// x87 arithmetic with a register operand: Hiew spells the
 	// implicit destination explicitly ("fadd st(0),st(1)").
 	if (arch == DisasmArch::X86 &&

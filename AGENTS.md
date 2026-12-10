@@ -466,6 +466,17 @@ until F3. Stray keystrokes must never corrupt bytes.
   `Alt+B` toggles error beeps (`takeBeepRequest()`, drained by
   every frontend; `showMessage` requests one while enabled);
   `Ctrl+Alt`+char opens the `Dialog::Info` file/version screen;
+  `Ctrl+F7` Other finds the next byte != the byte at cursor in
+  the search direction; `Alt+F9` toggles ScanStep (Code search
+  steps instructions vs bytes, default command per ini);
+  `Alt+F11` Naked hides import/export/symbol names in Code
+  view (`resolveVaName`); `Alt+F5` OrdLdr is a stub message
+  (ordinal naming not implemented); `Alt+D`/`Alt+I`/`Alt+T`
+  toggle sign-of-displacement/sign-of-immediate/short-immediate
+  formatting (plumbed through `decodeArch` params, cache
+  cleared on toggle; ini defaults On/Off/On) and `Alt+L`
+  highlights the cursor's contiguous instruction run in Code
+  view (color 13 where no block color applies);
   screen shifts `Ctrl+PgDn`/`Ctrl+PgUp` (±1 line) and
   `Ctrl+Right`/`Ctrl+Left` (Hex/Text horizontal shift with cursor,
   Code opcode-column pad). Multi-file buffers: every opened file is

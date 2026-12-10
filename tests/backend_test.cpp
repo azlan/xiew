@@ -3534,6 +3534,106 @@ int main(int argc, char** argv) {
 			"Esc closes Info dialog");
 	}
 
+	// Ctrl+F7 FindOtherByte, Alt+F9 ScanStep, Alt+F11 Naked,
+	// Alt+D/I/T/L Code display toggles.
+	{
+		xiew::Editor ov;
+		ov.setViewport(16, 24);
+		check(ov.openFile(samplePath), "open file for Other/toggles");
+		uint8_t first = ov.byteAt(0);
+		size_t expectOther = ov.size();
+		for (size_t i = 1; i < ov.size(); ++i)
+			if (ov.byteAt(i) != first) { expectOther = i; break; }
+		xiew::KeyEvent cf7 = key(xiew::Key::F7);
+		cf7.ctrl = true;
+		ov.handleKey(cf7);
+		check(ov.cursorOffset() == expectOther,
+			"Ctrl+F7 finds next different byte");
+		ov.handleKey(key(xiew::Key::Enter)); // -> Code view
+		check(ov.mode() == xiew::Mode::Disasm, "Code view for toggles");
+		check(ov.scanStepCommand(), "ScanStep defaults to command");
+		xiew::KeyEvent af9 = key(xiew::Key::F9);
+		af9.alt = true;
+		ov.handleKey(af9);
+		check(!ov.scanStepCommand(), "Alt+F9 switches to byte step");
+		ov.handleKey(af9);
+		check(ov.scanStepCommand(), "Alt+F9 switches back to command");
+		xiew::KeyEvent af11 = key(xiew::Key::F11);
+		af11.alt = true;
+		ov.handleKey(af11);
+		check(ov.naked(), "Alt+F11 naked on");
+		ov.handleKey(af11);
+		check(!ov.naked(), "Alt+F11 naked off");
+		auto altChar = [&](char32_t c) {
+			xiew::KeyEvent e = ch(c);
+			e.alt = true;
+			ov.handleKey(e);
+		};
+		check(ov.signDisplacement() && ov.shortImmed() &&
+			!ov.signImmediate() && !ov.highlightCodePart(),
+			"Alt+D/I/T/L defaults match hiew8.ini");
+		altChar(U'd');
+		check(!ov.signDisplacement(), "Alt+D toggles sign displacement");
+		altChar(U'i');
+		check(ov.signImmediate(), "Alt+I toggles sign immediate");
+		altChar(U't');
+		check(!ov.shortImmed(), "Alt+T toggles short immediate");
+		altChar(U'l');
+		check(ov.highlightCodePart(), "Alt+L toggles code highlight");
+		altChar(U'd'); altChar(U'i'); altChar(U't'); altChar(U'l');
+		// Formatter-level effects (Capstone-backed decode).
+		xiew::Disassembler dis;
+		const uint8_t movImm[] = { 0xB8, 0xF0, 0xFF, 0xFF, 0xFF };
+		auto immOff = dis.decodeArch(movImm, sizeof(movImm), 0x400000,
+			xiew::DisasmArch::X86, 64, false, false, true, true);
+		auto immOn = dis.decodeArch(movImm, sizeof(movImm), 0x400000,
+			xiew::DisasmArch::X86, 64, false, true, true, true);
+		check(immOff.operands.find("0FFFFFFF0") != std::string::npos,
+			"signImmediate off prints unsigned imm32");
+		check(immOn.operands.find("-10") != std::string::npos,
+			"signImmediate on prints -10 imm32");
+		const uint8_t movSmall[] = { 0xB8, 0x05, 0x00, 0x00, 0x00 };
+		auto smallOn = dis.decodeArch(movSmall, sizeof(movSmall),
+			0x400000, xiew::DisasmArch::X86, 64, false,
+			false, true, true);
+		auto smallOff = dis.decodeArch(movSmall, sizeof(movSmall),
+			0x400000, xiew::DisasmArch::X86, 64, false,
+			false, true, false);
+		check(smallOn.operands.find(",5") != std::string::npos &&
+			smallOn.operands.find("000000005") == std::string::npos,
+			"shortImmed on prints minimal imm");
+		check(smallOff.operands.find("000000005") != std::string::npos,
+			"shortImmed off pads imm to full width");
+		const uint8_t movDisp[] = { 0x48, 0x8B, 0x45, 0xF0 };
+		auto dispOn = dis.decodeArch(movDisp, sizeof(movDisp), 0x400000,
+			xiew::DisasmArch::X86, 64, false, false, true, true);
+		auto dispOff = dis.decodeArch(movDisp, sizeof(movDisp), 0x400000,
+			xiew::DisasmArch::X86, 64, false, false, false, true);
+		check(dispOn.operands.find("[-010]") != std::string::npos,
+			"signDisplacement on prints [-010]");
+		check(dispOff.operands.find("[010]") != std::string::npos &&
+			dispOff.operands.find("[-") == std::string::npos,
+			"signDisplacement off drops disp sign");
+		// Alt+L colors the cursor's instruction run.
+		xiew::Editor hl;
+		hl.setViewport(16, 24);
+		check(hl.openFile(samplePath + ".exe"), "open PE for Alt+L");
+		hl.gotoEntryPoint();
+		hl.handleKey(key(xiew::Key::Enter)); // may already be Code
+		if (hl.mode() == xiew::Mode::Hex)
+			hl.handleKey(key(xiew::Key::Enter));
+		check(hl.mode() == xiew::Mode::Disasm, "PE in Code view");
+		xiew::KeyEvent altL = ch(U'l');
+		altL.alt = true;
+		hl.handleKey(altL);
+		bool anyHighlight = false;
+		for (const auto& line : hl.visibleLines())
+			for (int c : line.colors)
+				if (c == 13)
+					anyHighlight = true;
+		check(anyHighlight, "Alt+L highlights cursor code run");
+	}
+
 	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,
 	// .cmarkers persistence, cleared by a resizing block op.
 	{

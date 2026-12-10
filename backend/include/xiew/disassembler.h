@@ -47,13 +47,20 @@ public:
 	Instruction decodeAt(const uint8_t* code, size_t length, uint64_t addr,
 		bool addr64) const;
 	// Same, with an explicit opcode size: 16, 32 or 64 (Ctrl+F1).
+	// Trailing display toggles forward to decodeArch (see below).
 	Instruction decodeAtMode(const uint8_t* code, size_t length,
-		uint64_t addr, int modeBits) const;
+		uint64_t addr, int modeBits, bool signImmediate = false,
+		bool signDisplacement = true, bool shortImmed = true) const;
 	// Decode for an explicit machine (Shift+F1 toggles X86/ARM/ARM64).
 	// modeBits is the x86 opcode size for DisasmArch::X86; thumb selects
 	// Thumb (32-bit Thumb-2) instead of A32 for DisasmArch::ARM.
+	// The three trailing x86 display toggles default to Hiew's
+	// hiew8.ini settings (SignImmediate=Off, SignDisplacement=On,
+	// ShortImmed=On) and are driven by Editor's Alt+I/Alt+D/Alt+T.
 	Instruction decodeArch(const uint8_t* code, size_t length,
-		uint64_t addr, DisasmArch arch, int modeBits, bool thumb) const;
+		uint64_t addr, DisasmArch arch, int modeBits, bool thumb,
+		bool signImmediate = false, bool signDisplacement = true,
+		bool shortImmed = true) const;
 
 private:
 	struct Impl;
