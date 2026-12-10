@@ -73,6 +73,10 @@ jobs:
         run: |
           mkdir -p dist
           cp build/xiew build/xiew-term dist/
+          CACHE="$HOME/xiew-capstone-cache/5.0.6/linux-x64"
+          cp -L "$CACHE/libcapstone.so.5" dist/
+          ln -sf libcapstone.so.5 dist/libcapstone.so
+          cp LICENSE README.md third-party/capstone-LICENSE.txt dist/
           tar -czf xiew-linux-x64.tar.gz -C dist .
 
       - uses: actions/upload-artifact@v6
@@ -136,7 +140,7 @@ jobs:
         run: |
           mkdir -p dist
           cp build-win/xiew.exe build-win/capstone.dll dist/
-          zip -j xiew-windows-x64.zip dist/xiew.exe dist/capstone.dll
+          zip -j xiew-windows-x64.zip dist/xiew.exe dist/capstone.dll LICENSE README.md third-party/capstone-LICENSE.txt
 
       - uses: actions/upload-artifact@v6
         with:
@@ -192,7 +196,7 @@ jobs:
         run: |
           mkdir -p dist
           cp build-win32/xiew.exe build-win32/capstone.dll dist/
-          zip -j xiew-windows-win32.zip dist/xiew.exe dist/capstone.dll
+          zip -j xiew-windows-win32.zip dist/xiew.exe dist/capstone.dll LICENSE README.md third-party/capstone-LICENSE.txt
 
       - uses: actions/upload-artifact@v6
         with:
@@ -249,7 +253,7 @@ jobs:
         run: |
           mkdir -p dist
           cp build-wintui/xiew-term.exe build-wintui/capstone.dll dist/
-          zip -j xiew-windows-tui.zip dist/xiew-term.exe dist/capstone.dll
+          zip -j xiew-windows-tui.zip dist/xiew-term.exe dist/capstone.dll LICENSE README.md third-party/capstone-LICENSE.txt
 
       - uses: actions/upload-artifact@v6
         with:

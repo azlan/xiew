@@ -191,6 +191,16 @@ target_compile_options(xiew-term PRIVATE
 	$<$<CXX_COMPILER_ID:MSVC>:/utf-8>
 	$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>)
 
+if(NOT WIN32)
+	# dlopen("libcapstone.so.5") should find a bundled copy next
+	# to the executable (release tarballs ship one) before the
+	# system library; without one it falls through to the usual
+	# system search. BUILD_RPATH also covers running from the
+	# build tree with a libcapstone copied beside the binaries.
+	set_target_properties(xiew xiew-term PROPERTIES
+		BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")
+endif()
+
 # ---------------------------------------------------------------------------
 # Backend smoke test (no display required; runs the editor logic headless)
 # ---------------------------------------------------------------------------

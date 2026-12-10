@@ -58,8 +58,11 @@ Terminal frontend (`xiew-term`) in Hex view:
 Requirements: CMake ≥ 3.16, a C++17 compiler, and pkg-config packages
 `cairo`, `wayland-client`, `xkbcommon`, plus `wayland-scanner` and the
 `wayland-protocols` XML files. Capstone 5 is loaded at runtime
-(`libcapstone.so.5`); if it is unavailable the disassembler view falls
-back to `.byte` rows (consecutive `90` NOPs still pack into one row).
+(`libcapstone.so.5`); the release tarball bundles a copy (BSD-licensed —
+see `capstone-LICENSE.txt` shipped in the archives, alongside xiew's
+own MIT `LICENSE` and this README) and the binaries look next to
+themselves first. If Capstone is unavailable the disassembler view
+falls back to `.byte` rows (consecutive `90` NOPs still pack into one row).
 
 ```sh
 cmake -S . -B build
