@@ -32,7 +32,7 @@ jobs:
     runs-on: [self-hosted, linux, x64, xiew-builder]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Build
         run: |
@@ -74,7 +74,7 @@ jobs:
           cp build/xiew build/xiew-term dist/
           tar -czf xiew-linux-x64.tar.gz -C dist .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: xiew-linux-x64
           path: xiew-linux-x64.tar.gz
@@ -85,7 +85,7 @@ jobs:
     runs-on: [self-hosted, linux, x64, xiew-builder]
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Capstone 5.0.6 DLL (cached, x86 + ARM + ARM64)
         run: |
@@ -137,7 +137,7 @@ jobs:
           cp build-win/xiew.exe build-win/capstone.dll dist/
           zip -j xiew-windows-x64.zip dist/xiew.exe dist/capstone.dll
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: xiew-windows-x64
           path: xiew-windows-x64.zip
@@ -148,7 +148,7 @@ jobs:
     runs-on: [self-hosted, linux, x64, xiew-builder]
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Capstone 5.0.6 DLL (cached, i686)
         run: |
@@ -193,7 +193,7 @@ jobs:
           cp build-win32/xiew.exe build-win32/capstone.dll dist/
           zip -j xiew-windows-win32.zip dist/xiew.exe dist/capstone.dll
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: xiew-windows-win32
           path: xiew-windows-win32.zip
