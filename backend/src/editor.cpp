@@ -1690,33 +1690,33 @@ uint64_t Editor::displayAddressForOffset(size_t offset) const {
 }
 
 uint64_t Editor::basedAddressForOffset(size_t offset) const {
-	// Ctrl+F5 Basing: with a base active, displayed addresses
-	// are based *file offsets* (verified vs hiew32: gutter
-	// switches from .VA to signed based offsets); with no
-	// base they are the usual VA-or-offset values.
-	if (baseOffset_ != 0)
+	// Ctrl+F5 Basing: once a base has been applied (even 0),
+	// displayed addresses are based *file offsets*; before
+	// that they are the usual VA-or-offset values. (Probed
+	// vs hiew32: selecting +00000000 keeps based display.)
+	if (baseActive_)
 		return static_cast<uint64_t>(static_cast<int64_t>(offset) +
 			baseOffset_);
 	return displayAddressForOffset(offset);
 }
 
 std::vector<int64_t> Editor::buildBaseEntries() const {
-	// Base dialog list: previously used bases in use order,
-	// zero-padded at the front to at least 8 rows when the
-	// dialog opens fresh (hiew32 shows 8 slots), with the
-	// current base as the final entry when not already last
-	// from history recording. Selection starts on the last
-	// entry (the current base, or 0 after a fresh pad).
+	// Base dialog list: previously used bases in use order
+	// (oldest first, duplicates kept), then the current base
+	// when it is not already the last entry, zero-padded at
+	// the end to at least 8 rows (hiew32 shows 8 slots).
+	// Selection starts on the last entry.
 	std::vector<int64_t> entries = baseHistory_;
 	if (entries.empty() || entries.back() != baseOffset_)
 		entries.push_back(baseOffset_);
 	while (entries.size() < 8)
-		entries.insert(entries.end() - 1, int64_t(0));
+		entries.push_back(0);
 	return entries;
 }
 
 void Editor::recordBase(int64_t value) {
 	baseOffset_ = value;
+	baseActive_ = true;
 	baseHistory_.push_back(value);
 	if (baseHistory_.size() > 32)
 		baseHistory_.erase(baseHistory_.begin());
@@ -2040,7 +2040,7 @@ std::string Editor::titleText() const {
 		std::string fmt = formatName(executable_.format,
 			executable_.is64Bit);
 		char buf[64];
-		if (baseOffset_ != 0) {
+		if (baseActive_) {
 			// With a base active Hiew shows the signed
 			// based cursor offset instead of the VA.
 			std::string based = formatBasedValue(
@@ -2115,7 +2115,7 @@ std::string Editor::topBarRight() const {
 		: disasmArch_ == 1 ? "a32"
 		: "a" + std::to_string(disasmMode_);
 	if (!executable_.valid()) {
-		std::string off = baseOffset_ != 0
+		std::string off = baseActive_
 			? formatBasedValue(static_cast<int64_t>(cursor_) +
 				baseOffset_, '+')
 			: hexOffset(static_cast<size_t>(
@@ -2128,7 +2128,7 @@ std::string Editor::topBarRight() const {
 	uint64_t va = basedAddressForOffset(cursor_);
 	char vaBuf[40];
 	const char* dot = ".";
-	if (baseOffset_ != 0) {
+	if (baseActive_) {
 		// Based display: signed based cursor offset, no dot.
 		std::snprintf(vaBuf, sizeof(vaBuf), "%s",
 			formatBasedValue(static_cast<int64_t>(cursor_) +
@@ -2165,7 +2165,7 @@ std::string Editor::statusLine() const {
 	char buffer[160];
 	uint64_t displayAddr = displayAddressForOffset(cursor_);
 	int64_t basedCursor = static_cast<int64_t>(cursor_) + baseOffset_;
-	std::string offsetText = baseOffset_ != 0
+	std::string offsetText = baseActive_
 		? formatBasedValue(basedCursor, '\0')
 		: hexOffset(cursor_);
 	if (mode_ == Mode::Disasm) {
@@ -4270,7 +4270,7 @@ std::string Editor::dialogText() const {
 		}
 		out += baseEditing_
 			? "Enter=set base, Esc=cancel edit"
-			: "Enter=select base, Ctrl+F5=this(current), type to edit";
+			: "Enter=select base, Ctrl+F5=this(current), F6=restore VA, type to edit";
 		return out;
 	}
 	if (dialog_ == Dialog::Info) {
@@ -5003,10 +5003,14 @@ bool Editor::loadStateFromFile(const std::string& path) {
 	}
 	if (search)
 		lastSearchText_ = *search;
-	if (baseValue)
+	if (baseValue) {
 		baseOffset_ = *baseValue;
-	if (baseHistory)
+		baseActive_ = true;
+	}
+	if (baseHistory) {
 		baseHistory_ = *baseHistory;
+		baseActive_ = true;
+	}
 	if (!doc_.empty() && cursor)
 		cursor_ = std::min(*cursor, doc_.size() - 1);
 	if (top)
@@ -7978,8 +7982,8 @@ void Editor::runGotoInput(const std::string& input) {
 			showMessage("Invalid base: " + input);
 			return;
 		}
-		baseOffset_ = static_cast<int64_t>(want) -
-			static_cast<int64_t>(cursor_);
+		recordBase(static_cast<int64_t>(want) -
+			static_cast<int64_t>(cursor_));
 		message_ = "New base " +
 			hexU64(static_cast<uint64_t>(baseOffset_), false);
 		return;
@@ -11462,6 +11466,16 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			closeDialog();
 			message_ = "New base " +
 				formatBasedValue(baseOffset_, '+');
+			return;
+		}
+		if (event.key == Key::F6) {
+			// F6 in the Base dialog: restore VA display
+			// (xiew extension; Hiew has no such key).
+			baseOffset_ = 0;
+			baseActive_ = false;
+			baseEditing_ = false;
+			closeDialog();
+			message_ = "Base cleared (VA display)";
 			return;
 		}
 		if (baseEditing_) {

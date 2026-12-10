@@ -3468,6 +3468,33 @@ int main(int argc, char** argv) {
 		og.handleKey(key(xiew::Key::Enter));
 		check(og.baseOffset() == -0x300,
 			"Base list Home+Enter selects first history base");
+		// This at raw offset 0: value stays 0 but based
+		// display mode engages (gutter switches from VA to
+		// based file offsets), matching hiew32.
+		og.setCursorOffset(0);
+		og.handleKey(cf5);
+		og.handleKey(cf5);
+		check(og.baseOffset() == 0 && og.baseActive(),
+			"This at offset 0 activates base mode with value 0");
+		{
+			auto lines = og.visibleLines();
+			check(!lines.empty() &&
+				lines[0].displayAddress == lines[0].offset,
+				"based gutter at zero base shows file offsets");
+		}
+		// F6 in the Base dialog: restore VA display (xiew
+		// extension; Hiew has no such key).
+		og.handleKey(cf5); // reopen Base dialog
+		og.handleKey(key(xiew::Key::F6));
+		check(og.dialog() == xiew::Dialog::None &&
+			og.baseOffset() == 0 && !og.baseActive(),
+			"Base dialog F6 restores VA display");
+		{
+			auto lines = og.visibleLines();
+			check(!lines.empty() &&
+				lines[0].displayAddress != lines[0].offset,
+				"gutter back to VA display after F6");
+		}
 	}
 
 	// Command-line /o switches + edit-mode F12 Names window.

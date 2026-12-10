@@ -265,6 +265,10 @@ public:
 	bool scanStepCommand() const { return scanStepCommand_; }
 	// Ctrl+F5 Basing offset added to displayed addresses.
 	int64_t baseOffset() const { return baseOffset_; }
+	// True once any base has been applied (This/Enter/*XX/
+	// SavSta load): based-offset display stays engaged even
+	// when the base value itself is 0 (probed vs hiew32).
+	bool baseActive() const { return baseActive_; }
 	// Parse the argv tail: Hiew-style /o switches (/oc, /oh, /ot,
 	// /oep, /oc=oep, ...) are consumed (initial mode / open at
 	// entry point, applied on the first successful openFile);
@@ -737,6 +741,7 @@ private:
 	size_t sectionsDialogIndex_ = 0; // selection in the Sections dialog
 	int headerPage_ = 0; // F8 dialog: 0 fields, 1 sections (F6), 2 imports (F7)
 	int64_t baseOffset_ = 0; // Ctrl+F5 Basing constant
+	bool baseActive_ = false; // based display mode engaged
 	std::vector<int64_t> baseHistory_; // bases in use order (duplicates kept)
 	int baseIndex_ = 0; // Base dialog selection
 	bool baseEditing_ = false; // Base dialog inline edit active

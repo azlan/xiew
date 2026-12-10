@@ -713,7 +713,9 @@ were missing at the time of analysis. Priority order decided:
   ForOffset()` encodes exactly that switch; top bar shows
   `PE +00000000`-style signed based cursor. `*XX` in Goto
   sets base so the cursor displays XX. Saved by SavSta
-  (`base=` + `basehist=` lines). Supersedes the earlier
+  (`base=` + `basehist=` lines); `F6` inside the Base dialog
+  restores VA display (base cleared + based mode off; xiew
+  extension — Hiew has no such key). Supersedes the earlier
   gotoOrigin shortcut — the image-base jump remains via
   F8+F5 / `.VA` goto, and `gotoOrigin()` is retained as an
   internal helper),

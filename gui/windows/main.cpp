@@ -500,7 +500,7 @@ void drawRows(App& app, HDC dc, const Layout& layout) {
 		};
 
 		char offsetText[24];
-		if (app.editor.baseOffset() != 0) {
+		if (app.editor.baseActive()) {
 			int64_t v = line.displayOffset;
 			uint64_t mag = v < 0
 				? static_cast<uint64_t>(-(v + 1)) + 1

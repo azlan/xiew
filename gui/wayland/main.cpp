@@ -332,7 +332,7 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 		// Offset gutter: Hiew shows ".VA:" for executables (dot =
 		// virtual address), plain offset otherwise.
 		char offsetText[24];
-		if (app.editor.baseOffset() != 0) {
+		if (app.editor.baseActive()) {
 			int64_t v = line.displayOffset;
 			uint64_t mag = v < 0
 				? static_cast<uint64_t>(-(v + 1)) + 1

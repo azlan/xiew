@@ -565,7 +565,7 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 		int y = layout.firstRowY + static_cast<int>(row);
 		fr.fillRow(y, kDefault);
 		char offsetText[24];
-		if (app.editor.baseOffset() != 0) {
+		if (app.editor.baseActive()) {
 			int64_t v = line.displayOffset;
 			uint64_t mag = v < 0
 				? static_cast<uint64_t>(-(v + 1)) + 1
