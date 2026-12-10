@@ -713,6 +713,14 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 		}
 	}
 
+	// Rows below the last line are not drawn by the loop above.
+	// Fill them with the background so cells from the previous
+	// frame (a just-closed dialog, the previous buffer after a
+	// Tab switch to a shorter file) cannot linger on screen.
+	for (int y = layout.firstRowY + static_cast<int>(lines.size());
+		y < layout.firstRowY + layout.visibleRows; ++y)
+		fr.fillRow(y, kDefault);
+
 	if (app.editor.size() == 0) {
 		std::string message = app.initialPath.empty()
 			? "[no file loaded - pass a path: xiew-term <file>]"
