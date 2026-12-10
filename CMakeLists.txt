@@ -159,13 +159,37 @@ else()
 	target_compile_options(xiew PRIVATE -Wall -Wextra)
 endif()
 
-# Linux terminal frontend (POSIX only; no extra dependencies).
-if(NOT WIN32)
-	add_executable(xiew-term gui/terminal/main.cpp gui/terminal/input.cpp)
-	target_include_directories(xiew-term PRIVATE gui)
-	target_link_libraries(xiew-term PRIVATE xiew_backend)
-	target_compile_options(xiew-term PRIVATE -Wall -Wextra)
+# Terminal frontend: POSIX termios on Linux, Win32 console on
+# Windows (the renderer/parser/plugin-free logic in
+# gui/terminal/ is shared; gui/windows/term.cpp is the Win32
+# console input layer). Same target name on both platforms, so
+# the Windows build produces xiew-term.exe.
+set(XIEW_TERM_PLATFORM_SRC "")
+if(WIN32)
+	set(XIEW_TERM_PLATFORM_SRC gui/windows/term.cpp)
 endif()
+add_executable(xiew-term gui/terminal/main.cpp gui/terminal/input.cpp
+	${XIEW_TERM_PLATFORM_SRC})
+target_include_directories(xiew-term PRIVATE gui)
+target_link_libraries(xiew-term PRIVATE xiew_backend)
+if(WIN32)
+	target_compile_definitions(xiew-term PRIVATE
+		_WIN32_WINNT=0x0501 WINVER=0x0501 _CRT_SECURE_NO_WARNINGS)
+	# Console subsystem pinned to 5.01 like the other Windows
+	# targets so the loader accepts the binary on XP; statically
+	# linked against the MinGW runtimes (MSVC gets /MT above).
+	if(MINGW)
+		target_link_options(xiew-term PRIVATE
+			-static -static-libgcc -static-libstdc++ -s
+			-Wl,--subsystem,console:5.01)
+	elseif(MSVC)
+		target_link_options(xiew-term PRIVATE /SUBSYSTEM:CONSOLE,5.01)
+	endif()
+endif()
+target_compile_options(xiew-term PRIVATE
+	$<$<CXX_COMPILER_ID:MSVC>:/W4>
+	$<$<CXX_COMPILER_ID:MSVC>:/utf-8>
+	$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>)
 
 # ---------------------------------------------------------------------------
 # Backend smoke test (no display required; runs the editor logic headless)

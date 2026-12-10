@@ -1,12 +1,14 @@
-// xiew -- Linux terminal frontend.
+// xiew -- terminal frontend (Linux terminal / Windows console).
 //
-// A plain termios/ANSI frontend driving the same backend as the
-// Wayland and Win32 GUIs: poll(stdin, 16ms) -> escape-parser events
-// -> Editor::handleKey / mouse setters -> syncViewport (in cells)
-// -> render a full frame of ANSI 16-color runs -> write(). No new
-// dependencies beyond POSIX. Mouse is SGR reporting (1006+1002);
-// clipboard goes out as OSC 52; resize via SIGWINCH; the terminal
-// is always restored on exit (RAII + signal flags).
+// A plain ANSI frontend driving the same backend as the Wayland
+// and Win32 GUIs: poll input (16ms) -> escape-parser events ->
+// Editor::handleKey / mouse setters -> syncViewport (in cells)
+// -> render a full frame of ANSI 16-color runs -> write it out.
+// No new dependencies beyond POSIX termios on Linux, or the
+// Win32 console API (gui/windows/term.cpp) on Windows. Mouse is
+// SGR reporting (1006+1002); clipboard goes out as OSC 52;
+// resize is re-queried every loop; the terminal is always
+// restored on exit (RAII + quit flags).
 
 #include <algorithm>
 #include <chrono>
@@ -20,10 +22,27 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include "windows/term.h"
+// VT output flag (Windows 10+); enablement is decided at runtime
+// in supportsVtProcessing(), so the byte value is all we need
+// in headers restricted to XP (_WIN32_WINNT=0x0501).
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+#else
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
+#endif
 
 #include "terminal/input.h"
 #include "xiew/editor.h"
@@ -49,6 +68,40 @@ uint64_t nowMsMono() {
 			.time_since_epoch())
 			.count());
 }
+
+#ifdef _WIN32
+// wcwidth() is POSIX; MSVC has no equivalent. The renderer only
+// needs cell widths for its own byte accounting, and every
+// glyph it draws (DOS palette box drawing, CP437 cells) is
+// single-width; wide ranges are listed so CJK text in file
+// names still measures correctly. Combining/control code
+// points report -1, which strWidth() counts as one cell,
+// matching the POSIX path's handling of its zero return.
+int termWcwidth(char32_t cp) {
+	if (cp == 0)
+		return 0;
+	if (cp < 0x20 || (cp >= 0x7F && cp < 0xA0))
+		return -1;
+	if ((cp >= 0x1100 && cp <= 0x115F) ||
+		(cp >= 0x2E80 && cp <= 0x303E) ||
+		(cp >= 0x3041 && cp <= 0x33FF) ||
+		(cp >= 0x3400 && cp <= 0x4DBF) ||
+		(cp >= 0x4E00 && cp <= 0x9FFF) ||
+		(cp >= 0xA000 && cp <= 0xA4CF) ||
+		(cp >= 0xAC00 && cp <= 0xD7A3) ||
+		(cp >= 0xF900 && cp <= 0xFAFF) ||
+		(cp >= 0xFE10 && cp <= 0xFE19) ||
+		(cp >= 0xFE30 && cp <= 0xFE6F) ||
+		(cp >= 0xFF00 && cp <= 0xFF60) ||
+		(cp >= 0xFFE0 && cp <= 0xFFE6) ||
+		(cp >= 0x1F300 && cp <= 0x1F64F) ||
+		(cp >= 0x1F900 && cp <= 0x1F9FF) ||
+		(cp >= 0x20000 && cp <= 0x2FFFD) ||
+		(cp >= 0x30000 && cp <= 0x3FFFD))
+		return 2;
+	return 1;
+}
+#endif
 
 // Display width of a UTF-8 string in terminal cells.
 int strWidth(const std::string& s) {
@@ -78,7 +131,11 @@ int strWidth(const std::string& s) {
 		} else {
 			cp = 0xFFFD;
 		}
+#ifdef _WIN32
+		int cw = termWcwidth(cp);
+#else
 		int cw = wcwidth(static_cast<wchar_t>(cp));
+#endif
 		w += cw > 0 ? cw : 1;
 		i += static_cast<size_t>(len);
 	}
@@ -311,7 +368,7 @@ struct Frame {
 	void moveTo(int r, int c) {
 		if (r == curRow && c == curCol)
 			return;
-		out += "\e[";
+		out += "\x1b[";
 		out += std::to_string(r + 1);
 		out += ';';
 		out += std::to_string(c + 1);
@@ -322,24 +379,24 @@ struct Frame {
 	void style(Style s) {
 		if (s.fg == curFg && s.bg == curBg)
 			return;
-		out += "\e[0m";
+		out += "\x1b[0m";
 		auto emit = [&](int code, bool isBg) {
 			if (gColorMode == ColorMode::Ansi16) {
-				out += "\e[";
+				out += "\x1b[";
 				out += std::to_string(code);
 				out += 'm';
 				return;
 			}
 			Rgb c = kAnsiRgb[ansiIndex(code, isBg)];
 			if (gColorMode == ColorMode::TrueColor) {
-				out += isBg ? "\e[48;2;" : "\e[38;2;";
+				out += isBg ? "\x1b[48;2;" : "\x1b[38;2;";
 				out += std::to_string(c.r);
 				out += ';';
 				out += std::to_string(c.g);
 				out += ';';
 				out += std::to_string(c.b);
 			} else {
-				out += isBg ? "\e[48;5;" : "\e[38;5;";
+				out += isBg ? "\x1b[48;5;" : "\x1b[38;5;";
 				out += std::to_string(nearest256(c));
 			}
 			out += 'm';
@@ -1138,7 +1195,7 @@ void drawDialog(App& app, Frame& fr) {
 std::string renderFrame(App& app) {
 	Frame fr;
 	fr.width = app.width;
-	fr.out += "\e[?25l"; // hide cursor while drawing
+	fr.out += "\x1b[?25l"; // hide cursor while drawing
 	drawTopBar(app, fr);
 	Layout layout = computeLayout(app);
 	drawRuler(app, fr, layout);
@@ -1150,12 +1207,12 @@ std::string renderFrame(App& app) {
 	// unnecessary — the editor cursor round-trips fine).
 	int r = cc.row >= 0 ? cc.row : 0;
 	int c = cc.col;
-	fr.out += "\e[";
+	fr.out += "\x1b[";
 	fr.out += std::to_string(r + 1);
 	fr.out += ';';
 	fr.out += std::to_string(c + 1);
 	fr.out += 'H';
-	fr.out += "\e[?25h";
+	fr.out += "\x1b[?25h";
 	return fr.out;
 }
 
@@ -1378,28 +1435,181 @@ void handleMouse(App& app, const MouseEvent& mev) {
 
 // --- signals / terminal guard --------------------------------------------
 
+#ifndef _WIN32
 volatile sig_atomic_t gResizeFlag = 0;
+#endif
 volatile sig_atomic_t gQuitFlag = 0;
 
+#ifndef _WIN32
 void onSigWinch(int) { gResizeFlag = 1; }
 void onSigQuit(int) { gQuitFlag = 1; }
+#else
+// While the Ctrl+Z suspend shell runs, console control events
+// belong to it; our handler must not set the quit flag.
+volatile sig_atomic_t gWinSuspended = 0;
+
+BOOL WINAPI consoleCtrlHandler(DWORD type) {
+	if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT ||
+		type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT ||
+		type == CTRL_SHUTDOWN_EVENT) {
+		if (!gWinSuspended)
+			gQuitFlag = 1;
+		return TRUE; // main loop leaves the terminal cleanly
+	}
+	return FALSE;
+}
+
+bool stdinIsConsole() {
+	DWORD mode = 0;
+	HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+	return h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode);
+}
+
+bool stdoutIsConsole() {
+	DWORD mode = 0;
+	HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+	return h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode);
+}
+
+// True on Windows 10 (build 10586+) conhosts, where the console
+// interprets ANSI/VT output. Queried via RtlGetVersion (the
+// manifest-aware GetVersionEx lies about Windows 10) and
+// resolved dynamically so the exe still loads on XP.
+bool supportsVtProcessing() {
+	HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+	if (!ntdll)
+		return false;
+	using RtlGetVersionFn = LONG(NTAPI*)(OSVERSIONINFOEXW*);
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-function-type"
+#endif
+	auto rtlGetVersion = reinterpret_cast<RtlGetVersionFn>(
+		reinterpret_cast<void*>(GetProcAddress(ntdll,
+			"RtlGetVersion")));
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+	if (!rtlGetVersion)
+		return false;
+	OSVERSIONINFOEXW vi{};
+	vi.dwOSVersionInfoSize = sizeof(vi);
+	if (rtlGetVersion(&vi) != 0)
+		return false;
+	return vi.dwMajorVersion > 10 ||
+		(vi.dwMajorVersion == 10 && vi.dwBuildNumber >= 10586);
+}
+#endif
+
+// Write raw bytes (escape sequences) to the console/terminal.
+void writeStdoutBytes(const char* s, size_t n) {
+#ifndef _WIN32
+	while (n > 0) {
+		ssize_t w = ::write(STDOUT_FILENO, s, n);
+		if (w <= 0)
+			break;
+		s += w;
+		n -= static_cast<size_t>(w);
+	}
+#else
+	HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+	if (out == INVALID_HANDLE_VALUE)
+		return;
+	while (n > 0) {
+		DWORD written = 0;
+		if (!WriteFile(out, s, static_cast<DWORD>(n), &written,
+				nullptr) ||
+			written == 0)
+			break;
+		s += written;
+		n -= written;
+	}
+#endif
+}
+
+// Write one rendered frame. On Windows the frame is UTF-8 text
+// (box drawing, CP437 glyphs); WriteConsoleW takes wide chars,
+// so convert first -- this keeps glyphs correct regardless of
+// the console output code page. The embedded ANSI escapes are
+// ASCII and pass through untouched either way.
+void writeStdoutFrame(const std::string& frame) {
+#ifndef _WIN32
+	size_t off = 0;
+	while (off < frame.size()) {
+		ssize_t w = ::write(STDOUT_FILENO, frame.data() + off,
+			frame.size() - off);
+		if (w <= 0)
+			break;
+		off += static_cast<size_t>(w);
+	}
+#else
+	HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+	if (out == INVALID_HANDLE_VALUE)
+		return;
+	int len = MultiByteToWideChar(CP_UTF8, 0, frame.data(),
+		static_cast<int>(frame.size()), nullptr, 0);
+	if (len <= 0) {
+		writeStdoutBytes(frame.data(), frame.size());
+		return;
+	}
+	std::wstring wide(static_cast<size_t>(len), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, frame.data(),
+		static_cast<int>(frame.size()), wide.data(), len);
+	DWORD off = 0;
+	DWORD total = static_cast<DWORD>(wide.size());
+	while (off < total) {
+		DWORD written = 0;
+		if (!WriteConsoleW(out, wide.data() + off, total - off,
+				&written, nullptr) ||
+			written == 0)
+			break;
+		off += written;
+	}
+#endif
+}
 
 struct TerminalGuard {
+#ifdef _WIN32
+	HANDLE inHandle = INVALID_HANDLE_VALUE;
+	HANDLE outHandle = INVALID_HANDLE_VALUE;
+	DWORD origInMode = 0;
+	DWORD origOutMode = 0;
+	bool haveInMode = false;
+	bool haveOutMode = false;
+#else
 	termios orig{};
+#endif
 	bool entered = false;
 	bool kittyEnabled = false; // desired (terminal answered CSI ? u)
 	bool kittyPushed = false; // CSI >15u currently in effect
 	static void writeStr(const char* s) {
-		size_t n = std::strlen(s);
-		while (n > 0) {
-			ssize_t w = ::write(STDOUT_FILENO, s, n);
-			if (w <= 0)
-				break;
-			s += w;
-			n -= static_cast<size_t>(w);
-		}
+		writeStdoutBytes(s, std::strlen(s));
 	}
 	void enter() {
+#ifdef _WIN32
+		inHandle = GetStdHandle(STD_INPUT_HANDLE);
+		outHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+		if (inHandle == INVALID_HANDLE_VALUE ||
+			outHandle == INVALID_HANDLE_VALUE)
+			return;
+		if (!GetConsoleMode(inHandle, &origInMode))
+			return;
+		haveInMode = true;
+		// Raw key input: no line editing/echo, no Ctrl+C
+		// processing (records carry the control state);
+		// mouse input stays enabled.
+		DWORD rawIn = origInMode & ~(ENABLE_LINE_INPUT |
+			ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
+		rawIn |= ENABLE_MOUSE_INPUT;
+		SetConsoleMode(inHandle, rawIn);
+		if (GetConsoleMode(outHandle, &origOutMode)) {
+			haveOutMode = true;
+			DWORD outMode = origOutMode;
+			if (supportsVtProcessing())
+				outMode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+			SetConsoleMode(outHandle, outMode);
+		}
+#else
 		if (tcgetattr(STDIN_FILENO, &orig) != 0)
 			return;
 		termios raw = orig;
@@ -1407,18 +1617,19 @@ struct TerminalGuard {
 		raw.c_cc[VMIN] = 0;
 		raw.c_cc[VTIME] = 0;
 		tcsetattr(STDIN_FILENO, TCSANOW, &raw);
-		writeStr("\e[?1049h"); // alternate screen
-		writeStr("\e[?1006h\e[?1002h"); // SGR mouse + button tracking
+#endif
+		writeStr("\x1b[?1049h"); // alternate screen
+		writeStr("\x1b[?1006h\x1b[?1002h"); // SGR mouse + button tracking
 		entered = true;
 		if (kittyEnabled && !kittyPushed) {
-			writeStr("\e[>15u"); // Kitty keyboard flags 1|2|4|8
+			writeStr("\x1b[>15u"); // Kitty keyboard flags 1|2|4|8
 			kittyPushed = true;
 		}
 	}
 	void enableKitty() {
 		kittyEnabled = true;
 		if (entered && !kittyPushed) {
-			writeStr("\e[>15u");
+			writeStr("\x1b[>15u");
 			kittyPushed = true;
 		}
 	}
@@ -1426,30 +1637,72 @@ struct TerminalGuard {
 		if (!entered)
 			return;
 		if (kittyPushed) {
-			writeStr("\e[<u"); // pop Kitty keyboard flags
+			writeStr("\x1b[<u"); // pop Kitty keyboard flags
 			kittyPushed = false;
 		}
-		writeStr("\e[?1002l\e[?1006l");
-		writeStr("\e[?25h");
-		writeStr("\e[?1049l");
+		writeStr("\x1b[?1002l\x1b[?1006l");
+		writeStr("\x1b[?25h");
+		writeStr("\x1b[?1049l");
+#ifdef _WIN32
+		if (haveInMode)
+			SetConsoleMode(inHandle, origInMode);
+		if (haveOutMode)
+			SetConsoleMode(outHandle, origOutMode);
+		haveInMode = haveOutMode = false;
+#else
 		tcsetattr(STDIN_FILENO, TCSANOW, &orig);
+#endif
 		entered = false;
 	}
 	~TerminalGuard() { leave(); }
 };
 
 void queryWinsize(App& app) {
+#ifdef _WIN32
+	// The window rectangle is the visible cell grid (the
+	// buffer may be taller with scrollback on legacy hosts).
+	HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+	if (out == INVALID_HANDLE_VALUE)
+		return;
+	CONSOLE_SCREEN_BUFFER_INFO csbi{};
+	if (GetConsoleScreenBufferInfo(out, &csbi)) {
+		int w = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+		int h = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+		if (w > 0 && h > 0) {
+			app.width = w;
+			app.height = h;
+		}
+	}
+#else
 	struct winsize ws {};
 	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 &&
 		ws.ws_col > 0 && ws.ws_row > 0) {
 		app.width = ws.ws_col;
 		app.height = ws.ws_row;
 	}
+#endif
+}
+
+// Read one chunk of input bytes, waiting up to timeoutMs.
+// Returns the byte count (> 0), 0 on timeout, -1 on EOF/error.
+int readInputChunk(uint8_t* data, size_t cap, int timeoutMs) {
+#ifdef _WIN32
+	return xiewtermwin::pollConsoleBytes(data, cap, timeoutMs);
+#else
+	struct pollfd pfd {};
+	pfd.fd = STDIN_FILENO;
+	pfd.events = POLLIN;
+	int ready = poll(&pfd, 1, timeoutMs);
+	if (ready <= 0 || !(pfd.revents & POLLIN))
+		return ready < 0 ? -1 : 0;
+	ssize_t n = ::read(STDIN_FILENO, data, cap);
+	return n > 0 ? static_cast<int>(n) : -1;
+#endif
 }
 
 void drainClipboard(App& app) {
 	if (auto text = app.editor.takeClipboardRequest()) {
-		std::string out = "\e]52;c;";
+		std::string out = "\x1b]52;c;";
 		out += base64Encode(*text);
 		out += '\a';
 		TerminalGuard::writeStr(out.c_str());
@@ -1463,7 +1716,7 @@ void syncTitle(App& app) {
 		std::string clean;
 		for (char ch : title)
 			clean += (static_cast<uint8_t>(ch) < 0x20) ? ' ' : ch;
-		std::string out = "\e]2;";
+		std::string out = "\x1b]2;";
 		out += clean;
 		out += '\a';
 		TerminalGuard::writeStr(out.c_str());
@@ -1473,13 +1726,24 @@ void syncTitle(App& app) {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
 	std::setlocale(LC_ALL, "");
+#else
+	(void)argc;
+	(void)argv;
+#endif
 	detectColorMode();
 	App app;
 	{
 		std::vector<std::string> args;
+#ifdef _WIN32
+		// Wide command line -> UTF-8 (ANSI argv would
+		// mangle non-codepage paths).
+		args = xiewtermwin::commandLineArgsUtf8();
+#else
 		for (int i = 1; i < argc; ++i)
 			args.push_back(argv[i]);
+#endif
 		app.editor.applyCommandLine(args);
 		app.argFiles = app.editor.argFiles();
 	}
@@ -1491,11 +1755,16 @@ int main(int argc, char** argv) {
 			app.initialPath.c_str());
 		return 1;
 	}
+#ifdef _WIN32
+	if (!stdinIsConsole() || !stdoutIsConsole()) {
+#else
 	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+#endif
 		std::fprintf(stderr, "xiew-term: needs a terminal on stdin/stdout\n");
 		return 1;
 	}
 
+#ifndef _WIN32
 	struct sigaction sa {};
 	sa.sa_handler = onSigWinch;
 	sigemptyset(&sa.sa_mask);
@@ -1504,6 +1773,9 @@ int main(int argc, char** argv) {
 	sa.sa_handler = onSigQuit;
 	sigaction(SIGINT, &sa, nullptr);
 	sigaction(SIGTERM, &sa, nullptr);
+#else
+	SetConsoleCtrlHandler(consoleCtrlHandler, TRUE);
+#endif
 
 	TerminalGuard guard;
 	guard.enter();
@@ -1525,8 +1797,11 @@ int main(int argc, char** argv) {
 	// encoding unnecessarily). Keys typed during the window are
 	// buffered and dispatched first thing in the main loop.
 	std::vector<InputEvent> backlog;
+#ifndef _WIN32
+	// (Windows consoles deliver records with full modifier
+	// state, so there is no Kitty negotiation to do there.)
 	{
-		TerminalGuard::writeStr("\e[?u");
+		TerminalGuard::writeStr("\x1b[?u");
 		uint64_t deadline = nowMsMono() + 120;
 		bool kitty = false;
 		while (!kitty && nowMsMono() < deadline) {
@@ -1559,24 +1834,31 @@ int main(int argc, char** argv) {
 		if (kitty)
 			guard.enableKitty();
 	}
+#endif
 	while (!app.editor.quitRequested() && !gQuitFlag) {
+#ifdef _WIN32
+		// No SIGWINCH: re-query the size every pass.
+		{
+			int ow = app.width, oh = app.height;
+			queryWinsize(app);
+			if (app.width != ow || app.height != oh)
+				app.dirty = true;
+		}
+#else
 		if (gResizeFlag) {
 			gResizeFlag = 0;
 			queryWinsize(app);
 			app.dirty = true;
 		}
-		struct pollfd pfd {};
-		pfd.fd = STDIN_FILENO;
-		pfd.events = POLLIN;
-		int ready = poll(&pfd, 1, 16);
+#endif
 		std::vector<InputEvent> events;
-		if (ready > 0 && (pfd.revents & POLLIN)) {
-			ssize_t n = ::read(STDIN_FILENO, readBuf.data(),
-				readBuf.size());
-			if (n <= 0)
-				break;
+		int nread = readInputChunk(readBuf.data(),
+			readBuf.size(), 16);
+		if (nread < 0)
+			break;
+		if (nread > 0) {
 			auto ev = parser.feed(readBuf.data(),
-				static_cast<size_t>(n), nowMsMono());
+				static_cast<size_t>(nread), nowMsMono());
 			events.insert(events.end(), ev.begin(), ev.end());
 		}
 		auto flushed = parser.pollTimeout(nowMsMono());
@@ -1624,6 +1906,18 @@ int main(int argc, char** argv) {
 			// (Raw mode delivers it as a byte, not SIGTSTP.)
 			if (ev.key.key == Key::Char && ev.key.ch == U'z' &&
 				ev.key.ctrl) {
+#ifdef _WIN32
+				// No SIGTSTP on Windows: leave the
+				// terminal and run an interactive
+				// shell to exit from, then re-enter.
+				gWinSuspended = 1;
+				guard.leave();
+				xiewtermwin::runSuspendedShell();
+				gWinSuspended = 0;
+				guard.enter();
+				app.dirty = true;
+				continue;
+#else
 				guard.leave();
 				std::signal(SIGTSTP, SIG_DFL);
 				std::raise(SIGTSTP);
@@ -1631,6 +1925,7 @@ int main(int argc, char** argv) {
 				guard.enter();
 				app.dirty = true;
 				continue;
+#endif
 			}
 			app.altHeld = ev.key.alt;
 			app.ctrlHeld = ev.key.ctrl;
@@ -1647,18 +1942,28 @@ int main(int argc, char** argv) {
 		}
 		if (serviceMessage(app))
 			app.dirty = true;
+#ifdef _WIN32
+		// Poll physical modifier state (like the GUI
+		// frontends): a bare Alt/Ctrl/Shift tap then swaps
+		// the F-key bar even between key events.
+		{
+			bool a = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+			bool c = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+			bool s = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+			if (a != app.altHeld || c != app.ctrlHeld ||
+				s != app.shiftHeld) {
+				app.altHeld = a;
+				app.ctrlHeld = c;
+				app.shiftHeld = s;
+				app.dirty = true;
+			}
+		}
+#endif
 		syncTitle(app);
 		if (app.dirty) {
 			syncViewport(app);
 			std::string frame = renderFrame(app);
-			size_t off = 0;
-			while (off < frame.size()) {
-				ssize_t w = ::write(STDOUT_FILENO,
-					frame.data() + off, frame.size() - off);
-				if (w <= 0)
-					break;
-				off += static_cast<size_t>(w);
-			}
+			writeStdoutFrame(frame);
 			app.dirty = false;
 		}
 	}

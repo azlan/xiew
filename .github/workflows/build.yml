@@ -2,6 +2,7 @@
 #   linux        native build (Wayland + terminal frontends) + tests
 #   windows-x64  MinGW-w64 cross-compile + Capstone DLL, Wine test
 #   windows-win32 MinGW-w64 i686 cross-compile (XP, PE32/subsystem 5.01)
+#   windows-tui  MinGW-w64 i686 console build of xiew-term (PE32/console 5.01)
 #
 # The runner must carry the label "xiew-builder" (see README/setup
 # notes) and have the build dependencies preinstalled (they are not
@@ -197,4 +198,61 @@ jobs:
         with:
           name: xiew-windows-win32
           path: xiew-windows-win32.zip
+          if-no-files-found: error
+
+  windows-tui:
+    name: Windows TUI (MinGW-w64 i686 console)
+    runs-on: [self-hosted, linux, x64, xiew-builder]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Capstone 5.0.6 DLL (cached, i686)
+        run: |
+          CACHE="$HOME/xiew-capstone-cache/5.0.6/mingw-i686"
+          mkdir -p "$CACHE"
+          if [ ! -f "$CACHE/libcapstone.dll" ]; then
+            git clone --depth 1 --branch 5.0.6 \
+              https://github.com/capstone-engine/capstone.git "$RUNNER_TEMP/capstone"
+            cmake -S "$RUNNER_TEMP/capstone" -B "$RUNNER_TEMP/capstone-build" \
+              -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/mingw-w64-i686.cmake" \
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+              -DCAPSTONE_X86_SUPPORT=ON -DCAPSTONE_ARM_SUPPORT=ON \
+              -DCAPSTONE_ARM64_SUPPORT=ON \
+              -DCAPSTONE_BPF_SUPPORT=OFF -DCAPSTONE_EVM_SUPPORT=OFF \
+              -DCAPSTONE_M680X_SUPPORT=OFF -DCAPSTONE_MIPS_SUPPORT=OFF \
+              -DCAPSTONE_M68K_SUPPORT=OFF -DCAPSTONE_MOS65XX_SUPPORT=OFF \
+              -DCAPSTONE_PPC_SUPPORT=OFF -DCAPSTONE_RISCV_SUPPORT=OFF \
+              -DCAPSTONE_SH_SUPPORT=OFF -DCAPSTONE_SPARC_SUPPORT=OFF \
+              -DCAPSTONE_SYSZ_SUPPORT=OFF -DCAPSTONE_TMS320C64X_SUPPORT=OFF \
+              -DCAPSTONE_TRICORE_SUPPORT=OFF -DCAPSTONE_WASM_SUPPORT=OFF \
+              -DCAPSTONE_XCORE_SUPPORT=OFF
+            cmake --build "$RUNNER_TEMP/capstone-build" --parallel
+            cp "$RUNNER_TEMP/capstone-build/libcapstone.dll" "$CACHE"/
+          else
+            echo "Capstone cache hit: $CACHE"
+          fi
+
+      - name: Build xiew-term (MinGW i686, console)
+        run: |
+          cmake -S . -B build-wintui \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-wintui --parallel
+          cp "$HOME/xiew-capstone-cache/5.0.6/mingw-i686/libcapstone.dll" build-wintui/capstone.dll
+          # Header audit only (no 32-bit Wine): expect PE32, console
+          # subsystem 5.01.
+          file build-wintui/xiew-term.exe
+          i686-w64-mingw32-objdump -p build-wintui/xiew-term.exe | grep -i subsystem
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build-wintui/xiew-term.exe build-wintui/capstone.dll dist/
+          zip -j xiew-windows-tui.zip dist/xiew-term.exe dist/capstone.dll
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: xiew-windows-tui
+          path: xiew-windows-tui.zip
           if-no-files-found: error

@@ -5,8 +5,8 @@ A Hiew clone — hex editor and multi-architecture disassembler
 It ships three frontends over one shared editor core: a native
 Wayland GUI on Linux, a pure Win32 (GDI) frontend for Windows
 (cross-builds with MinGW from Linux; the 32-bit build even runs on
-Windows XP), and a Linux terminal frontend that needs nothing but
-POSIX termios/ANSI.
+Windows XP), and a terminal frontend for Linux and Windows
+console (`xiew-term`).
 
 **Highlights**
 
@@ -139,6 +139,25 @@ Build `capstone.dll` with the i686 toolchain file instead of the
 x86_64 one and drop the 32-bit DLL next to the 32-bit `xiew.exe`
 (the 64-bit DLL won't load). Per-monitor DPI awareness doesn't
 exist on XP — the font follows the system DPI setting instead.
+
+The same 32-bit toolchain also builds the console (TUI)
+frontend, `xiew-term.exe` — the terminal frontend ported to the
+Win32 console API (PE32, console subsystem 5.01, statically
+linked; runs on Windows XP and later):
+
+```sh
+cmake --build build-win32 -j --target xiew-term
+build-win32\xiew-term.exe path\to\binary
+```
+
+It drives the same ANSI renderer and input parser as the Linux
+terminal build (console `INPUT_RECORD`s are translated to the
+terminal byte sequences the parser expects, including SGR mouse
+reports). Colors render through the console's VT support where
+available (Windows 10+ conhost / Windows Terminal; earlier hosts
+show the layout without ANSI colors). `Ctrl+Z` suspends into an
+interactive `cmd.exe` shell and resumes on exit, in place of
+POSIX job control.
 
 ### Terminal frontend notes
 
