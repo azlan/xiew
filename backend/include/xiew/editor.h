@@ -23,6 +23,7 @@
 #include "xiew/document.h"
 #include "xiew/executable.h"
 #include "xiew/key.h"
+#include "xiew/version.h"
 
 namespace xiew {
 
@@ -240,10 +241,14 @@ public:
 		argIndex_ = 0;
 	}
 	const std::vector<std::string>& argFiles() const { return argFiles_; }
+	// True when a -v/--version argument was present (frontends
+	// print xiew::kVersion and exit before opening anything).
+	bool versionRequested() const { return versionRequested_; }
 	// Parse the argv tail: Hiew-style /o switches (/oc, /oh, /ot,
 	// /oep, /oc=oep, ...) are consumed (initial mode / open at
 	// entry point, applied on the first successful openFile);
-	// everything else becomes the Ctrl+F11/F12 file list.
+	// -v/-V/--version set versionRequested() and are likewise
+	// consumed; everything else becomes the Ctrl+F11/F12 file list.
 	void applyCommandLine(const std::vector<std::string>& args);
 	// Drive timed macro playback (delayMs > 0); call each loop
 	// iteration with a monotonic ms clock. True if events ran.
@@ -604,6 +609,7 @@ private:
 	bool replaceSearchHex_ = false; // search section mode (hex field last used)
 	bool replaceReplHex_ = false; // replacement section mode
 	std::vector<std::string> argFiles_; // command-line files (Ctrl+F11/F12)
+	bool versionRequested_ = false; // -v/--version seen by applyCommandLine
 	std::optional<Mode> initialMode_; // pending /oc|/oh|/ot switch
 	bool openAtEntry_ = false; // pending /oep switch
 	// Timed macro playback queue (delayMs > 0 macros).

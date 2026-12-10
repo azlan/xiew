@@ -3390,6 +3390,19 @@ int main(int argc, char** argv) {
 			sw.argFiles()[0] == samplePath + ".exe" &&
 			sw.argFiles()[1] == "/opt/data.bin",
 			"applyCommandLine filters switches, keeps paths");
+		check(!sw.versionRequested(),
+			"no versionRequested without -v/--version");
+		sw.applyCommandLine({ "-v" });
+		check(sw.versionRequested() && sw.argFiles().empty(),
+			"-v sets versionRequested, not a file");
+		sw.applyCommandLine({ "--version", samplePath });
+		check(sw.versionRequested() &&
+			sw.argFiles().size() == 1 &&
+			sw.argFiles()[0] == samplePath,
+			"--version sets flag, keeps files");
+		sw.applyCommandLine({ samplePath });
+		check(!sw.versionRequested(),
+			"versionRequested resets on reparse");
 		check(sw.openFile(samplePath + ".exe"),
 			"open PE via /oc=oep");
 		check(sw.mode() == xiew::Mode::Disasm &&

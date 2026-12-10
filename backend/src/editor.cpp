@@ -1634,9 +1634,14 @@ bool Editor::gotoOrigin() {
 void Editor::applyCommandLine(const std::vector<std::string>& args) {
 	argFiles_.clear();
 	argIndex_ = 0;
+	versionRequested_ = false;
 	for (const std::string& a : args) {
 		bool consumed = false;
-		if (a.size() >= 2 && (a[0] == '/' || a[0] == '-') &&
+		if (a == "-v" || a == "-V" || a == "--version") {
+			versionRequested_ = true;
+			consumed = true;
+		}
+		if (!consumed && a.size() >= 2 && (a[0] == '/' || a[0] == '-') &&
 			(a[1] == 'o' || a[1] == 'O')) {
 			std::string rest = lowerAscii(a.substr(2));
 			std::string modePart = rest, actionPart;

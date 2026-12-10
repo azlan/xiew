@@ -2060,6 +2060,14 @@ int xiewWinMain(HINSTANCE hInstance) {
 		app.editor.applyCommandLine(args);
 		app.argFiles = app.editor.argFiles();
 	}
+	if (app.editor.versionRequested()) {
+		// GUI-subsystem binary: no console to print to, so
+		// report the version in a message box and exit.
+		std::string text = std::string("xiew ") + xiew::kVersion;
+		MessageBoxA(nullptr, text.c_str(), "xiew",
+			MB_OK | MB_ICONINFORMATION);
+		return 0;
+	}
 	if (!app.argFiles.empty())
 		app.initialPath = app.argFiles[0];
 	if (!app.initialPath.empty() && !app.editor.openFile(app.initialPath)) {

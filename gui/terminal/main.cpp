@@ -1755,6 +1755,10 @@ int main(int argc, char** argv) {
 		app.editor.applyCommandLine(args);
 		app.argFiles = app.editor.argFiles();
 	}
+	if (app.editor.versionRequested()) {
+		std::printf("xiew-term %s\n", xiew::kVersion);
+		return 0;
+	}
 	if (!app.argFiles.empty())
 		app.initialPath = app.argFiles[0];
 	if (!app.initialPath.empty() &&
