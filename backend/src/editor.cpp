@@ -1392,6 +1392,13 @@ bool Editor::openFile(const std::string& path) {
 		openAtEntry_ = false;
 		gotoEntryPoint();
 	}
+	if (!savPath_.empty()) {
+		// /SAV=<state file>: restore cursor/bookmarks saved
+		// by Ctrl+F10 when the state names this file. The
+		// saved position wins over /oep when both are given.
+		loadStateFromFile(savPath_);
+		savPath_.clear();
+	}
 	// Names/comments: fresh set for this file, autoloading the
 	// "<path>.names" text sidecar when one exists.
 	names_.clear();
@@ -1445,6 +1452,7 @@ bool Editor::switchToBuffer(const std::string& key) {
 	pendingHex_.clear();
 	history_.clear();
 	colShift_ = 0;
+	hexLineReturn_.reset();
 	dialog_ = Dialog::None;
 	dialogInput_.clear();
 	messageText_.clear();
@@ -1635,11 +1643,21 @@ void Editor::applyCommandLine(const std::vector<std::string>& args) {
 	argFiles_.clear();
 	argIndex_ = 0;
 	versionRequested_ = false;
+	savPath_.clear();
 	for (const std::string& a : args) {
 		bool consumed = false;
 		if (a == "-v" || a == "-V" || a == "--version") {
 			versionRequested_ = true;
 			consumed = true;
+		}
+		if (!consumed) {
+			std::string low = lowerAscii(a);
+			if ((low.rfind("/sav=", 0) == 0 ||
+					low.rfind("-sav=", 0) == 0) &&
+				a.size() > 5) {
+				savPath_ = a.substr(5);
+				consumed = true;
+			}
 		}
 		if (!consumed && a.size() >= 2 && (a[0] == '/' || a[0] == '-') &&
 			(a[1] == 'o' || a[1] == 'O')) {
@@ -1717,6 +1735,7 @@ void Editor::resetAfterOpen() {
 	blockClosed_ = false;
 	pendingHex_.clear();
 	colShift_ = 0;
+	hexLineReturn_.reset();
 	editMode_ = false;
 	editSnapshot_.reset();
 	undoStack_.clear();
@@ -1990,6 +2009,7 @@ std::string Editor::dialogTitle() const {
 			: mode_ == Mode::Disasm ? "[Code]" : "[Hex]";
 	case Dialog::Flags: return "Flags";
 	case Dialog::SaveConfirm: return "Save changes";
+	case Dialog::SaveState: return "Save state";
 	case Dialog::HeaderEntryEdit: return "Header entry";
 	case Dialog::Quit: return "Quit";
 	case Dialog::None: return "";
@@ -2077,6 +2097,8 @@ std::string Editor::dialogPrompt() const {
 		return "Device/path to open: ";
 	case Dialog::NewFile:
 		return "Create/open file: ";
+	case Dialog::SaveState:
+		return "State file (Enter=save, Esc=cancel): ";
 	default:
 		return "";
 	}
@@ -3019,9 +3041,10 @@ std::vector<std::string> Editor::helpLines() const {
 		"Shift-F7 - NextSr - search next",
 		"Shift-F9 - OffTbl - table of offsets under cursor",
 		"Shift-F10- GoCurs - go to offset under cursor",
-		"Shift-F11- Jump   - relative jump under cursor",
+		"Shift-F11- HexWid - hex width fixed/adaptive (Hex), jump under cursor (Code/Text)",
 		"Shift-F12- AddNam - add name at current offset",
 		"Alt-M             - color marking",
+		"Alt-P             - copy screen as text",
 		"---- Cursors movement ----",
 		"Ctrl-Right        - move screen right",
 		"Ctrl-Left         - move screen left",
@@ -4206,6 +4229,351 @@ bool Editor::followOffsetAtCursor() {
 	}
 	message_ = "No offset to follow at cursor";
 	return false;
+}
+
+bool Editor::relativeJumpAtCursor() {
+	// Shift+F11 (Text mode; Code mode follows the branch at
+	// the cursor instead, Hex mode toggles the hex width):
+	// interpret the signed little-endian value at the cursor
+	// as a relative displacement and jump by it.
+	if (doc_.empty())
+		return false;
+	size_t widths[3] = { effectiveDisasmBits() == 64 ? size_t(8) : size_t(4), 4, 2 };
+	for (size_t width : widths) {
+		if (cursor_ + width > doc_.size())
+			continue;
+		uint64_t value = 0;
+		for (size_t i = 0; i < width; ++i)
+			value |= static_cast<uint64_t>(
+				doc_.byteAt(cursor_ + i)) << (8 * i);
+		int64_t disp = 0;
+		if (width == 8) {
+			disp = static_cast<int64_t>(value);
+		} else {
+			disp = static_cast<int64_t>(value);
+			if (value & (uint64_t(1) << (width * 8 - 1)))
+				disp -= static_cast<int64_t>(uint64_t(1) << (width * 8));
+		}
+		int64_t target = static_cast<int64_t>(cursor_) + disp;
+		if (target < 0 ||
+			target >= static_cast<int64_t>(doc_.size()) ||
+			target == static_cast<int64_t>(cursor_))
+			continue;
+		pushHistory(cursor_);
+		cursor_ = static_cast<size_t>(target);
+		clearSelection();
+		ensureVisible();
+		message_ = "Jumped to " + hexOffset(cursor_);
+		return true;
+	}
+	message_ = "No relative jump at cursor";
+	return false;
+}
+
+void Editor::shiftF11() {
+	if (mode_ == Mode::Hex) {
+		// Hiew 8.89: Shift+F11 in Hex mode switches the hex
+		// width between adaptive (window-sized) and fixed.
+		hexFixedWidth_ = !hexFixedWidth_;
+		message_ = hexFixedWidth_ ? "Hex width: fixed 16"
+			: "Hex width: adaptive";
+		return;
+	}
+	if (mode_ == Mode::Disasm) {
+		for (const BranchMark& mark : visibleBranches()) {
+			if (mark.instrOffset == cursor_ && !mark.external) {
+				pushHistory(cursor_);
+				cursor_ = mark.target;
+				clearSelection();
+				ensureVisible();
+				message_ = "Jumped to " + hexOffset(cursor_);
+				return;
+			}
+		}
+		message_ = "No branch at cursor";
+		return;
+	}
+	relativeJumpAtCursor();
+}
+
+void Editor::toggleHexLineStart() {
+	// '/' in Hex mode (Hiew 8.89): jump to the start of the
+	// current row; pressing it again returns to the old cursor.
+	if (doc_.empty())
+		return;
+	size_t rowStart = cursor_;
+	for (const LineView& line : visibleLines()) {
+		if (cursor_ >= line.offset &&
+			cursor_ < line.offset + std::max<size_t>(line.length, 1)) {
+			rowStart = static_cast<size_t>(line.offset);
+			break;
+		}
+	}
+	if (hexLineReturn_ && cursor_ == rowStart &&
+		*hexLineReturn_ != rowStart) {
+		size_t back = *hexLineReturn_;
+		hexLineReturn_.reset();
+		cursor_ = std::min(back, doc_.size() - 1);
+		ensureVisible();
+		return;
+	}
+	if (cursor_ == rowStart)
+		return;
+	hexLineReturn_ = cursor_;
+	pushHistory(cursor_);
+	cursor_ = rowStart;
+	ensureVisible();
+}
+
+std::string Editor::screenText() {
+	std::string out = topBarLeft();
+	std::string right = topBarRight();
+	while (!right.empty() && right.front() == ' ')
+		right.erase(right.begin());
+	if (!right.empty())
+		out += "  " + right;
+	out += '\n';
+	for (const LineView& line : visibleLines()) {
+		out += hexOffset(static_cast<size_t>(line.offset));
+		out += ": ";
+		if (mode_ == Mode::Disasm) {
+			if (!line.opcodes.empty())
+				out += line.opcodes + " ";
+			out += line.disasm;
+		} else if (mode_ == Mode::Text) {
+			out += line.text;
+		} else {
+			for (size_t i = 0; i < line.length; ++i) {
+				if (i)
+					out += ' ';
+				char buf[4];
+				std::snprintf(buf, sizeof(buf), "%02X",
+					static_cast<unsigned int>(doc_.byteAt(
+						static_cast<size_t>(line.offset) + i)));
+				out += buf;
+			}
+			out += "  ";
+			for (size_t i = 0; i < line.length; ++i)
+				out += cp437Glyph(doc_.byteAt(
+					static_cast<size_t>(line.offset) + i));
+		}
+		out += '\n';
+	}
+	out += statusLine();
+	out += '\n';
+	return out;
+}
+
+void Editor::printBlockHexdump() {
+	// Shift+F4 PrtBlk: save the marked block as a hexdump
+	// (delivered via the clipboard request, like Ctrl+C).
+	if (!anchor_) {
+		message_ = "No block marked (Shift+F4 prints a marked block)";
+		return;
+	}
+	size_t lo = cursor_, hi = cursor_;
+	if (!selectionBounds(&lo, &hi))
+		return;
+	std::string out;
+	char buf[16];
+	for (size_t base = lo; base <= hi;) {
+		size_t rowEnd = std::min(hi, base + 15);
+		std::snprintf(buf, sizeof(buf), "%08zX: ", base);
+		out += buf;
+		for (size_t off = base; off <= rowEnd; ++off) {
+			std::snprintf(buf, sizeof(buf), "%02X ",
+				static_cast<unsigned int>(doc_.byteAt(off)));
+			out += buf;
+		}
+		for (size_t off = rowEnd + 1; off <= base + 15; ++off)
+			out += "   ";
+		out += " ";
+		for (size_t off = base; off <= rowEnd; ++off)
+			out += cp437Glyph(doc_.byteAt(off));
+		out += '\n';
+		if (rowEnd == hi)
+			break;
+		base = rowEnd + 1;
+	}
+	clipboardRequest_ = out;
+	message_ = "Block hexdump copied (" +
+		std::to_string(hi - lo + 1) + " bytes)";
+}
+
+namespace {
+
+std::string escapeStateText(const std::string& s) {
+	std::string out;
+	for (char c : s) {
+		if (c == '\\')
+			out += "\\\\";
+		else if (c == '\n')
+			out += "\\n";
+		else if (c == '\r')
+			out += "\\r";
+		else
+			out += c;
+	}
+	return out;
+}
+
+std::string unescapeStateText(const std::string& s) {
+	std::string out;
+	for (size_t i = 0; i < s.size(); ++i) {
+		if (s[i] == '\\' && i + 1 < s.size()) {
+			char n = s[++i];
+			if (n == 'n')
+				out += '\n';
+			else if (n == 'r')
+				out += '\r';
+			else
+				out += n;
+		} else {
+			out += s[i];
+		}
+	}
+	return out;
+}
+
+bool parseHexSize(const std::string& s, size_t& value) {
+	try {
+		size_t pos = 0;
+		unsigned long long v = std::stoull(s, &pos, 16);
+		if (pos != s.size())
+			return false;
+		value = static_cast<size_t>(v);
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+void appendHexList(std::string& out, const std::vector<size_t>& values) {
+	for (size_t i = 0; i < values.size(); ++i) {
+		if (i)
+			out += ',';
+		char buf[24];
+		std::snprintf(buf, sizeof(buf), "%zX", values[i]);
+		out += buf;
+	}
+}
+
+std::vector<size_t> parseHexList(const std::string& s) {
+	std::vector<size_t> values;
+	size_t start = 0;
+	while (start <= s.size()) {
+		size_t comma = s.find(',', start);
+		std::string part = s.substr(start,
+			comma == std::string::npos ? std::string::npos
+				: comma - start);
+		size_t v = 0;
+		if (parseHexSize(part, v))
+			values.push_back(v);
+		if (comma == std::string::npos)
+			break;
+		start = comma + 1;
+	}
+	return values;
+}
+
+} // namespace
+
+bool Editor::saveStateToFile(const std::string& path) {
+	// Ctrl+F10 SavSta state file (xiew text format v1):
+	// current file's cursor, mode, view bookmarks and last
+	// search text. Loaded back with /SAV=<path> (see
+	// loadStateFromFile); unrelated files are ignored.
+	std::ofstream out(path, std::ios::trunc);
+	if (!out)
+		return false;
+	out << "# xiew state v1\n";
+	out << "file=" << doc_.path() << "\n";
+	char buf[64];
+	std::snprintf(buf, sizeof(buf), "%zX", cursor_);
+	out << "cursor=" << buf << "\n";
+	std::snprintf(buf, sizeof(buf), "%zX", topOffset_);
+	out << "top=" << buf << "\n";
+	out << "mode=" << (mode_ == Mode::Hex ? 0
+		: mode_ == Mode::Disasm ? 1 : 2) << "\n";
+	out << "ascii=" << (asciiFocus_ ? 1 : 0) << "\n";
+	out << "search=" << escapeStateText(lastSearchText_) << "\n";
+	for (int i = 0; i < 3; ++i) {
+		std::string list;
+		appendHexList(list, bookmarks_[i]);
+		out << "bookmarks" << i << "=" << list << "\n";
+		out << "current" << i << "=" << bookmarkCurrent_[i] << "\n";
+	}
+	out.flush();
+	return static_cast<bool>(out);
+}
+
+bool Editor::loadStateFromFile(const std::string& path) {
+	std::ifstream in(path);
+	if (!in)
+		return false;
+	std::string fileValue;
+	std::optional<size_t> cursor, top;
+	std::optional<int> modeValue, asciiValue;
+	std::optional<std::string> search;
+	std::vector<size_t> bookmarks[3];
+	std::optional<int> currents[3];
+	std::string line;
+	while (std::getline(in, line)) {
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		size_t eq = line.find('=');
+		if (eq == std::string::npos)
+			continue;
+		std::string key = line.substr(0, eq);
+		std::string value = line.substr(eq + 1);
+		size_t parsed = 0;
+		if (key == "file")
+			fileValue = value;
+		else if (key == "cursor" && parseHexSize(value, parsed))
+			cursor = parsed;
+		else if (key == "top" && parseHexSize(value, parsed))
+			top = parsed;
+		else if (key == "mode") {
+			try { modeValue = std::stoi(value); } catch (...) {}
+		} else if (key == "ascii") {
+			try { asciiValue = std::stoi(value); } catch (...) {}
+		} else if (key == "search")
+			search = unescapeStateText(value);
+		else if (key.rfind("bookmarks", 0) == 0 &&
+			key.size() == 10 && key[9] >= '0' && key[9] <= '2')
+			bookmarks[key[9] - '0'] = parseHexList(value);
+		else if (key.rfind("current", 0) == 0 &&
+			key.size() == 8 && key[7] >= '0' && key[7] <= '2') {
+			try {
+				currents[key[7] - '0'] = std::stoi(value);
+			} catch (...) {}
+		}
+	}
+	if (fileValue.empty() || doc_.path().empty() ||
+		bufferKeyFor(fileValue) != bufferKeyFor(doc_.path()))
+		return false;
+	if (modeValue && *modeValue >= 0 && *modeValue <= 2)
+		mode_ = *modeValue == 0 ? Mode::Hex
+			: *modeValue == 1 ? Mode::Disasm : Mode::Text;
+	if (asciiValue)
+		asciiFocus_ = *asciiValue != 0;
+	for (int i = 0; i < 3; ++i) {
+		bookmarks_[i] = bookmarks[i];
+		if (currents[i]) {
+			int cur = *currents[i];
+			bookmarkCurrent_[i] = bookmarks_[i].empty() ? -1
+				: std::max(-1, std::min(cur,
+					static_cast<int>(bookmarks_[i].size()) - 1));
+		}
+	}
+	if (search)
+		lastSearchText_ = *search;
+	if (!doc_.empty() && cursor)
+		cursor_ = std::min(*cursor, doc_.size() - 1);
+	if (top)
+		topOffset_ = *top;
+	ensureVisible();
+	return true;
 }
 
 std::string Editor::nameAt(size_t offset) const {
@@ -8073,6 +8441,12 @@ void Editor::submitDialog() {
 		}
 		break;
 	}
+	case Dialog::SaveState:
+		if (saveStateToFile(input))
+			message_ = "State saved to " + input;
+		else
+			showMessage("Cannot save state: " + input);
+		break;
 	case Dialog::Sections:
 		if (headerPage_ >= 3) {
 			std::optional<size_t> target;
@@ -10561,6 +10935,14 @@ void Editor::handleKey(const KeyEvent& event) {
 		openDialog(Dialog::Calculator); // Alt+= calculator (stateful)
 		return;
 	}
+	if (event.alt && event.key == Key::Char &&
+		(event.ch == U'p' || event.ch == U'P')) {
+		// Alt+P: text screenshot of the current screen to
+		// the clipboard (Hiew saves it to file or clipboard).
+		clipboardRequest_ = screenText();
+		message_ = "Screen copied as text";
+		return;
+	}
 	if (event.ctrl && event.key == Key::Backspace) {
 		// Ctrl+BkSp: file history manager (Files dialog in FilHis mode).
 		std::error_code ec;
@@ -10715,7 +11097,9 @@ void Editor::handleKey(const KeyEvent& event) {
 			return;
 		}
 		case Key::F11:
-			if (event.ctrl)
+			if (event.shift)
+				shiftF11();
+			else if (event.ctrl)
 				cycleArgFile(-1);
 			else
 				showMessage("HEM plugins are not supported yet");
@@ -10819,7 +11203,9 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F4:
-		if (event.alt || event.ctrl) {
+		if (event.shift && !event.ctrl && !event.alt) {
+			printBlockHexdump(); // Shift+F4 PrtBlk
+		} else if (event.alt || event.ctrl) {
 			reloadCurrentFile(); // Alt+F4 ReLoad / Ctrl+F4 ReRead
 		}
 		// Plain F4: no-op in hiew32.exe 8.44 (verified live; the
@@ -10918,7 +11304,13 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F10:
-		if (event.shift) {
+		if (event.ctrl) {
+			// Ctrl+F10 SavSta: save cursor/bookmarks/search
+			// state to a file (reloaded later via /SAV=).
+			std::string initial = doc_.path().empty()
+				? std::string("xiew.sav") : doc_.path() + ".sav";
+			openDialog(Dialog::SaveState, initial);
+		} else if (event.shift) {
 			followOffsetAtCursor(); // Shift+F10 GoCurs
 		} else if (event.alt) {
 			leaveCurrentBuffer(); // Alt+F10 Leave
@@ -10927,10 +11319,13 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		return;
 	case Key::F11:
-		if (event.ctrl)
+		if (event.shift) {
+			shiftF11();
+		} else if (event.ctrl) {
 			cycleArgFile(-1);
-		else
+		} else {
 			showMessage("HEM plugins are not supported yet");
+		}
 		return;
 	case Key::F12:
 		if (event.ctrl) {
@@ -11344,6 +11739,13 @@ void Editor::handleKey(const KeyEvent& event) {
 		if (event.ch == U'/' && mode_ == Mode::Disasm &&
 			!event.ctrl && !event.alt) {
 			resyncDisasm();
+			return;
+		}
+		if (event.ch == U'/' && mode_ == Mode::Hex &&
+			!event.ctrl && !event.alt && !editMode_) {
+			// Hiew 8.89: '/' in Hex mode jumps to the line
+			// begin; pressing it again returns.
+			toggleHexLineStart();
 			return;
 		}
 		if (event.ch == U'[') {

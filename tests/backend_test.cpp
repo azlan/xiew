@@ -3415,6 +3415,79 @@ int main(int argc, char** argv) {
 		sw.handleKey(key(xiew::Key::Escape));
 	}
 
+	// Shift+F11 hex width + '/' line begin, Ctrl+F10 SavSta
+	// + /SAV= restore, Alt+P screen text, Shift+F4 hexdump.
+	{
+		namespace fs = std::filesystem;
+		const std::string savPath = samplePath + ".sav";
+		std::error_code ec;
+		fs::remove(savPath, ec);
+		xiew::Editor hf;
+		hf.setViewport(16, 24);
+		check(hf.openFile(samplePath),
+			"open file for Shift+F11/state tests");
+		check(!hf.hexFixedWidth(),
+			"hex width adaptive by default");
+		xiew::KeyEvent sf11 = key(xiew::Key::F11);
+		sf11.shift = true;
+		hf.handleKey(sf11);
+		check(hf.hexFixedWidth(),
+			"Shift+F11 fixes hex width 16 (Hex)");
+		hf.handleKey(sf11);
+		check(!hf.hexFixedWidth(),
+			"Shift+F11 back to adaptive width");
+		hf.setCursorOffset(5);
+		hf.handleKey(ch(U'/'));
+		check(hf.cursorOffset() == 0,
+			"'/' in Hex goes to line begin");
+		hf.handleKey(ch(U'/'));
+		check(hf.cursorOffset() == 5,
+			"'/' in Hex returns to old cursor");
+		xiew::KeyEvent altP = ch(U'p');
+		altP.alt = true;
+		hf.handleKey(altP);
+		auto screenClip = hf.takeClipboardRequest();
+		check(screenClip &&
+			screenClip->find("00000000:") != std::string::npos,
+			"Alt+P copies screen text to clipboard");
+		hf.setCursorOffset(0);
+		hf.handleKey(ch(U'*'));
+		for (int i = 0; i < 20; ++i)
+			hf.handleKey(key(xiew::Key::Right));
+		xiew::KeyEvent sf4 = key(xiew::Key::F4);
+		sf4.shift = true;
+		hf.handleKey(sf4);
+		auto dumpClip = hf.takeClipboardRequest();
+		check(dumpClip &&
+			dumpClip->find("00000000:") != std::string::npos &&
+			dumpClip->find("00000010:") != std::string::npos,
+			"Shift+F4 copies marked block as hexdump");
+		hf.setCursorOffset(7);
+		hf.handleKey(ch(U'+')); // bookmark at 7 (Hex view)
+		hf.handleKey(key(xiew::Key::Enter)); // Hex -> Disasm
+		hf.handleKey(key(xiew::Key::Enter)); // Disasm -> Text
+		xiew::KeyEvent cf10 = key(xiew::Key::F10);
+		cf10.ctrl = true;
+		hf.handleKey(cf10);
+		check(hf.dialog() == xiew::Dialog::SaveState,
+			"Ctrl+F10 opens SaveState dialog");
+		hf.handleKey(key(xiew::Key::Enter)); // default <file>.sav
+		check(fs::exists(savPath, ec),
+			"Ctrl+F10 saved state file");
+		xiew::Editor ld;
+		ld.setViewport(16, 24);
+		ld.applyCommandLine({ "/SAV=" + savPath, samplePath });
+		check(ld.openFile(samplePath), "open file with /SAV= state");
+		check(ld.mode() == xiew::Mode::Text &&
+			ld.cursorOffset() == 7,
+			"/SAV= restores mode and cursor");
+		ld.handleKey(key(xiew::Key::Enter)); // Text -> Hex
+		ld.setCursorOffset(0);
+		ld.handleKey(ch(U'-'));
+		check(ld.cursorOffset() == 7, "/SAV= restores bookmarks");
+		fs::remove(savPath, ec);
+	}
+
 	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,
 	// .cmarkers persistence, cleared by a resizing block op.
 	{

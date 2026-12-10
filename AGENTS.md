@@ -450,6 +450,18 @@ until F3. Stray keystrokes must never corrupt bytes.
   is a destination marker (`LineView.destKey`: the key of a visible
   branch targeting that instruction), not the row's own branch key; `Shift+F9` offsets table (Tab cycles
   value size 2/4/8, Enter go, Ctrl+Enter go in reverse view);
+  `Shift+F11` (8.89 semantics: Hex mode toggles fixed-16 vs
+  adaptive hex width via `Editor::hexFixedWidth()` consulted by
+  every frontend layout, Code mode follows the branch at the
+  cursor, Text mode jumps by the signed value at the cursor);
+  `/` in Hex mode toggles cursor to line begin and back (8.89);
+  `Ctrl+F10` SavSta saves position/mode/bookmarks/last-search to
+  a text state file (`Dialog::SaveState` prompt, default
+  `<file>.sav`), reloaded on first open via `/SAV=<path>` in
+  `applyCommandLine` (applied in `openFile` when the saved
+  `file=` matches); `Alt+P` copies the screen as text and
+  `Shift+F4` PrtBlk copies the marked block as a hexdump, both
+  via the existing clipboard-request path;
   screen shifts `Ctrl+PgDn`/`Ctrl+PgUp` (±1 line) and
   `Ctrl+Right`/`Ctrl+Left` (Hex/Text horizontal shift with cursor,
   Code opcode-column pad). Multi-file buffers: every opened file is

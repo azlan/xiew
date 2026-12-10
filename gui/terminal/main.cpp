@@ -469,6 +469,9 @@ Layout computeLayout(const App& app) {
 		if (needed <= available)
 			best = candidate;
 	}
+	if (app.editor.mode() == Mode::Hex &&
+		app.editor.hexFixedWidth())
+		best = 16; // Shift+F11 fixed hex width
 	layout.bytesPerRow = best;
 	int hexCells = best * 3;
 	layout.asciiX = layout.hexX + hexCells + 2;

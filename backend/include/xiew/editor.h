@@ -77,6 +77,7 @@ enum class Dialog {
 	Flags,
 	HeaderEntryEdit,
 	SaveConfirm,
+	SaveState,
 	Quit
 };
 
@@ -244,6 +245,10 @@ public:
 	// True when a -v/--version argument was present (frontends
 	// print xiew::kVersion and exit before opening anything).
 	bool versionRequested() const { return versionRequested_; }
+	// Shift+F11 (Hex mode): fixed 16-byte rows instead of the
+	// adaptive (window-sized) row width. Frontends consult this
+	// in their layout computation.
+	bool hexFixedWidth() const { return hexFixedWidth_; }
 	// Parse the argv tail: Hiew-style /o switches (/oc, /oh, /ot,
 	// /oep, /oc=oep, ...) are consumed (initial mode / open at
 	// entry point, applied on the first successful openFile);
@@ -445,7 +450,14 @@ private:
 	// Hiew DatRef (Hex/Text F6) / Refer (Code F6) reference search.
 	bool findDataRef(bool fromCursor);
 	bool findCodeRef(bool fromCursor);
-	bool followOffsetAtCursor(); // Shift+F9
+	bool followOffsetAtCursor(); // Shift+F10 GoCurs
+	bool relativeJumpAtCursor(); // Shift+F11 (Text mode)
+	void shiftF11(); // Shift+F11: hex width (Hex) / branch (Code)
+	void toggleHexLineStart(); // '/' in Hex mode
+	std::string screenText(); // Alt+P text screenshot
+	void printBlockHexdump(); // Shift+F4 PrtBlk
+	bool saveStateToFile(const std::string& path); // Ctrl+F10 SavSta
+	bool loadStateFromFile(const std::string& path); // /SAV= support
 	void applyXor(const std::string& input);
 	std::string valueEditPrefill() const;
 	void applyFill(const std::string& input);
@@ -610,6 +622,9 @@ private:
 	bool replaceReplHex_ = false; // replacement section mode
 	std::vector<std::string> argFiles_; // command-line files (Ctrl+F11/F12)
 	bool versionRequested_ = false; // -v/--version seen by applyCommandLine
+	bool hexFixedWidth_ = false; // Shift+F11: fixed 16-byte hex rows
+	std::optional<size_t> hexLineReturn_; // '/' Hex line-begin return point
+	std::string savPath_; // pending /SAV=<state file> for first openFile
 	std::optional<Mode> initialMode_; // pending /oc|/oh|/ot switch
 	bool openAtEntry_ = false; // pending /oep switch
 	// Timed macro playback queue (delayMs > 0 macros).

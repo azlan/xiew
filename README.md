@@ -206,6 +206,10 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | `/` (Code view) | Resynchronize disassembly at the cursor |
 | `F5` | Goto — hex (`2C`), decimal (`44t`), octal (`17o`), binary (`1010i`), `0x` prefix, leading-zero octal, relative (`+64`, `-10t`), virtual address (`.140001000`); `PgDn` in the dialog shows entry history |
 | `+` / `-` / `Alt+1..8` | Bookmarks (per view, max 8): save / restore current / jump by number (`Alt+-` delete, `Alt+0` clear) |
+| `Shift+F11` | Hex: toggle fixed-16/adaptive hex width · Code: follow branch at cursor · Text: jump by signed value at cursor |
+| `/` (Hex) | Toggle cursor to line begin and back |
+| `Ctrl+F10` | Save state (cursor, mode, bookmarks, last search) to a `.sav` file; reload on open with `/SAV=<file>` |
+| `Alt+P` / `Shift+F4` | Copy screen as text / marked block as hexdump to the clipboard |
 | Mouse | Click to place the cursor / switch pane; drag to select bytes; wheel scrolls; PercentBar click jumps by percent, wheel on it pages, wheel-click returns, double-click marks a block |
 
 ### Read-mode F-keys
