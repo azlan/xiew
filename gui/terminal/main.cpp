@@ -1218,6 +1218,7 @@ std::string renderFrame(App& app) {
 	// Park the hardware cursor on the editor cursor cell (dialog
 	// input cursor is drawn as a block; park there too when open is
 	// unnecessary — the editor cursor round-trips fine).
+#ifndef _WIN32
 	int r = cc.row >= 0 ? cc.row : 0;
 	int c = cc.col;
 	fr.out += "\x1b[";
@@ -1226,6 +1227,15 @@ std::string renderFrame(App& app) {
 	fr.out += std::to_string(c + 1);
 	fr.out += 'H';
 	fr.out += "\x1b[?25h";
+#else
+	// Windows console: keep the hardware cursor hidden (the
+	// editor cursor is drawn as a cell style; a visible
+	// conhost cursor blinks). TerminalGuard also hides it via
+	// SetConsoleCursorInfo for non-VT hosts. Parking/showing
+	// it here would re-enable the blink every frame.
+	(void)cc;
+	fr.out += "\x1b[?25l";
+#endif
 	return fr.out;
 }
 
@@ -1606,6 +1616,8 @@ struct TerminalGuard {
 	DWORD origOutMode = 0;
 	bool haveInMode = false;
 	bool haveOutMode = false;
+	CONSOLE_CURSOR_INFO origCursorInfo{};
+	bool haveCursorInfo = false;
 #else
 	termios orig{};
 #endif
@@ -1638,6 +1650,17 @@ struct TerminalGuard {
 			if (supportsVtProcessing())
 				outMode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
 			SetConsoleMode(outHandle, outMode);
+		}
+		// Hide the hardware cursor (no blink): the editor
+		// cursor is drawn as a cell style. Restored in leave().
+		{
+			CONSOLE_CURSOR_INFO ci{};
+			if (GetConsoleCursorInfo(outHandle, &ci)) {
+				origCursorInfo = ci;
+				haveCursorInfo = true;
+				ci.bVisible = FALSE;
+				SetConsoleCursorInfo(outHandle, &ci);
+			}
 		}
 #else
 		if (tcgetattr(STDIN_FILENO, &orig) != 0)
@@ -1678,7 +1701,10 @@ struct TerminalGuard {
 			SetConsoleMode(inHandle, origInMode);
 		if (haveOutMode)
 			SetConsoleMode(outHandle, origOutMode);
+		if (haveCursorInfo)
+			SetConsoleCursorInfo(outHandle, &origCursorInfo);
 		haveInMode = haveOutMode = false;
+		haveCursorInfo = false;
 #else
 		tcsetattr(STDIN_FILENO, TCSANOW, &orig);
 #endif
