@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <sstream>
 
 namespace xiew {
 
@@ -1410,7 +1411,7 @@ bool Editor::openFile(const std::string& path) {
 			loadNamesFromText(sidecar);
 		std::string colorSidecar = doc_.path() + ".cmarkers";
 		if (fs::exists(colorSidecar, ec))
-			loadBlockColorsFromText(colorSidecar);
+			loadBlockColors(colorSidecar);
 	}
 	// Register as the current open buffer (Tab cycling / Leave).
 	currentBufferKey_ = newKey;
@@ -1533,6 +1534,10 @@ void Editor::reloadCurrentFile() {
 
 void Editor::refreshExecutableMetadata() {
 	executable_ = parseExecutable(doc_.data());
+	relocOffsets_.clear();
+	for (const RelocationInfo& rel : executable_.relocations)
+		if (rel.hasFileOffset)
+			relocOffsets_.insert(rel.fileOffset);
 	if (executable_.valid()) {
 		disasmMode_ = executable_.is64Bit ? 64 : 32;
 		// Auto-select the disassembler machine from the file's
@@ -5216,31 +5221,80 @@ int Editor::blockColorAt(size_t offset) const {
 	return -1;
 }
 
-bool Editor::saveBlockColorsToText(const std::string& path) const {
-	std::ofstream out(path, std::ios::trunc);
+bool Editor::saveBlockColors(const std::string& path) const {
+	// Hiew binary .cmarkers format (ref hiew_en.txt): 16-byte
+	// header (sign[13]="HiewCMarkers\0", unused, version
+	// 8.0x32), then 12-byte records: u64le offset, u8 color,
+	// u24le length. Writing the real format keeps the file
+	// valid for Hiew itself instead of clobbering it as text.
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
 	if (!out)
 		return false;
-	for (const BlockColor& b : blockColors_)
-		out << hexOffset(b.lo) << " " << hexOffset(b.hi) << " "
-			<< b.color << "\n";
+	char header[16] = {};
+	std::memcpy(header, "HiewCMarkers", 12);
+	header[14] = 8;
+	header[15] = 0x32;
+	out.write(header, 16);
+	std::vector<BlockColor> sorted = blockColors_;
+	std::sort(sorted.begin(), sorted.end(),
+		[](const BlockColor& a, const BlockColor& b) { return a.lo < b.lo; });
+	for (const BlockColor& b : sorted) {
+		char rec[12] = {};
+		uint64_t off = static_cast<uint64_t>(b.lo);
+		uint32_t len = static_cast<uint32_t>(b.hi - b.lo + 1);
+		for (int i = 0; i < 8; ++i)
+			rec[i] = static_cast<char>((off >> (8 * i)) & 0xFF);
+		rec[8] = static_cast<char>(b.color);
+		for (int i = 0; i < 3; ++i)
+			rec[9 + i] = static_cast<char>((len >> (8 * i)) & 0xFF);
+		out.write(rec, 12);
+	}
 	out.flush();
 	return static_cast<bool>(out);
 }
 
-bool Editor::loadBlockColorsFromText(const std::string& path) {
-	std::ifstream in(path);
+bool Editor::loadBlockColors(const std::string& path) {
+	std::ifstream in(path, std::ios::binary);
 	if (!in)
 		return false;
+	std::string data((std::istreambuf_iterator<char>(in)),
+		std::istreambuf_iterator<char>());
 	blockColors_.clear();
-	std::string line;
-	while (std::getline(in, line)) {
-		unsigned long long lo = 0, hi = 0;
-		int color = -1;
-		if (std::sscanf(line.c_str(), "%llX %llX %d", &lo, &hi, &color) == 3
-			&& color >= 0 && color < 16 && hi >= lo
-			&& hi < doc_.size())
-			blockColors_.push_back(
-				{ static_cast<size_t>(lo), static_cast<size_t>(hi), color });
+	if (data.size() >= 16 &&
+		data.compare(0, 12, "HiewCMarkers") == 0) {
+		for (size_t pos = 16; pos + 12 <= data.size(); pos += 12) {
+			auto byteAt = [&](size_t i) -> uint64_t {
+				return static_cast<uint8_t>(data[pos + i]);
+			};
+			uint64_t off = 0;
+			for (int i = 0; i < 8; ++i)
+				off |= byteAt(i) << (8 * i);
+			int color = static_cast<int>(byteAt(8));
+			uint32_t len = static_cast<uint32_t>(byteAt(9) |
+				(byteAt(10) << 8) | (byteAt(11) << 16));
+			if (len == 0 || color < 0 || color >= 16)
+				continue;
+			uint64_t hi64 = off + len - 1;
+			if (hi64 >= doc_.size())
+				continue;
+			blockColors_.push_back({ static_cast<size_t>(off),
+				static_cast<size_t>(hi64), color });
+		}
+	} else {
+		// Legacy xiew text format: "<lo hex> <hi hex> <color>".
+		std::istringstream lines(data);
+		std::string line;
+		while (std::getline(lines, line)) {
+			unsigned long long lo = 0, hi = 0;
+			int color = -1;
+			if (std::sscanf(line.c_str(), "%llX %llX %d",
+					&lo, &hi, &color) == 3
+				&& color >= 0 && color < 16 && hi >= lo
+				&& hi < doc_.size())
+				blockColors_.push_back(
+					{ static_cast<size_t>(lo),
+						static_cast<size_t>(hi), color });
+		}
 	}
 	std::sort(blockColors_.begin(), blockColors_.end(),
 		[](const BlockColor& a, const BlockColor& b) { return a.lo < b.lo; });
@@ -5261,7 +5315,7 @@ void Editor::applyBlockColor(int color) {
 	std::sort(blockColors_.begin(), blockColors_.end(),
 		[](const BlockColor& a, const BlockColor& b) { return a.lo < b.lo; });
 	if (!doc_.path().empty())
-		saveBlockColorsToText(doc_.path() + ".cmarkers");
+		saveBlockColors(doc_.path() + ".cmarkers");
 	message_ = std::string("Block color: ")
 		+ kBlockColorNames[std::max(0, std::min(15, color))];
 }
@@ -5269,7 +5323,7 @@ void Editor::applyBlockColor(int color) {
 void Editor::clearBlockColors() {
 	blockColors_.clear();
 	if (!doc_.path().empty())
-		saveBlockColorsToText(doc_.path() + ".cmarkers");
+		saveBlockColors(doc_.path() + ".cmarkers");
 }
 
 std::vector<std::pair<std::string, size_t>> Editor::offsetTableRows() const {
@@ -6450,6 +6504,14 @@ std::vector<LineView> Editor::visibleLines() {
 			for (size_t i = 0; i < line.colors.size()
 				&& instruction.offset + i < doc_.size(); ++i)
 				line.colors[i] = blockColorAt(instruction.offset + i);
+			// Fixup highlighting (Hiew ColorFixup=0x13: blue
+			// background): relocation bytes with no user block
+			// color get color index 1.
+			for (size_t i = 0; i < line.colors.size()
+				&& instruction.offset + i < doc_.size(); ++i)
+				if (line.colors[i] < 0 && relocOffsets_.count(
+					instruction.offset + i))
+					line.colors[i] = 1;
 			if (hlLo != static_cast<size_t>(-1) &&
 				instruction.offset >= hlLo &&
 				instruction.offset < hlHi) {
@@ -8544,9 +8606,19 @@ void Editor::submitDialog() {
 			}
 			cryptProgram_.clear();
 			std::string line;
-			while (std::getline(in, line)) {
+			while (std::getline(in, line) &&
+				cryptProgram_.size() < 32) {
 				if (!line.empty() && line.back() == '\r')
 					line.pop_back();
+				// Tolerate real Hiew .cry files: skip
+				// blank lines, ';' comments and the
+				// [HiewCrypt x.yz] header line (<=32
+				// commands, per hiew_en.txt).
+				size_t first = line.find_first_not_of(" \t");
+				if (first == std::string::npos)
+					continue;
+				if (line[first] == ';' || line[first] == '[')
+					continue;
 				cryptProgram_.push_back(line);
 			}
 			cryptSelect_ = 0;

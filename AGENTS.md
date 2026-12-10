@@ -438,7 +438,15 @@ until F3. Stray keystrokes must never corrupt bytes.
   copy/read-block honour it; move-block always inserts). `Alt+M`
   colours the block (Shift+Alt+M random; `Alt+N`/`Shift+Alt+N`
   jump between coloured blocks; persisted per buffer in a
-  `<path>.cmarkers` sidecar, cleared by resizing block ops).
+  `<path>.cmarkers` sidecar written in Hiew's binary format
+  (`"HiewCMarkers"` header + 12-byte records; the reader also
+  accepts the legacy xiew text lines), cleared by resizing
+  block ops. PE relocation bytes get ColorFixup highlighting
+  (color 1, below user block colors, above Alt+L) in Code
+  view from a `relocOffsets_` set rebuilt by
+  `refreshExecutableMetadata()`. Crypt file load tolerates
+  real Hiew `.cry` files (`[HiewCrypt x.yz]` header, `;`
+  comments and blanks skipped, 32-line cap).
 - Bookmarks are **per-view stacks (max 8)**, separate from the
   Backspace back-jump `history_`: `+` saves, `-` restores the current
   bookmark, `Alt+1..8` jumps by number, `Alt+-` deletes current,

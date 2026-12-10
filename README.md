@@ -278,8 +278,9 @@ block it NOPs the current instruction), `Shift+F2` deletes it,
 `Shift+F5` copies it at the cursor, `Shift+F6` moves it.
 `Ctrl+C` copies the selection as hex to the clipboard.
 `Alt+M` colours the block (DOS palette; persisted in a
-`<path>.cmarkers` sidecar), `Shift+Alt+M` colours it randomly,
-`Alt+N`/`Shift+Alt+N` jump between coloured blocks.
+`<path>.cmarkers` sidecar in Hiew's binary format), `Shift+Alt+M` colours it randomly,
+`Alt+N`/`Shift+Alt+N` jump between coloured blocks. PE relocation
+bytes are highlighted in Code view.
 
 ### Search and replace
 

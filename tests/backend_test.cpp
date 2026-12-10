@@ -2837,6 +2837,23 @@ int main(int argc, char** argv) {
 			check(rc.dialog() == xiew::Dialog::None &&
 				rc.cursorOffset() == 0x500,
 				"reloc Enter jumps to target offset");
+			// Fixup highlighting: the HIGHLOW relocation at
+			// file offset 0x210 gets ColorFixup (index 1) in
+			// Code view lines covering it.
+			rc.handleKey(key(xiew::Key::Enter)); // -> Code view
+			rc.setCursorOffset(0x200);
+			bool fixupColored = false;
+			for (const auto& line : rc.visibleLines()) {
+				if (line.offset <= 0x210 &&
+					0x210 < line.offset + line.length) {
+					size_t at = 0x210 - static_cast<size_t>(line.offset);
+					if (at < line.colors.size() &&
+						line.colors[at] == 1)
+						fixupColored = true;
+				}
+			}
+			check(fixupColored,
+				"fixup bytes highlighted in Code view");
 		}
 
 		xiew::Editor pe;
@@ -3027,10 +3044,23 @@ int main(int argc, char** argv) {
 			cy.dialogText().find("[ Byte/Forward ]") != std::string::npos &&
 			cy.dialogText().find("rax=00000000`00000000") != std::string::npos,
 			"Crypt F4 clears the program");
+		{
+			// Real Hiew .cry files carry a [HiewCrypt x.yz]
+			// header, ';' comments and blank lines: all are
+			// skipped on load.
+			const std::string hiewCry =
+				"[HiewCrypt 6.70]\n; a comment\n"
+				"mov al, cl\n\nadd cl, 1\n";
+			writeBytes("crypt.txt", std::vector<uint8_t>(
+				hiewCry.begin(), hiewCry.end()));
+		}
 		cy.handleKey(key(xiew::Key::F10)); // Load
 		cy.handleKey(key(xiew::Key::Enter));
 		check(cy.dialogText().find("mov al, cl") != std::string::npos,
 			"Crypt F10 loads the program");
+		check(cy.dialogText().find("HiewCrypt") == std::string::npos &&
+			cy.dialogText().find("a comment") == std::string::npos,
+			"Hiew .cry header/comments skipped on load");
 		cy.handleKey(key(xiew::Key::F2)); // Size -> Word
 		check(cy.dialogText().find("Word") != std::string::npos,
 			"Crypt F2 cycles the unit size");
@@ -3659,6 +3689,17 @@ int main(int argc, char** argv) {
 		check(bc.dialog() == xiew::Dialog::None && bc.blockColorAt(1) == 2,
 			"Alt+M assigns the chosen colour");
 		check(fs::exists(sidecar, ec), "cmarkers sidecar stored");
+		{
+			FILE* cf = std::fopen(sidecar.c_str(), "rb");
+			char hdr[16] = {};
+			bool hdrOk = cf &&
+				std::fread(hdr, 1, 16, cf) == 16 &&
+				std::string(hdr, 12) == "HiewCMarkers" &&
+				static_cast<uint8_t>(hdr[14]) == 8;
+			if (cf)
+				std::fclose(cf);
+			check(hdrOk, "cmarkers written in Hiew binary format");
+		}
 		bc.setCursorOffset(10);
 		xiew::KeyEvent altN = ch(U'n');
 		altN.alt = true;
@@ -3677,6 +3718,26 @@ int main(int argc, char** argv) {
 		sf2.shift = true;
 		bc.handleKey(sf2); // delete block (resizing op clears colours)
 		check(bc.blockColorAt(1) == -1, "resizing op clears block colours");
+		{
+			// A real Hiew binary .cmarkers (header + one
+			// 12-byte record: offset 0, color 5, length 4)
+			// loads on open.
+			std::vector<uint8_t> bin(16 + 12, 0);
+			const char* magic = "HiewCMarkers";
+			for (int i = 0; i < 12; ++i)
+				bin[i] = static_cast<uint8_t>(magic[i]);
+			bin[14] = 8;
+			bin[15] = 0x32;
+			bin[16 + 8] = 5; // color
+			bin[16 + 9] = 4; // length (u24le)
+			check(writeBytes(sidecar, bin),
+				"write Hiew binary cmarkers fixture");
+			xiew::Editor bc2;
+			bc2.setViewport(16, 24);
+			check(bc2.openFile(samplePath) &&
+				bc2.blockColorAt(2) == 5,
+				"Hiew binary cmarkers loaded on open");
+		}
 		fs::remove(sidecar, ec);
 	}
 

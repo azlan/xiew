@@ -16,6 +16,7 @@
 #include <optional>
 #include <utility>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -530,8 +531,8 @@ private:
 	};
 	void applyBlockColor(int color);
 	void clearBlockColors();
-	bool saveBlockColorsToText(const std::string& path) const;
-	bool loadBlockColorsFromText(const std::string& path);
+	bool saveBlockColors(const std::string& path) const;
+	bool loadBlockColors(const std::string& path);
 	bool loadNamesFromText(const std::string& path);
 	bool saveNamesToText(const std::string& path);
 	std::vector<size_t> namesRows() const; // offsets in Names-window order
@@ -618,6 +619,7 @@ private:
 	Document doc_;
 	Disassembler disassembler_;
 	ExecutableInfo executable_;
+	std::unordered_set<size_t> relocOffsets_; // PE fixups (Code highlight)
 
 	Mode mode_ = Mode::Hex;
 	bool asciiFocus_ = false; // false: hex pane, true: ascii pane
