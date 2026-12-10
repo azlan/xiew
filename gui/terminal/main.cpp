@@ -565,7 +565,15 @@ CursorCell drawRows(App& app, Frame& fr, const Layout& layout) {
 		int y = layout.firstRowY + static_cast<int>(row);
 		fr.fillRow(y, kDefault);
 		char offsetText[24];
-		if (app.editor.hasExecutable()) {
+		if (app.editor.baseOffset() != 0) {
+			int64_t v = line.displayOffset;
+			uint64_t mag = v < 0
+				? static_cast<uint64_t>(-(v + 1)) + 1
+				: static_cast<uint64_t>(v);
+			std::snprintf(offsetText, sizeof(offsetText), "%c%08llX:",
+				v < 0 ? '-' : ' ',
+				static_cast<unsigned long long>(mag));
+		} else if (app.editor.hasExecutable()) {
 			std::snprintf(offsetText, sizeof(offsetText), ".%08llX:",
 				static_cast<unsigned long long>(line.displayAddress));
 		} else {
@@ -907,6 +915,7 @@ void drawDialog(App& app, Frame& fr) {
 		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
 		dialog == Dialog::Xlat || dialog == Dialog::XlatChart ||
 		dialog == Dialog::BlockColor || dialog == Dialog::Info ||
+		dialog == Dialog::Base ||
 		isFiles;
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();

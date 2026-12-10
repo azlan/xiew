@@ -3414,17 +3414,17 @@ int main(int argc, char** argv) {
 		og.handleKey(cf5);
 		check(og.dialog() == xiew::Dialog::Base,
 			"Ctrl+F5 opens Base dialog");
-		og.handleKey(cf5); // inside: base = current offset
+		og.handleKey(cf5); // inside: base makes current display 0
 		check(og.dialog() == xiew::Dialog::None &&
-			og.baseOffset() == 0x300,
-			"Ctrl+F5 in Base sets base to current offset");
+			og.baseOffset() == -0x300,
+			"Ctrl+F5 in Base sets base to -current offset");
 		og.setCursorOffset(0x200);
 		{
 			auto lines = og.visibleLines();
 			check(!lines.empty() &&
-				lines[0].displayAddress ==
-					lines[0].address + 0x300,
-				"gutter display address includes base");
+				lines[0].displayOffset ==
+					static_cast<int64_t>(lines[0].offset) - 0x300,
+				"gutter display offset includes base");
 		}
 		og.handleKey(cf5); // reopen Base dialog
 		for (char c2 : std::string("1000"))
@@ -3462,6 +3462,12 @@ int main(int argc, char** argv) {
 		check(og.baseOffset() == 0x50 - 0x200 &&
 			og.cursorOffset() == 0x200,
 			"Goto *XX sets base so cursor displays XX");
+		// List selection: Home -> first history entry, Enter applies.
+		og.handleKey(cf5);
+		og.handleKey(key(xiew::Key::Home));
+		og.handleKey(key(xiew::Key::Enter));
+		check(og.baseOffset() == -0x300,
+			"Base list Home+Enter selects first history base");
 	}
 
 	// Command-line /o switches + edit-mode F12 Names window.

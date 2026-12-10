@@ -332,7 +332,15 @@ void drawRows(App& app, cairo_t* cr, const Layout& layout) {
 		// Offset gutter: Hiew shows ".VA:" for executables (dot =
 		// virtual address), plain offset otherwise.
 		char offsetText[24];
-		if (app.editor.hasExecutable()) {
+		if (app.editor.baseOffset() != 0) {
+			int64_t v = line.displayOffset;
+			uint64_t mag = v < 0
+				? static_cast<uint64_t>(-(v + 1)) + 1
+				: static_cast<uint64_t>(v);
+			std::snprintf(offsetText, sizeof(offsetText), "%c%08llX:",
+				v < 0 ? '-' : ' ',
+				static_cast<unsigned long long>(mag));
+		} else if (app.editor.hasExecutable()) {
 			std::snprintf(offsetText, sizeof(offsetText), ".%08llX:",
 				static_cast<unsigned long long>(line.displayAddress));
 		} else {
@@ -811,6 +819,7 @@ void drawDialog(App& app, cairo_t* cr) {
 		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
 		dialog == Dialog::Xlat || dialog == Dialog::XlatChart ||
 		dialog == Dialog::BlockColor || dialog == Dialog::Info ||
+		dialog == Dialog::Base ||
 		isFiles;
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();

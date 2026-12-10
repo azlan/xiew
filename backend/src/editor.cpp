@@ -33,6 +33,84 @@ std::string hexOffset(size_t value) {
 	return buffer;
 }
 
+// Signed based-offset display (Hiew Basing): magnitude in
+// min-8-digit hex with a sign prefix ('-' for negatives;
+// positiveSign for positives, '\0' = no sign char).
+std::string formatBasedValue(int64_t value, char positiveSign) {
+	uint64_t mag = value < 0
+		? static_cast<uint64_t>(-(value + 1)) + 1
+		: static_cast<uint64_t>(value);
+	char buffer[32];
+	std::snprintf(buffer, sizeof(buffer), "%08llX",
+		static_cast<unsigned long long>(mag));
+	std::string out;
+	if (value < 0)
+		out += '-';
+	else if (positiveSign)
+		out += positiveSign;
+	out += buffer;
+	return out;
+}
+
+// Parse a signed Goto-style number (hex default, h/t/o/i
+// suffixes, 0x prefix, leading-zero octal) for Base values.
+bool parseSignedNumber(const std::string& input, int64_t& out) {
+	std::string t = input;
+	bool neg = false;
+	if (!t.empty() && (t[0] == '-' || t[0] == '+')) {
+		neg = t[0] == '-';
+		t = t.substr(1);
+	}
+	long long b = 16;
+	bool explicitBase = false;
+	if (!t.empty()) {
+		char last = t.back();
+		if (last == 'h' || last == 'H' || last == 't' ||
+			last == 'T' || last == 'o' || last == 'O' ||
+			last == 'i' || last == 'I') {
+			char lc = static_cast<char>(
+				std::tolower(static_cast<unsigned char>(last)));
+			b = lc == 'h' ? 16 : lc == 't' ? 10
+				: lc == 'o' ? 8 : 2;
+			explicitBase = true;
+			t.pop_back();
+		}
+	}
+	if (t.size() > 2 && t[0] == '0' &&
+		(t[1] == 'x' || t[1] == 'X')) {
+		b = 16;
+		explicitBase = true;
+		t = t.substr(2);
+	} else if (!explicitBase && t.size() > 1 && t[0] == '0') {
+		bool allOct = true;
+		for (char c : t)
+			if (c < '0' || c > '7')
+				allOct = false;
+		if (allOct)
+			b = 8;
+	}
+	if (t.empty())
+		return false;
+	uint64_t v = 0;
+	for (char c : t) {
+		int d;
+		if (c >= '0' && c <= '9')
+			d = c - '0';
+		else if (c >= 'a' && c <= 'f')
+			d = c - 'a' + 10;
+		else if (c >= 'A' && c <= 'F')
+			d = c - 'A' + 10;
+		else
+			return false;
+		if (d >= b)
+			return false;
+		v = v * static_cast<uint64_t>(b) +
+			static_cast<uint64_t>(d);
+	}
+	out = neg ? -static_cast<int64_t>(v) : static_cast<int64_t>(v);
+	return true;
+}
+
 // RT_* resource type names (pefile RESOURCE_TYPE); unknown ids
 // display as "#<id>".
 std::string resourceTypeName(uint32_t typeId) {
@@ -1612,9 +1690,36 @@ uint64_t Editor::displayAddressForOffset(size_t offset) const {
 }
 
 uint64_t Editor::basedAddressForOffset(size_t offset) const {
-	// Ctrl+F5 Basing: constant added to displayed addresses.
-	return displayAddressForOffset(offset) +
-		static_cast<uint64_t>(baseOffset_);
+	// Ctrl+F5 Basing: with a base active, displayed addresses
+	// are based *file offsets* (verified vs hiew32: gutter
+	// switches from .VA to signed based offsets); with no
+	// base they are the usual VA-or-offset values.
+	if (baseOffset_ != 0)
+		return static_cast<uint64_t>(static_cast<int64_t>(offset) +
+			baseOffset_);
+	return displayAddressForOffset(offset);
+}
+
+std::vector<int64_t> Editor::buildBaseEntries() const {
+	// Base dialog list: previously used bases in use order,
+	// zero-padded at the front to at least 8 rows when the
+	// dialog opens fresh (hiew32 shows 8 slots), with the
+	// current base as the final entry when not already last
+	// from history recording. Selection starts on the last
+	// entry (the current base, or 0 after a fresh pad).
+	std::vector<int64_t> entries = baseHistory_;
+	if (entries.empty() || entries.back() != baseOffset_)
+		entries.push_back(baseOffset_);
+	while (entries.size() < 8)
+		entries.insert(entries.end() - 1, int64_t(0));
+	return entries;
+}
+
+void Editor::recordBase(int64_t value) {
+	baseOffset_ = value;
+	baseHistory_.push_back(value);
+	if (baseHistory_.size() > 32)
+		baseHistory_.erase(baseHistory_.begin());
 }
 
 std::optional<size_t> Editor::entryFileOffset() const {
@@ -1935,9 +2040,18 @@ std::string Editor::titleText() const {
 		std::string fmt = formatName(executable_.format,
 			executable_.is64Bit);
 		char buf[64];
-		uint64_t va = basedAddressForOffset(cursor_);
-		std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
-			static_cast<unsigned long long>(va));
+		if (baseOffset_ != 0) {
+			// With a base active Hiew shows the signed
+			// based cursor offset instead of the VA.
+			std::string based = formatBasedValue(
+				static_cast<int64_t>(cursor_) + baseOffset_, '+');
+			std::snprintf(buf, sizeof(buf), "%s %s", fmt.c_str(),
+				based.c_str());
+		} else {
+			uint64_t va = basedAddressForOffset(cursor_);
+			std::snprintf(buf, sizeof(buf), "%s .%08llX", fmt.c_str(),
+				static_cast<unsigned long long>(va));
+		}
 		std::string title = buf;
 		if (doc_.modified())
 			title += " [+modified]";
@@ -2001,8 +2115,11 @@ std::string Editor::topBarRight() const {
 		: disasmArch_ == 1 ? "a32"
 		: "a" + std::to_string(disasmMode_);
 	if (!executable_.valid()) {
-		std::string off = hexOffset(static_cast<size_t>(
-			basedAddressForOffset(cursor_)));
+		std::string off = baseOffset_ != 0
+			? formatBasedValue(static_cast<int64_t>(cursor_) +
+				baseOffset_, '+')
+			: hexOffset(static_cast<size_t>(
+				basedAddressForOffset(cursor_)));
 		return mode_ == Mode::Disasm ? modeTok + " " + off : off;
 	}
 	std::string fmt = formatName(executable_.format,
@@ -2010,7 +2127,14 @@ std::string Editor::topBarRight() const {
 	char buf[96];
 	uint64_t va = basedAddressForOffset(cursor_);
 	char vaBuf[40];
-	if (va >= 0x100000000ull) {
+	const char* dot = ".";
+	if (baseOffset_ != 0) {
+		// Based display: signed based cursor offset, no dot.
+		std::snprintf(vaBuf, sizeof(vaBuf), "%s",
+			formatBasedValue(static_cast<int64_t>(cursor_) +
+				baseOffset_, '+').c_str());
+		dot = "";
+	} else if (va >= 0x100000000ull) {
 		std::snprintf(vaBuf, sizeof(vaBuf), "%08llX`%08llX",
 			static_cast<unsigned long long>(va >> 32),
 			static_cast<unsigned long long>(va & 0xFFFFFFFFull));
@@ -2019,10 +2143,11 @@ std::string Editor::topBarRight() const {
 			static_cast<unsigned long long>(va));
 	}
 	if (mode_ == Mode::Disasm) {
-		std::snprintf(buf, sizeof(buf), "%s %s .%s",
-			modeTok.c_str(), fmt.c_str(), vaBuf);
+		std::snprintf(buf, sizeof(buf), "%s %s %s%s",
+			modeTok.c_str(), fmt.c_str(), dot, vaBuf);
 	} else {
-		std::snprintf(buf, sizeof(buf), "%s .%s", fmt.c_str(), vaBuf);
+		std::snprintf(buf, sizeof(buf), "%s %s%s", fmt.c_str(), dot,
+			vaBuf);
 	}
 	std::string out = buf;
 	if (const SectionInfo* sec =
@@ -2038,16 +2163,18 @@ std::string Editor::statusLine() const {
 	status += " | ";
 
 	char buffer[160];
-	uint64_t displayAddr = basedAddressForOffset(cursor_);
-	uint64_t basedCursor = static_cast<uint64_t>(cursor_) +
-		static_cast<uint64_t>(baseOffset_);
+	uint64_t displayAddr = displayAddressForOffset(cursor_);
+	int64_t basedCursor = static_cast<int64_t>(cursor_) + baseOffset_;
+	std::string offsetText = baseOffset_ != 0
+		? formatBasedValue(basedCursor, '\0')
+		: hexOffset(cursor_);
 	if (mode_ == Mode::Disasm) {
 		std::snprintf(buffer, sizeof(buffer), "Offset: %s  Addr: %s",
-			hexOffset(static_cast<size_t>(basedCursor)).c_str(),
+			offsetText.c_str(),
 			hexU64(displayAddr, true).c_str());
 	} else {
 		std::snprintf(buffer, sizeof(buffer), "Offset: %s  Byte: 0x%02X",
-			hexOffset(static_cast<size_t>(basedCursor)).c_str(),
+			offsetText.c_str(),
 			doc_.empty() ? 0 : static_cast<unsigned int>(
 				doc_.byteAt(cursor_)));
 	}
@@ -4129,6 +4256,23 @@ std::string Editor::dialogText() const {
 			out.pop_back();
 		return out;
 	}
+	if (dialog_ == Dialog::Base) {
+		auto entries = buildBaseEntries();
+		std::string out;
+		for (size_t i = 0; i < entries.size(); ++i) {
+			bool sel = static_cast<int>(i) == baseIndex_;
+			out += sel ? "> " : "  ";
+			if (sel && baseEditing_)
+				out += baseEditText_;
+			else
+				out += formatBasedValue(entries[i], '+');
+			out += "\n";
+		}
+		out += baseEditing_
+			? "Enter=set base, Esc=cancel edit"
+			: "Enter=select base, Ctrl+F5=this(current), type to edit";
+		return out;
+	}
 	if (dialog_ == Dialog::Info) {
 		// Ctrl+Alt info screen: xiew version, current file,
 		// cursor position, format, buffer count, beeps state
@@ -4742,6 +4886,23 @@ bool Editor::saveStateToFile(const std::string& path) {
 		}
 		out << "base=" << bbuf << "\n";
 	}
+	out << "basehist=";
+	for (size_t i = 0; i < baseHistory_.size(); ++i) {
+		if (i)
+			out << ",";
+		int64_t v = baseHistory_[i];
+		char bbuf[32];
+		if (v < 0) {
+			uint64_t mag = static_cast<uint64_t>(-(v + 1)) + 1;
+			std::snprintf(bbuf, sizeof(bbuf), "-%llX",
+				static_cast<unsigned long long>(mag));
+		} else {
+			std::snprintf(bbuf, sizeof(bbuf), "%llX",
+				static_cast<unsigned long long>(v));
+		}
+		out << bbuf;
+	}
+	out << "\n";
 	for (int i = 0; i < 3; ++i) {
 		std::string list;
 		appendHexList(list, bookmarks_[i]);
@@ -4761,6 +4922,7 @@ bool Editor::loadStateFromFile(const std::string& path) {
 	std::optional<int> modeValue, asciiValue;
 	std::optional<std::string> search;
 	std::optional<int64_t> baseValue;
+	std::optional<std::vector<int64_t>> baseHistory;
 	std::vector<size_t> bookmarks[3];
 	std::optional<int> currents[3];
 	std::string line;
@@ -4791,6 +4953,26 @@ bool Editor::loadStateFromFile(const std::string& path) {
 			if (parseHexSize(neg ? value.substr(1) : value, mag))
 				baseValue = neg ? -static_cast<int64_t>(mag)
 					: static_cast<int64_t>(mag);
+		} else if (key == "basehist") {
+			std::vector<int64_t> values;
+			size_t start = 0;
+			while (start <= value.size()) {
+				size_t comma = value.find(',', start);
+				std::string part = value.substr(start,
+					comma == std::string::npos
+						? std::string::npos
+						: comma - start);
+				bool neg = !part.empty() && part[0] == '-';
+				size_t mag = 0;
+				if (parseHexSize(neg ? part.substr(1) : part, mag))
+					values.push_back(neg
+						? -static_cast<int64_t>(mag)
+						: static_cast<int64_t>(mag));
+				if (comma == std::string::npos)
+					break;
+				start = comma + 1;
+			}
+			baseHistory = values;
 		}
 		else if (key.rfind("bookmarks", 0) == 0 &&
 			key.size() == 10 && key[9] >= '0' && key[9] <= '2')
@@ -4823,6 +5005,8 @@ bool Editor::loadStateFromFile(const std::string& path) {
 		lastSearchText_ = *search;
 	if (baseValue)
 		baseOffset_ = *baseValue;
+	if (baseHistory)
+		baseHistory_ = *baseHistory;
 	if (!doc_.empty() && cursor)
 		cursor_ = std::min(*cursor, doc_.size() - 1);
 	if (top)
@@ -6368,6 +6552,8 @@ std::vector<LineView> Editor::visibleLines() {
 			line.address = displayAddressForOffset(instruction.offset);
 			line.displayAddress = basedAddressForOffset(
 				instruction.offset);
+			line.displayOffset = static_cast<int64_t>(
+				instruction.offset) + baseOffset_;
 			line.length = instruction.size;
 			// Resolve display names in operands like Hiew: a direct
 			// jmp/call to an IAT slot (or to a thunk that jumps
@@ -6822,6 +7008,8 @@ std::vector<LineView> Editor::visibleLines() {
 			line.offset = cur;
 			line.address = displayAddressForOffset(cur);
 			line.displayAddress = basedAddressForOffset(cur);
+			line.displayOffset = static_cast<int64_t>(cur) +
+				baseOffset_;
 			line.length = len;
 			line.colors.assign(len, -1);
 			for (size_t i = 0; i < len; ++i)
@@ -6854,6 +7042,8 @@ std::vector<LineView> Editor::visibleLines() {
 		line.offset = offset;
 		line.address = displayAddressForOffset(offset);
 		line.displayAddress = basedAddressForOffset(offset);
+		line.displayOffset = static_cast<int64_t>(offset) +
+			baseOffset_;
 		line.length = std::min(static_cast<size_t>(bytesPerRow_) - colShift_,
 			doc_.size() - offset);
 		line.colors.assign(line.length, -1);
@@ -11244,14 +11434,116 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
-	if (dialog_ == Dialog::Base && event.ctrl &&
-		event.key == Key::F5) {
-		// Inside the Base dialog: set base to current offset.
-		baseOffset_ = static_cast<int64_t>(cursor_);
-		asmReplaceAll_ = false;
-		closeDialog();
-		message_ = "New base " + hexOffset(cursor_);
-		return;
+	if (dialog_ == Dialog::Base) {
+		auto entries = buildBaseEntries();
+		size_t n = entries.size();
+		auto appendCp = [&](char32_t cp) {
+			if (cp < 0x80) {
+				baseEditText_ += static_cast<char>(cp);
+			} else if (cp < 0x800) {
+				baseEditText_ += static_cast<char>(0xC0 | (cp >> 6));
+				baseEditText_ += static_cast<char>(0x80 | (cp & 0x3F));
+			} else if (cp < 0x10000) {
+				baseEditText_ += static_cast<char>(0xE0 | (cp >> 12));
+				baseEditText_ += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+				baseEditText_ += static_cast<char>(0x80 | (cp & 0x3F));
+			} else {
+				baseEditText_ += static_cast<char>(0xF0 | (cp >> 18));
+				baseEditText_ += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+				baseEditText_ += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+				baseEditText_ += static_cast<char>(0x80 | (cp & 0x3F));
+			}
+		};
+		if (event.ctrl && event.key == Key::F5) {
+			// Ctrl+F5 in dialog ("This"): base from the
+			// current offset, so the cursor displays 0.
+			recordBase(-static_cast<int64_t>(cursor_));
+			baseEditing_ = false;
+			closeDialog();
+			message_ = "New base " +
+				formatBasedValue(baseOffset_, '+');
+			return;
+		}
+		if (baseEditing_) {
+			switch (event.key) {
+			case Key::Escape:
+				baseEditing_ = false;
+				return;
+			case Key::Enter: {
+				int64_t v = 0;
+				if (!parseSignedNumber(baseEditText_, v)) {
+					showMessage("Invalid base: " +
+						baseEditText_);
+					return;
+				}
+				recordBase(v);
+				baseEditing_ = false;
+				closeDialog();
+				message_ = "New base " +
+					formatBasedValue(baseOffset_, '+');
+				return;
+			}
+			case Key::Backspace:
+				if (!baseEditText_.empty()) {
+					size_t i = baseEditText_.size() - 1;
+					while (i > 0 &&
+						(static_cast<uint8_t>(
+							baseEditText_[i]) & 0xC0) == 0x80)
+						--i;
+					baseEditText_.resize(i);
+				}
+				return;
+			case Key::Char:
+				if (event.ch >= 0x20 && event.ch != 0x7F)
+					appendCp(event.ch);
+				return;
+			default:
+				return;
+			}
+		}
+		switch (event.key) {
+		case Key::Escape:
+			closeDialog();
+			return;
+		case Key::Enter: {
+			if (n == 0)
+				return;
+			int64_t v = entries[std::min(
+				static_cast<size_t>(std::max(baseIndex_, 0)),
+				n - 1)];
+			recordBase(v);
+			closeDialog();
+			message_ = "New base " +
+				formatBasedValue(baseOffset_, '+');
+			return;
+		}
+		case Key::Up:
+			if (n)
+				baseIndex_ = (baseIndex_ + static_cast<int>(n) - 1) %
+					static_cast<int>(n);
+			return;
+		case Key::Down:
+			if (n)
+				baseIndex_ = (baseIndex_ + 1) % static_cast<int>(n);
+			return;
+		case Key::Home:
+		case Key::PageUp:
+			baseIndex_ = 0;
+			return;
+		case Key::End:
+		case Key::PageDown:
+			baseIndex_ = n ? static_cast<int>(n) - 1 : 0;
+			return;
+		case Key::Char:
+			// Any character edits the current base.
+			baseEditing_ = true;
+			baseEditText_.clear();
+			if (event.ch >= 0x20 && event.ch != 0x7F)
+				appendCp(event.ch);
+			return;
+		default:
+			return;
+		}
 	}
 	if (dialog_ == Dialog::Info) {
 		if (event.key == Key::Escape || event.key == Key::Enter)
@@ -11900,22 +12192,15 @@ void Editor::handleKey(const KeyEvent& event) {
 		if (event.shift) {
 			copyBlock();
 		} else if (event.ctrl) {
-			// Ctrl+F5 Base: input/change base offset
-			// (supersedes the old gotoOrigin shortcut; the
-			// image-base jump remains via F8+F5 / .VA goto).
-			asmReplaceAll_ = true;
-			char buf[32];
-			if (baseOffset_ < 0) {
-				uint64_t mag = static_cast<uint64_t>(
-					-(baseOffset_ + 1)) + 1;
-				std::snprintf(buf, sizeof(buf), "-%llX",
-					static_cast<unsigned long long>(mag));
-			} else {
-				std::snprintf(buf, sizeof(buf), "%llX",
-					static_cast<unsigned long long>(
-						baseOffset_));
-			}
-			openDialog(Dialog::Base, buf);
+			// Ctrl+F5 Base: list dialog of base values
+			// (history + current; Enter selects, Ctrl+F5
+			// inside sets base from the current offset).
+			// Supersedes the old gotoOrigin shortcut; the
+			// image-base jump remains via F8+F5 / .VA goto.
+			baseEditing_ = false;
+			baseIndex_ = static_cast<int>(
+				buildBaseEntries().size()) - 1;
+			openDialog(Dialog::Base);
 		} else if (event.alt) {
 			// Alt+F5 OrdLdr: ordinal-import naming from
 			// hiew7.ord is not implemented yet.
