@@ -456,6 +456,23 @@ import-procedure name listing, and Mach-O fat-binary arch
 selection are not parsed. Text-view wrap/line-feed interaction
 with Unicode tables is approximate.
 
+## Implementation notes
+
+xiew is an independent reimplementation written from scratch in
+C++17. Its behavior was matched against publicly available Hiew
+documentation and by observing the original program's screens and
+keyboard interaction (black-box UI observation, the way any user
+would compare two editors side by side) — no Hiew source code was
+used, and no assets (fonts, graphics, help text, icons) from the
+original are included. In particular the exact F-key bars, colors,
+and disassembly formatting are reproductions of observed on-screen
+behavior, implemented independently.
+
+"Hiew" is a trademark of its respective owner. This project is not
+affiliated with, sponsored, or endorsed by the Hiew authors. The
+disassembler engine is Capstone (BSD-licensed), loaded at runtime
+or bundled — see `capstone-LICENSE.txt` in the release archives.
+
 ## License
 
 MIT — see [LICENSE](LICENSE). Capstone is loaded at runtime and is
