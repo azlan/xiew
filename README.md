@@ -209,6 +209,8 @@ Press `F3` to enter edit mode: `Esc` discards the edit session,
 | `Shift+F11` | Hex: toggle fixed-16/adaptive hex width · Code: follow branch at cursor · Text: jump by signed value at cursor |
 | `/` (Hex) | Toggle cursor to line begin and back |
 | `Ctrl+F10` | Save state (cursor, mode, bookmarks, last search) to a `.sav` file; reload on open with `/SAV=<file>` |
+| `$` in Goto | Calculator result (`Alt+=`) substituted (`$`, `+$`, `.$`) |
+| `Alt+B` / `Ctrl+Alt` | Toggle error beeps / show file + version info |
 | `Alt+P` / `Shift+F4` | Copy screen as text / marked block as hexdump to the clipboard |
 | Mouse | Click to place the cursor / switch pane; drag to select bytes; wheel scrolls; PercentBar click jumps by percent, wheel on it pages, wheel-click returns, double-click marks a block |
 

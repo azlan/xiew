@@ -904,7 +904,7 @@ void drawDialog(App& app, Frame& fr) {
 		dialog == Dialog::Names || dialog == Dialog::Strings ||
 		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
 		dialog == Dialog::Xlat || dialog == Dialog::XlatChart ||
-		dialog == Dialog::BlockColor ||
+		dialog == Dialog::BlockColor || dialog == Dialog::Info ||
 		isFiles;
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
@@ -1718,6 +1718,9 @@ void drainClipboard(App& app) {
 		out += '\a';
 		TerminalGuard::writeStr(out.c_str());
 	}
+	// Error beeps (backend showMessage): bell byte to the tty.
+	if (app.editor.takeBeepRequest())
+		TerminalGuard::writeStr("\a");
 }
 
 void syncTitle(App& app) {

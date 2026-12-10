@@ -78,6 +78,7 @@ enum class Dialog {
 	HeaderEntryEdit,
 	SaveConfirm,
 	SaveState,
+	Info,
 	Quit
 };
 
@@ -365,6 +366,11 @@ public:
 	bool quitRequested() const { return quitRequested_; }
 	// Text the frontend should put on the clipboard (Ctrl+C), if any.
 	std::optional<std::string> takeClipboardRequest();
+	// Error-beep requests (Alt+B toggles beepsEnabled()): true
+	// once per message shown while beeps are on. Frontends
+	// drain this after each event and beep accordingly.
+	bool beepsEnabled() const { return beepsEnabled_; }
+	bool takeBeepRequest();
 
 private:
 	// lifecycle / navigation helpers
@@ -405,6 +411,8 @@ private:
 	void runGotoInput(const std::string& input);
 	void showMessage(const std::string& text) {
 		messageText_ = text;
+		if (beepsEnabled_)
+			beepRequest_ = true;
 		openDialog(Dialog::Message);
 	}
 
@@ -786,6 +794,8 @@ private:
 	bool quitRequested_ = false;
 	bool quitAfterSave_ = false; // Quit dialog Y with no path: quit after SaveAs
 	std::optional<std::string> clipboardRequest_;
+	bool beepsEnabled_ = true; // Alt+B toggles error beeps
+	bool beepRequest_ = false; // drained via takeBeepRequest()
 
 	// last search (F7 reopens the dialog prefilled with it)
 	std::vector<uint8_t> lastSearch_;

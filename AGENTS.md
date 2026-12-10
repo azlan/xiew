@@ -461,7 +461,11 @@ until F3. Stray keystrokes must never corrupt bytes.
   `applyCommandLine` (applied in `openFile` when the saved
   `file=` matches); `Alt+P` copies the screen as text and
   `Shift+F4` PrtBlk copies the marked block as a hexdump, both
-  via the existing clipboard-request path;
+  via the existing clipboard-request path; `$` in the Goto
+  prompt substitutes the calculator result (8.90);
+  `Alt+B` toggles error beeps (`takeBeepRequest()`, drained by
+  every frontend; `showMessage` requests one while enabled);
+  `Ctrl+Alt`+char opens the `Dialog::Info` file/version screen;
   screen shifts `Ctrl+PgDn`/`Ctrl+PgUp` (±1 line) and
   `Ctrl+Right`/`Ctrl+Left` (Hex/Text horizontal shift with cursor,
   Code opcode-column pad). Multi-file buffers: every opened file is

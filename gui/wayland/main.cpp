@@ -808,7 +808,7 @@ void drawDialog(App& app, cairo_t* cr) {
 		dialog == Dialog::Names || dialog == Dialog::Strings ||
 		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
 		dialog == Dialog::Xlat || dialog == Dialog::XlatChart ||
-		dialog == Dialog::BlockColor ||
+		dialog == Dialog::BlockColor || dialog == Dialog::Info ||
 		isFiles;
 
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
@@ -1302,6 +1302,8 @@ KeyEvent translateKey(const wgui_key_event* event) {
 void finishEvent(App& app) {
 	if (auto text = app.editor.takeClipboardRequest())
 		wgui_window_set_clipboard(app.window, text->c_str());
+	if (app.editor.takeBeepRequest())
+		std::fputc('\a', stderr);
 	if (app.editor.quitRequested())
 		wgui_window_close(app.window);
 	else

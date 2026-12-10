@@ -3488,6 +3488,52 @@ int main(int argc, char** argv) {
 		fs::remove(savPath, ec);
 	}
 
+	// $ in Goto (calculator result), Alt+B beeps, Ctrl+Alt Info.
+	{
+		xiew::Editor gv;
+		gv.setViewport(16, 24);
+		check(gv.openFile(samplePath), "open file for $ goto/beeps/info");
+		xiew::KeyEvent eq = ch(U'=');
+		eq.alt = true;
+		gv.handleKey(eq); // Alt+= calculator
+		gv.handleKey(ch(U'1'));
+		gv.handleKey(ch(U'0')); // hex 0x10
+		gv.handleKey(key(xiew::Key::Enter));
+		check(gv.calcValue() == 0x10, "calculator set 0x10 for $ goto");
+		gv.handleKey(key(xiew::Key::Escape)); // close calculator
+		gv.handleKey(key(xiew::Key::F5));
+		gv.handleKey(ch(U'$'));
+		gv.handleKey(key(xiew::Key::Enter));
+		check(gv.cursorOffset() == 0x10,
+			"$ in Goto jumps to calculator result");
+		gv.handleKey(key(xiew::Key::F5));
+		gv.handleKey(ch(U'+'));
+		gv.handleKey(ch(U'$'));
+		gv.handleKey(key(xiew::Key::Enter));
+		check(gv.cursorOffset() == 0x20,
+			"+$ in Goto jumps relative by calculator result");
+		xiew::KeyEvent altB = ch(U'b');
+		altB.alt = true;
+		gv.handleKey(altB);
+		check(!gv.beepsEnabled() && !gv.takeBeepRequest(),
+			"Alt+B disables beeps");
+		gv.handleKey(altB);
+		check(gv.beepsEnabled() && gv.takeBeepRequest(),
+			"Alt+B enables beeps with confirmation beep");
+		xiew::KeyEvent ctrlAlt = ch(U'i');
+		ctrlAlt.ctrl = true;
+		ctrlAlt.alt = true;
+		gv.handleKey(ctrlAlt);
+		check(gv.dialog() == xiew::Dialog::Info,
+			"Ctrl+Alt opens Info dialog");
+		check(gv.dialogText().find(
+			std::string("xiew ") + xiew::kVersion) != std::string::npos,
+			"Info shows xiew version");
+		gv.handleKey(key(xiew::Key::Escape));
+		check(gv.dialog() == xiew::Dialog::None,
+			"Esc closes Info dialog");
+	}
+
 	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,
 	// .cmarkers persistence, cleared by a resizing block op.
 	{

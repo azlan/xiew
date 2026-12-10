@@ -2010,6 +2010,7 @@ std::string Editor::dialogTitle() const {
 	case Dialog::Flags: return "Flags";
 	case Dialog::SaveConfirm: return "Save changes";
 	case Dialog::SaveState: return "Save state";
+	case Dialog::Info: return "Info";
 	case Dialog::HeaderEntryEdit: return "Header entry";
 	case Dialog::Quit: return "Quit";
 	case Dialog::None: return "";
@@ -3956,6 +3957,42 @@ std::string Editor::dialogText() const {
 		}
 		if (!out.empty() && out.back() == '\n')
 			out.pop_back();
+		return out;
+	}
+	if (dialog_ == Dialog::Info) {
+		// Ctrl+Alt info screen: xiew version, current file,
+		// cursor position, format, buffer count, beeps state
+		// and the last message shown.
+		std::string out = "xiew " + std::string(kVersion) +
+			" (Hiew clone)\n";
+		out += "File: " + (doc_.path().empty()
+			? std::string("(none)") : doc_.path()) + "\n";
+		char buf[256];
+		std::snprintf(buf, sizeof(buf), "Size: %zu bytes%s\n",
+			doc_.size(), modified() ? " (modified)" : "");
+		out += buf;
+		std::snprintf(buf, sizeof(buf), "Cursor: %s",
+			hexOffset(cursor_).c_str());
+		out += buf;
+		if (auto va = cursorAddress())
+			out += " (VA " + hexU64(*va, true) + ")";
+		out += "\n";
+		out += std::string("Mode: ") +
+			(mode_ == Mode::Hex ? "Hex"
+				: mode_ == Mode::Disasm ? "Code" : "Text") +
+			(editMode_ ? " (edit)" : " (read)") + "\n";
+		out += executable_.valid()
+			? "Format: " + executable_.description + "\n"
+			: "Format: not an executable\n";
+		std::snprintf(buf, sizeof(buf), "Buffers: %zu open\n",
+			bufferOrder_.size());
+		out += buf;
+		out += beepsEnabled_ ? "Beeps: on\n" : "Beeps: off\n";
+		if (!messageText_.empty())
+			out += "Last message: " + messageText_ + "\n";
+		else if (!message_.empty())
+			out += "Last message: " + message_ + "\n";
+		out += "\nEsc/Enter close";
 		return out;
 	}
 	if (dialog_ == Dialog::Message)
@@ -6001,6 +6038,12 @@ std::optional<std::string> Editor::takeClipboardRequest() {
 	return request;
 }
 
+bool Editor::takeBeepRequest() {
+	bool requested = beepRequest_;
+	beepRequest_ = false;
+	return requested;
+}
+
 std::vector<LineView> Editor::visibleLines() {
 	std::vector<LineView> lines;
 	if (doc_.empty() || visibleRows_ <= 0)
@@ -7302,8 +7345,24 @@ void Editor::runGotoInput(const std::string& input) {
 	if (gotoHistory_.size() > 64)
 		gotoHistory_.erase(gotoHistory_.begin());
 	gotoHistoryIndex_ = gotoHistory_.size();
-	char kind = input[0];
-	std::string digits = input;
+	// Hiew 8.90: '$' in Goto stands for the calculator result
+	// (Alt+= state). Substitute it as a 0x-hex number before
+	// parsing so $, +$, .$ etc. all work through the normal
+	// absolute/relative/VA paths below.
+	std::string effective = input;
+	if (effective.find('$') != std::string::npos) {
+		std::string hex = hexU64(calcResult_, false);
+		std::string replaced;
+		for (char c : effective) {
+			if (c == '$')
+				replaced += hex;
+			else
+				replaced += c;
+		}
+		effective = replaced;
+	}
+	char kind = effective[0];
+	std::string digits = effective;
 	// Hiew number syntax: hex by default; suffixes h=hex, t=decimal,
 	// o=octal, i=binary; prefix 0x=hex, leading 0 (all octal digits)
 	// = octal.
@@ -10637,6 +10696,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			return;
 		}
 	}
+	if (dialog_ == Dialog::Info) {
+		if (event.key == Key::Escape || event.key == Key::Enter)
+			closeDialog();
+		return;
+	}
 	if (dialog_ == Dialog::BlockColor) {
 		switch (event.key) {
 		case Key::Escape:
@@ -10727,7 +10791,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				|| c == 'h' || c == 'H' || c == 't' || c == 'T'
 				|| c == 'o' || c == 'O' || c == 'i' || c == 'I'
 				|| c == 'x' || c == 'X' || c == '.' || c == '+'
-				|| c == '-';
+				|| c == '-' || c == '$';
 			if (!ok)
 				return;
 		}
@@ -10912,6 +10976,12 @@ void Editor::handleKey(const KeyEvent& event) {
 	}
 	message_.clear();
 
+	if (event.ctrl && event.alt && event.key == Key::Char) {
+		// Ctrl+Alt: Hiew file/system info screen.
+		openDialog(Dialog::Info);
+		return;
+	}
+
 	// Macro playback (Ctrl+0..8) and manager (Ctrl+-).
 	if (event.ctrl && event.key == Key::Char
 		&& event.ch >= U'0' && event.ch <= U'8') {
@@ -10941,6 +11011,16 @@ void Editor::handleKey(const KeyEvent& event) {
 		// the clipboard (Hiew saves it to file or clipboard).
 		clipboardRequest_ = screenText();
 		message_ = "Screen copied as text";
+		return;
+	}
+	if (event.alt && event.key == Key::Char &&
+		(event.ch == U'b' || event.ch == U'B')) {
+		// Alt+B: toggle error beeps (message popups beep
+		// via takeBeepRequest() while enabled).
+		beepsEnabled_ = !beepsEnabled_;
+		message_ = beepsEnabled_ ? "Beeps on" : "Beeps off";
+		if (beepsEnabled_)
+			beepRequest_ = true;
 		return;
 	}
 	if (event.ctrl && event.key == Key::Backspace) {

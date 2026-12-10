@@ -1107,7 +1107,7 @@ void drawDialog(App& app, HDC dc) {
 		dialog == Dialog::Names || dialog == Dialog::Strings ||
 		dialog == Dialog::Crypt || dialog == Dialog::MacroManager ||
 		dialog == Dialog::Xlat || dialog == Dialog::XlatChart ||
-		dialog == Dialog::BlockColor ||
+		dialog == Dialog::BlockColor || dialog == Dialog::Info ||
 		isFiles;
 	bool isHeader = dialog == Dialog::Sections && !app.editor.inImportTable();
 	bool isImport = app.editor.inImportTable();
@@ -1569,6 +1569,8 @@ std::optional<KeyEvent> translateKeyDown(WPARAM vkRaw, LPARAM lp,
 }
 
 void finishEvent(App& app) {
+	if (app.editor.takeBeepRequest())
+		MessageBeep(MB_ICONHAND);
 	if (auto text = app.editor.takeClipboardRequest()) {
 		std::wstring wide = utf8ToWide(*text);
 		if (OpenClipboard(app.hwnd)) {
