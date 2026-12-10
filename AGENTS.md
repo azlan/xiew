@@ -485,6 +485,22 @@ until F3. Stray keystrokes must never corrupt bytes.
   cleared on toggle; ini defaults On/Off/On) and `Alt+L`
   highlights the cursor's contiguous instruction run in Code
   view (color 13 where no block color applies);
+  OffsetsTable `Backspace` also goes to the selected offset;
+  prompt `PgUp` clears the input line (StringEdit);
+  OldHdr `F11`/`F12` Prev/Next walk paragraph-aligned MZ
+  headers via `oldHdrOffset_` (page-10 dialog text + keys);
+  command-line `/o<mode>=END`, `=<offset[th]>`, `=[.]<VA>`
+  pending-goto forms, `/s` (Files filter also searches
+  subdirectories, relative-path entries capped at 1000) and
+  `/INI=`/unknown short `/o…` tokens are consumed, not file
+  arguments; `Alt+F12` stores a section-local name
+  (`localNames_`, `nameAt` falls back to it; session-only,
+  not in the `.names` sidecar); `Ctrl+LButton+Move` drags
+  call `shiftScreen()` in all frontends (terminal via SGR
+  ctrl bit 16 -> `MouseEvent::ctrl`, Win32 `MK_CONTROL`,
+  Wayland polled modifiers); plain `F10` quit touches the
+  file mtime when unmodified (saving timestamp), `Esc` quit
+  does not;
   screen shifts `Ctrl+PgDn`/`Ctrl+PgUp` (±1 line) and
   `Ctrl+Right`/`Ctrl+Left` (Hex/Text horizontal shift with cursor,
   Code opcode-column pad). Multi-file buffers: every opened file is

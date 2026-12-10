@@ -1393,6 +1393,32 @@ bool Editor::openFile(const std::string& path) {
 		openAtEntry_ = false;
 		gotoEntryPoint();
 	}
+	if (openAtEnd_) {
+		openAtEnd_ = false;
+		if (!doc_.empty()) {
+			cursor_ = doc_.size() - 1;
+			topOffset_ = cursor_;
+			ensureVisible();
+		}
+	}
+	if (pendingGoto_) {
+		uint64_t value = *pendingGoto_;
+		bool asVa = pendingGotoVa_;
+		pendingGoto_.reset();
+		pendingGotoVa_ = false;
+		if (!doc_.empty()) {
+			size_t target = static_cast<size_t>(
+				std::min<uint64_t>(value, doc_.size() - 1));
+			if (asVa && executable_.valid()) {
+				if (auto off = addressToFileOffset(
+						executable_, value))
+					target = *off;
+			}
+			cursor_ = target;
+			topOffset_ = cursor_;
+			ensureVisible();
+		}
+	}
 	if (!savPath_.empty()) {
 		// /SAV=<state file>: restore cursor/bookmarks saved
 		// by Ctrl+F10 when the state names this file. The
@@ -1403,6 +1429,7 @@ bool Editor::openFile(const std::string& path) {
 	// Names/comments: fresh set for this file, autoloading the
 	// "<path>.names" text sidecar when one exists.
 	names_.clear();
+	localNames_.clear();
 	blockColors_.clear();
 	{
 		std::string sidecar = doc_.path() + ".names";
@@ -1649,6 +1676,10 @@ void Editor::applyCommandLine(const std::vector<std::string>& args) {
 	argIndex_ = 0;
 	versionRequested_ = false;
 	savPath_.clear();
+	openAtEnd_ = false;
+	pendingGoto_.reset();
+	pendingGotoVa_ = false;
+	filesSubdirSearch_ = false;
 	for (const std::string& a : args) {
 		bool consumed = false;
 		if (a == "-v" || a == "-V" || a == "--version") {
@@ -1661,6 +1692,16 @@ void Editor::applyCommandLine(const std::vector<std::string>& args) {
 					low.rfind("-sav=", 0) == 0) &&
 				a.size() > 5) {
 				savPath_ = a.substr(5);
+				consumed = true;
+			} else if (low.rfind("/ini=", 0) == 0 ||
+				low.rfind("-ini=", 0) == 0) {
+				// /INI=<file>: accepted and consumed.
+				// xiew has no ini parser (yet); the
+				// token must not become a file argument.
+				consumed = true;
+			} else if (low == "/s" || low == "-s") {
+				// /s: Files-dialog mask searches subdirs too.
+				filesSubdirSearch_ = true;
 				consumed = true;
 			}
 		}
@@ -1676,7 +1717,71 @@ void Editor::applyCommandLine(const std::vector<std::string>& args) {
 			bool known = modePart.empty() || modePart == "c" ||
 				modePart == "h" || modePart == "t" ||
 				modePart == "ep";
-			if (known && !actionPart.empty() && actionPart != "oep")
+			// Action forms after '=': oep | end | number[thoi]
+			// | .number[thoi] (VA). Numbers follow the Goto
+			// syntax (hex default, t/o/i suffixes, 0x prefix,
+			// leading-zero octal).
+			uint64_t actionValue = 0;
+			bool actionIsVa = false;
+			bool actionIsNumber = false;
+			if (!actionPart.empty() && actionPart != "oep" &&
+				actionPart != "end") {
+				std::string t = actionPart;
+				if (!t.empty() && t[0] == '.') {
+					actionIsVa = true;
+					t = t.substr(1);
+				}
+				long long b = 16;
+				bool explicitBase = false;
+				if (!t.empty()) {
+					char last = t.back();
+					if (last == 'h' || last == 't' ||
+						last == 'o' || last == 'i') {
+						b = last == 'h' ? 16
+							: last == 't' ? 10
+							: last == 'o' ? 8 : 2;
+						explicitBase = true;
+						t.pop_back();
+					}
+				}
+				if (t.size() > 2 && t[0] == '0' &&
+					(t[1] == 'x' || t[1] == 'X')) {
+					b = 16;
+					explicitBase = true;
+					t = t.substr(2);
+				} else if (!explicitBase && t.size() > 1 &&
+					t[0] == '0') {
+					bool allOct = true;
+					for (char c : t)
+						if (c < '0' || c > '7')
+							allOct = false;
+					if (allOct)
+						b = 8;
+				}
+				if (!t.empty()) {
+					uint64_t v = 0;
+					bool ok = true;
+					for (char c : t) {
+						int d;
+						if (c >= '0' && c <= '9')
+							d = c - '0';
+						else if (c >= 'a' && c <= 'f')
+							d = c - 'a' + 10;
+						else if (c >= 'A' && c <= 'F')
+							d = c - 'A' + 10;
+						else { ok = false; break; }
+						if (d >= b) { ok = false; break; }
+						v = v * static_cast<uint64_t>(b) +
+							static_cast<uint64_t>(d);
+					}
+					if (ok) {
+						actionValue = v;
+						actionIsNumber = true;
+					}
+				}
+			}
+			if (!actionPart.empty() && actionPart != "oep" &&
+				actionPart != "end" && !actionIsNumber)
 				known = false;
 			if (known) {
 				consumed = true;
@@ -1690,6 +1795,22 @@ void Editor::applyCommandLine(const std::vector<std::string>& args) {
 					openAtEntry_ = true;
 				if (actionPart == "oep")
 					openAtEntry_ = true;
+				else if (actionPart == "end")
+					openAtEnd_ = true;
+				else if (actionIsNumber) {
+					pendingGoto_ = actionValue;
+					pendingGotoVa_ = actionIsVa;
+				}
+			} else if (!modePart.empty() && modePart.size() <= 3 &&
+				modePart.find_first_not_of(
+					"abcdefghijklmnopqrstuvwxyz") ==
+					std::string::npos) {
+				// Unknown switch-like /o token (e.g. /ox):
+				// consume silently like Hiew instead of
+				// treating it as a filename. Tokens with
+				// path separators (e.g. /opt/data.bin)
+				// stay files.
+				consumed = true;
 			}
 		}
 		if (!consumed)
@@ -2797,6 +2918,35 @@ std::vector<FileEntry> Editor::fileList() const {
 			continue;
 		out.push_back(e);
 	}
+	if (filesSubdirSearch_ && !filesFilter_.empty()) {
+		// /s: the mask also matches files in subdirectories
+		// (relative subpaths as entry names, so Enter opens
+		// them via the usual filesDir_/name join). Capped to
+		// keep huge trees (e.g. a home dir) responsive.
+		std::error_code ec;
+		fs::recursive_directory_iterator it(filesDir_,
+			fs::directory_options::skip_permission_denied, ec);
+		const fs::recursive_directory_iterator end;
+		size_t added = 0;
+		for (; !ec && it != end && added < 1000; it.increment(ec)) {
+			if (ec || !it->is_regular_file(ec) || ec)
+				continue;
+			fs::path rel = fs::relative(it->path(),
+				fs::path(filesDir_), ec);
+			if (ec || rel.parent_path().empty())
+				continue; // root files already listed
+			std::string leaf = it->path().filename().string();
+			if (!filterMatches(leaf, filesFilter_))
+				continue;
+			FileEntry e = describePath(it->path(),
+				rel.generic_string());
+			if (e.hidden && !filesShowHidden_)
+				continue;
+			e.isDirectory = false;
+			out.push_back(e);
+			++added;
+		}
+	}
 	auto byName = [](const FileEntry& a, const FileEntry& b) {
 		std::string an = lowerAscii(a.name), bn = lowerAscii(b.name);
 		if (an != bn)
@@ -3307,11 +3457,14 @@ std::string Editor::dialogText() const {
 	}
 	if (dialog_ == Dialog::Sections && headerPage_ == 10) {
 		// OldHdr: MZ (DOS header) fields page for PE files,
-		// computed from the stub bytes at offset 0.
+		// computed from the stub bytes at oldHdrOffset_
+		// (F11/F12 Prev/Next walk paragraph-aligned MZ
+		// signatures, e.g. overlay stubs).
+		size_t base = oldHdrOffset_;
 		auto f16 = [&](size_t o) -> uint16_t {
-			return doc_.size() > o + 1
-				? static_cast<uint16_t>(doc_.byteAt(o) |
-					(doc_.byteAt(o + 1) << 8)) : 0;
+			return doc_.size() > base + o + 1
+				? static_cast<uint16_t>(doc_.byteAt(base + o) |
+					(doc_.byteAt(base + o + 1) << 8)) : 0;
 		};
 		auto f32 = [&](size_t o) -> uint32_t {
 			return static_cast<uint32_t>(f16(o)) |
@@ -3322,7 +3475,7 @@ std::string Editor::dialogText() const {
 			std::snprintf(b, sizeof(b), "%0*X", w, v);
 			return std::string(b);
 		};
-		std::string out = "MZ header at " + hexOffset(0) + "\n";
+		std::string out = "MZ header at " + hexOffset(base) + "\n";
 		char buf[128];
 		auto line = [&](const char* label, const std::string& v) {
 			std::snprintf(buf, sizeof(buf), "%-26s %s\n", label,
@@ -4643,9 +4796,23 @@ bool Editor::loadStateFromFile(const std::string& path) {
 	return true;
 }
 
+size_t Editor::localNameKey(size_t offset) const {
+	if (const SectionInfo* sec = executable_.sectionForOffset(offset))
+		return offset >= sec->fileOffset
+			? offset - static_cast<size_t>(sec->fileOffset) : offset;
+	return offset;
+}
+
+std::string Editor::localNameAt(size_t offset) const {
+	auto it = localNames_.find(localNameKey(offset));
+	return it == localNames_.end() ? std::string() : it->second.name;
+}
+
 std::string Editor::nameAt(size_t offset) const {
 	auto it = names_.find(offset);
-	return it == names_.end() ? std::string() : it->second.name;
+	if (it != names_.end() && !it->second.name.empty())
+		return it->second.name;
+	return localNameAt(offset);
 }
 
 std::string Editor::commentAt(size_t offset) const {
@@ -7189,6 +7356,40 @@ void Editor::scrollLines(int delta) {
 	clampCursor();
 }
 
+void Editor::shiftScreen(int deltaCells) {
+	if (doc_.empty() || deltaCells == 0)
+		return;
+	message_.clear(); // mouse action dismisses the status message
+	if (mode_ == Mode::Disasm) {
+		opcodePad_ = std::max(0, std::min(40,
+			opcodePad_ + deltaCells));
+		return;
+	}
+	if (mode_ == Mode::Text) {
+		moveBy(deltaCells, KeyEvent());
+		return;
+	}
+	// Hex: shift colShift_ by the drag delta (bytes), moving
+	// the cursor with it clamped inside its row, mirroring
+	// Ctrl+Right/Ctrl+Left.
+	size_t bpr = static_cast<size_t>(bytesPerRow_);
+	if (bpr == 0)
+		return;
+	long long ns = static_cast<long long>(colShift_) + deltaCells;
+	ns = std::max(0LL, std::min(ns, static_cast<long long>(bpr) - 1));
+	long long actual = ns - static_cast<long long>(colShift_);
+	if (actual == 0)
+		return;
+	colShift_ = static_cast<size_t>(ns);
+	size_t rowStart = (cursor_ / bpr) * bpr;
+	size_t rowEnd = std::min(rowStart + bpr, doc_.size()) - 1;
+	long long nc = static_cast<long long>(cursor_) + actual;
+	cursor_ = static_cast<size_t>(std::max(
+		static_cast<long long>(rowStart),
+		std::min(nc, static_cast<long long>(rowEnd))));
+	ensureVisible();
+}
+
 void Editor::toggleMode() {
 	if (mode_ == Mode::Hex)
 		setMode(Mode::Disasm);
@@ -8537,12 +8738,23 @@ void Editor::submitDialog() {
 		break;
 	}
 	case Dialog::NameEdit: {
-		if (input.empty())
-			names_[cursor_].name.clear();
-		else
-			names_[cursor_].name = input;
-		if (names_[cursor_].name.empty() && names_[cursor_].comment.empty())
-			names_.erase(cursor_);
+		if (nameEditLocal_) {
+			size_t key = localNameKey(cursor_);
+			if (input.empty())
+				localNames_[key].name.clear();
+			else
+				localNames_[key].name = input;
+			if (localNames_[key].name.empty() &&
+				localNames_[key].comment.empty())
+				localNames_.erase(key);
+		} else {
+			if (input.empty())
+				names_[cursor_].name.clear();
+			else
+				names_[cursor_].name = input;
+			if (names_[cursor_].name.empty() && names_[cursor_].comment.empty())
+				names_.erase(cursor_);
+		}
 		message_ = "Name saved";
 		break;
 	}
@@ -9243,6 +9455,37 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return static_cast<size_t>(neo);
 			return std::nullopt;
 		};
+		// OldHdr F11/F12: previous/next overlay MZ header at
+		// paragraph alignment (16-byte steps from oldHdrOffset_).
+		auto findMzNeighbor = [&](bool next)
+			-> std::optional<size_t> {
+			auto isMzAt = [&](size_t o) {
+				return o + 1 < doc_.size() &&
+					doc_.byteAt(o) == 'M' &&
+					doc_.byteAt(o + 1) == 'Z';
+			};
+			if (next) {
+				size_t o = oldHdrOffset_ + 16;
+				if (o % 16)
+					o += 16 - (o % 16);
+				for (; o + 1 < doc_.size(); o += 16)
+					if (isMzAt(o))
+						return o;
+			} else {
+				if (oldHdrOffset_ == 0)
+					return std::nullopt;
+				size_t o = oldHdrOffset_ >= 16
+					? oldHdrOffset_ - 16 : 0;
+				for (;;) {
+					if (isMzAt(o))
+						return o;
+					if (o == 0)
+						break;
+					o -= 16;
+				}
+			}
+			return std::nullopt;
+		};
 		switch (event.key) {
 		case Key::Escape:
 			// Sub-pages pop back to the fields page (Hiew's
@@ -9588,6 +9831,7 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			if (headerPage_ == 0 &&
 				executable_.format == ExecutableFormat::Pecoff) {
 				headerPage_ = 10; // OldHdr: MZ header page
+				oldHdrOffset_ = 0;
 				sectionsDialogIndex_ = 0;
 				return;
 			}
@@ -9666,7 +9910,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			}
 			if (headerPage_ == 10) {
-				message_ = "No previous MZ header";
+				if (auto prev = findMzNeighbor(false))
+					oldHdrOffset_ = *prev;
+				else
+					message_ = "No previous MZ header";
 				return;
 			}
 			if (headerPage_ == 1) {
@@ -9747,7 +9994,10 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			}
 			if (headerPage_ == 10) {
-				message_ = "No next MZ header";
+				if (auto next = findMzNeighbor(true))
+					oldHdrOffset_ = *next;
+				else
+					message_ = "No next MZ header";
 				return;
 			}
 			if (headerPage_ == 1) {
@@ -10937,6 +11187,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 		// both forms in one field, so Tab is a no-op that simply
 		// consumes the key instead of cycling focus.
 		return;
+	case Key::PageUp:
+		// StringEdit: PgUp clears the prompt line.
+		dialogInput_.clear();
+		asmReplaceAll_ = false;
+		return;
 	case Key::Backspace:
 		if (asmReplaceAll_ && dialog_ == Dialog::ValueEdit) {
 			dialogInput_.clear();
@@ -11408,6 +11663,7 @@ void Editor::handleKey(const KeyEvent& event) {
 			if (event.ctrl) {
 				cycleArgFile(1);
 			} else if (event.shift) {
+				nameEditLocal_ = false;
 				openDialog(Dialog::NameEdit, nameAt(cursor_));
 			} else {
 				namesIndex_ = 0;
@@ -11631,6 +11887,15 @@ void Editor::handleKey(const KeyEvent& event) {
 		} else if (event.alt) {
 			leaveCurrentBuffer(); // Alt+F10 Leave
 		} else if (!event.ctrl) {
+			if (!modified() && !doc_.path().empty()) {
+				// F10 quits with saving timestamp
+				// (Hiew): touch the file so its mtime
+				// advances even when nothing was edited.
+				// Esc quits without touching.
+				std::error_code ec;
+				fs::last_write_time(doc_.path(),
+					fs::file_time_type::clock::now(), ec);
+			}
 			requestQuit();
 		}
 		return;
@@ -11652,7 +11917,13 @@ void Editor::handleKey(const KeyEvent& event) {
 	case Key::F12:
 		if (event.ctrl) {
 			cycleArgFile(1);
+		} else if (event.alt) {
+			// Alt+F12 AddNam (local offset): name stored
+			// section-locally (see localNames_).
+			nameEditLocal_ = true;
+			openDialog(Dialog::NameEdit, localNameAt(cursor_));
 		} else if (event.shift) {
+			nameEditLocal_ = false;
 			openDialog(Dialog::NameEdit, nameAt(cursor_));
 		} else {
 			namesIndex_ = 0;

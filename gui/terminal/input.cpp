@@ -204,6 +204,7 @@ void InputParser::finishMouseCsi(uint8_t finalByte,
 	m.x = p[1] > 0 ? p[1] - 1 : 0;
 	m.y = p[2] > 0 ? p[2] - 1 : 0;
 	m.motion = (bits & 32) != 0;
+	m.ctrl = (bits & 16) != 0; // SGR modifier bit 16 = Ctrl
 	m.pressed = finalByte == 'M';
 	if (bits & 64) {
 		m.wheel = true;

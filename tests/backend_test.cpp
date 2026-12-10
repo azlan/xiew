@@ -2435,6 +2435,12 @@ int main(int argc, char** argv) {
 		check(nav.dialog() == xiew::Dialog::None &&
 			nav.cursorOffset() == 0x200,
 			"Offsets table Enter goes to the VA target");
+		nav.setCursorOffset(0x215);
+		nav.handleKey(sf9);
+		nav.handleKey(key(xiew::Key::Backspace));
+		check(nav.dialog() == xiew::Dialog::None &&
+			nav.cursorOffset() == 0x200,
+			"Offsets table Backspace goes to selected offset");
 		xiew::KeyEvent sf10 = key(xiew::Key::F10);
 		sf10.shift = true;
 		nav.setCursorOffset(0x215);
@@ -3662,6 +3668,178 @@ int main(int argc, char** argv) {
 				if (c == 13)
 					anyHighlight = true;
 		check(anyHighlight, "Alt+L highlights cursor code run");
+	}
+
+	// Prompt PgUp clears the line (StringEdit); shiftScreen
+	// (Ctrl+drag backend): Hex shifts cursor with the column
+	// shift inside its row.
+	{
+		xiew::Editor pg;
+		pg.setViewport(16, 24);
+		check(pg.openFile(samplePath),
+			"open file for prompt PgUp/shiftScreen");
+		pg.handleKey(key(xiew::Key::F5));
+		pg.handleKey(ch(U'1'));
+		pg.handleKey(ch(U'0'));
+		pg.handleKey(key(xiew::Key::PageUp));
+		pg.handleKey(ch(U'5'));
+		pg.handleKey(key(xiew::Key::Enter));
+		check(pg.cursorOffset() == 5,
+			"prompt PgUp clears input before Goto");
+		pg.setCursorOffset(4);
+		pg.shiftScreen(4);
+		check(pg.cursorOffset() == 8,
+			"shiftScreen(+4) moves Hex cursor with shift");
+		pg.shiftScreen(-20);
+		check(pg.cursorOffset() == 4,
+			"shiftScreen clamps shift at 0, cursor follows");
+	}
+
+	// Command-line /o action forms, /s, /INI=, unknown /o.
+	{
+		xiew::Editor cl;
+		cl.setViewport(16, 24);
+		cl.applyCommandLine({ "/oc=END", samplePath });
+		check(cl.openFile(samplePath) &&
+			cl.cursorOffset() == cl.size() - 1,
+			"/oc=END opens at end of file");
+		cl.applyCommandLine({ "/oh=5", samplePath });
+		check(cl.openFile(samplePath) && cl.cursorOffset() == 5,
+			"/oh=5 opens at offset 5");
+		cl.applyCommandLine({ "/s", "/INI=foo.ini", "/ox",
+			samplePath });
+		check(cl.argFiles().size() == 1 &&
+			cl.argFiles()[0] == samplePath,
+			"/s, /INI= and unknown /o are not file arguments");
+		// /s: Files filter also matches subdirectory files.
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		fs::path savedCwd = fs::current_path(ec);
+		fs::path root = fs::path(samplePath).parent_path();
+		if (root.empty())
+			root = ".";
+		fs::path dir = root / "xiew_subdir_test";
+		fs::remove_all(dir, ec);
+		fs::create_directories(dir / "sub", ec);
+		writeBytes((dir / "matchme.txt").string(), { 'a' });
+		writeBytes((dir / "sub" / "nested.txt").string(), { 'b' });
+		xiew::Editor sd;
+		sd.setViewport(16, 24);
+		sd.applyCommandLine({ "/s", (dir / "matchme.txt").string() });
+		check(sd.openFile((dir / "matchme.txt").string()),
+			"open file for /s subdir search");
+		fs::current_path(dir, ec);
+		sd.handleKey(key(xiew::Key::F9));
+		sd.handleKey(key(xiew::Key::F10)); // Filter prompt
+		for (char c2 : std::string("*.txt"))
+			sd.handleKey(ch(static_cast<char32_t>(c2)));
+		sd.handleKey(key(xiew::Key::Enter));
+		bool sawNested = false;
+		for (const auto& e : sd.fileList())
+			if (e.name.find("nested") != std::string::npos)
+				sawNested = true;
+		check(sawNested, "/s filter finds subdirectory files");
+		fs::current_path(savedCwd, ec);
+		fs::remove_all(dir, ec);
+	}
+
+	// OldHdr F11/F12 Prev/Next MZ headers (paragraph aligned).
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		std::string exePath = samplePath + ".exe";
+		std::vector<uint8_t> bytes;
+		{
+			FILE* f = std::fopen(exePath.c_str(), "rb");
+			check(f != nullptr, "read PE for MZ Prev/Next");
+			if (f) {
+				std::fseek(f, 0, SEEK_END);
+				long sz = std::ftell(f);
+				std::fseek(f, 0, SEEK_SET);
+				bytes.resize(static_cast<size_t>(sz));
+				size_t got = sz > 0 ? std::fread(
+					bytes.data(), 1, bytes.size(), f) : 0;
+				(void)got;
+				std::fclose(f);
+			}
+		}
+		if (bytes.size() < 0x402)
+			bytes.resize(0x402, 0);
+		bytes[0x400] = 'M';
+		bytes[0x401] = 'Z';
+		check(writeBytes(exePath, bytes), "plant overlay MZ header");
+		xiew::Editor oh;
+		oh.setViewport(16, 24);
+		check(oh.openFile(exePath), "open PE for OldHdr Prev/Next");
+		oh.handleKey(key(xiew::Key::F8)); // fields page
+		oh.handleKey(key(xiew::Key::F8)); // -> OldHdr page 10
+		check(oh.dialogText().find("MZ header at 00000000") !=
+			std::string::npos, "OldHdr starts at offset 0");
+		oh.handleKey(key(xiew::Key::F12)); // Next
+		check(oh.dialogText().find("MZ header at 00000400") !=
+			std::string::npos, "OldHdr F12 goes to next MZ header");
+		oh.handleKey(key(xiew::Key::F11)); // Prev
+		check(oh.dialogText().find("MZ header at 00000000") !=
+			std::string::npos, "OldHdr F11 goes to previous MZ header");
+		oh.handleKey(key(xiew::Key::Escape));
+		oh.handleKey(key(xiew::Key::Escape));
+	}
+
+	// Alt+F12 local (section-relative) name vs Shift+F12 global.
+	{
+		xiew::Editor ln;
+		ln.setViewport(16, 24);
+		check(ln.openFile(samplePath + ".exe"),
+			"open PE for local names");
+		ln.setCursorOffset(0x200); // .text start in PE fixture
+		xiew::KeyEvent af12 = key(xiew::Key::F12);
+		af12.alt = true;
+		ln.handleKey(af12);
+		check(ln.dialog() == xiew::Dialog::NameEdit,
+			"Alt+F12 opens NameEdit (local)");
+		for (char c2 : std::string("localfunc"))
+			ln.handleKey(ch(static_cast<char32_t>(c2)));
+		ln.handleKey(key(xiew::Key::Enter));
+		check(ln.nameAt(0x200) == "localfunc",
+			"Alt+F12 stores section-local name");
+		xiew::KeyEvent sf12 = key(xiew::Key::F12);
+		sf12.shift = true;
+		ln.handleKey(sf12);
+		for (int i = 0; i < 16; ++i)
+			ln.handleKey(key(xiew::Key::Backspace));
+		for (char c2 : std::string("globalfunc"))
+			ln.handleKey(ch(static_cast<char32_t>(c2)));
+		ln.handleKey(key(xiew::Key::Enter));
+		check(ln.nameAt(0x200) == "globalfunc",
+			"Shift+F12 global name wins over local");
+	}
+
+	// Esc quits without touching mtime; F10 touches it.
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		auto past = fs::file_time_type::clock::now() -
+			std::chrono::hours(48);
+		fs::last_write_time(samplePath, past, ec);
+		auto storedPast = fs::last_write_time(samplePath, ec);
+		xiew::Editor tq;
+		tq.setViewport(16, 24);
+		check(tq.openFile(samplePath), "open file for touch test");
+		tq.handleKey(key(xiew::Key::Escape));
+		check(tq.quitRequested() &&
+			fs::last_write_time(samplePath, ec) == storedPast,
+			"Esc quits without saving timestamp");
+		fs::last_write_time(samplePath, past, ec);
+		storedPast = fs::last_write_time(samplePath, ec);
+		xiew::Editor tq2;
+		tq2.setViewport(16, 24);
+		check(tq2.openFile(samplePath), "reopen for F10 touch");
+		tq2.handleKey(key(xiew::Key::F10));
+		check(tq2.quitRequested() &&
+			fs::last_write_time(samplePath, ec) > past,
+			"F10 quits with saving timestamp (touch)");
+		fs::last_write_time(samplePath,
+			fs::file_time_type::clock::now(), ec);
 	}
 
 	// Block colours: Alt+M dialog, Shift+Alt+M random, Alt+N jump,

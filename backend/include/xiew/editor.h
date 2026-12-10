@@ -372,6 +372,11 @@ public:
 	// from the press point, mirroring Shift-selection.
 	void setSelectionAnchor(size_t offset);
 	void scrollLines(int delta);
+	// Ctrl+LButton+Move screen shift (Mouse section): drag
+	// delta in cells shifts the view like repeated
+	// Ctrl+Right/Ctrl+Left steps (Hex colShift, Text cursor,
+	// Code opcode pad).
+	void shiftScreen(int deltaCells);
 
 	bool quitRequested() const { return quitRequested_; }
 	// Text the frontend should put on the clipboard (Ctrl+C), if any.
@@ -470,6 +475,8 @@ private:
 	bool findCodeRef(bool fromCursor);
 	bool followOffsetAtCursor(); // Shift+F10 GoCurs
 	bool findOtherByte(); // Ctrl+F7 Other
+	size_t localNameKey(size_t offset) const;
+	std::string localNameAt(size_t offset) const;
 	bool relativeJumpAtCursor(); // Shift+F11 (Text mode)
 	void shiftF11(); // Shift+F11: hex width (Hex) / branch (Code)
 	void toggleHexLineStart(); // '/' in Hex mode
@@ -645,6 +652,10 @@ private:
 	bool hexFixedWidth_ = false; // Shift+F11: fixed 16-byte hex rows
 	std::optional<size_t> hexLineReturn_; // '/' Hex line-begin return point
 	std::string savPath_; // pending /SAV=<state file> for first openFile
+	bool openAtEnd_ = false; // pending /o<mode>=END switch
+	std::optional<uint64_t> pendingGoto_; // pending /o<mode>=<offset|VA>
+	bool pendingGotoVa_ = false;
+	bool filesSubdirSearch_ = false; // /s: Files filter searches subdirs
 	std::optional<Mode> initialMode_; // pending /oc|/oh|/ot switch
 	bool openAtEntry_ = false; // pending /oep switch
 	// Timed macro playback queue (delayMs > 0 macros).
@@ -717,6 +728,7 @@ private:
 	std::string dialogInput_;
 	size_t sectionsDialogIndex_ = 0; // selection in the Sections dialog
 	int headerPage_ = 0; // F8 dialog: 0 fields, 1 sections (F6), 2 imports (F7)
+	size_t oldHdrOffset_ = 0; // OldHdr (page 10) MZ header offset (F11/F12 Prev/Next)
 	bool dirShowRva_ = true; // F8 Dir page (9): show RVA vs file offset (F5)
 	bool sectionsShowOffset_ = true; // sections page: jump/display by file offset (F6) vs RVA (F5)
 	// Sections editing session (PE): raw 40-byte header copies,
@@ -763,6 +775,8 @@ private:
 	// Names/comments for the current file (per-buffer, persisted to
 	// a "<path>.names" text sidecar when saved/loaded explicitly).
 	std::map<size_t, NameEntry> names_;
+	std::map<size_t, NameEntry> localNames_; // Alt+F12 section-local names
+	bool nameEditLocal_ = false; // NameEdit stores local (Alt+F12)
 	std::vector<BlockColor> blockColors_;
 	int blockColorDialogIndex_ = 0; // Alt+M colour selection
 	std::vector<std::string> storedDirs_ = { "", "", "", "" }; // FileList Ctrl+F1..F8

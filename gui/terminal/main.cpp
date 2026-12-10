@@ -246,6 +246,8 @@ struct App {
 	bool dragPending = false;
 	bool dragging = false;
 	size_t dragStart = 0;
+	bool screenShiftDrag = false; // Ctrl+LButton+Move
+	int screenShiftLastX = 0;
 	bool altHeld = false; // from last key event's modifier flags
 	bool ctrlHeld = false;
 	bool shiftHeld = false;
@@ -1328,6 +1330,15 @@ void handleMouse(App& app, const MouseEvent& mev) {
 	if (mev.button != 0)
 		return;
 	if (mev.motion) {
+		if (app.screenShiftDrag) {
+			int dx = mev.x - app.screenShiftLastX;
+			if (dx != 0) {
+				app.editor.shiftScreen(dx);
+				app.screenShiftLastX = mev.x;
+				app.dirty = true;
+			}
+			return;
+		}
 		if (!app.dragPending && !app.dragging)
 			return;
 		size_t offset = app.editor.cursorOffset();
@@ -1351,9 +1362,17 @@ void handleMouse(App& app, const MouseEvent& mev) {
 	if (!mev.pressed) { // left release
 		app.dragPending = false;
 		app.dragging = false;
+		app.screenShiftDrag = false;
 		return;
 	}
 	// Left press.
+	if (mev.ctrl) {
+		// Ctrl+LButton+Move: screen shift drag, not selection.
+		app.screenShiftDrag = true;
+		app.screenShiftLastX = mev.x;
+		app.dragPending = app.dragging = false;
+		return;
+	}
 	if (mev.y >= app.height - 1) { // status bar row
 		for (const auto& hit : app.statusHits) {
 			if (mev.x >= hit.x0 && mev.x < hit.x1) {

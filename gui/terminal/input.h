@@ -22,6 +22,7 @@ struct MouseEvent {
 	bool pressed = true; // false on release (SGR 'm')
 	bool motion = false; // motion report (button may be held)
 	bool wheel = false;
+	bool ctrl = false; // Ctrl held (SGR bit 2) — Ctrl+drag shift
 	int wheelDir = 0; // +1 = wheel down (scroll down), -1 = wheel up
 	int x = 0; // 0-based cell column
 	int y = 0; // 0-based cell row

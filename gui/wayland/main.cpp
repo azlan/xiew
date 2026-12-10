@@ -113,6 +113,8 @@ struct App {
 	bool dragPending = false; // left button down, awaiting motion
 	bool dragging = false; // selection-extending drag in progress
 	size_t dragStart = 0;
+	bool screenShiftDrag = false; // Ctrl+LButton+Move
+	int screenShiftLastX = 0;
 	bool altHeld = false; // held modifiers select the F-key bar variant
 	bool ctrlHeld = false;
 	bool shiftHeld = false;
@@ -1526,6 +1528,7 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 	if (!event->pressed && event->button == WGUI_MOUSE_LEFT) {
 		app.dragPending = false;
 		app.dragging = false;
+		app.screenShiftDrag = false;
 		return;
 	}
 	if (!event->pressed || event->button != WGUI_MOUSE_LEFT)
@@ -1657,6 +1660,21 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 		return;
 	}
 
+	{
+		// Ctrl+LButton+Move: screen-shift drag (modifiers are
+		// polled, as the pointer event carries none).
+		bool mAlt = false, mCtrl = false, mShift = false;
+		if (app.window)
+			wgui_window_modifiers(app.window, &mAlt, &mCtrl,
+				&mShift, nullptr);
+		if (mCtrl) {
+			app.screenShiftDrag = true;
+			app.screenShiftLastX = event->x;
+			app.dragPending = app.dragging = false;
+			return;
+		}
+	}
+
 	uint64_t now = nowMsMono();
 	bool isDouble = app.lastClickMs != 0
 		&& now - app.lastClickMs < 500
@@ -1698,6 +1716,19 @@ void onPointerButton(const wgui_pointer_event* event, void* userdata) {
 
 void onPointerMotion(const wgui_pointer_event* event, void* userdata) {
 	App& app = *static_cast<App*>(userdata);
+	if (app.screenShiftDrag) {
+		noteActivity(app);
+		int dxCells = static_cast<int>(
+			(event->x - app.screenShiftLastX) /
+			std::max(1.0f, app.cellW));
+		if (dxCells != 0) {
+			app.editor.shiftScreen(dxCells);
+			app.screenShiftLastX +=
+				static_cast<int>(dxCells * app.cellW);
+			wgui_window_request_redraw(app.window);
+		}
+		return;
+	}
 	if (!app.dragPending && !app.dragging)
 		return;
 	noteActivity(app);

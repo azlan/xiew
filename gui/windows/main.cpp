@@ -133,6 +133,8 @@ struct App {
 	bool dragPending = false; // left button down, awaiting motion
 	bool dragging = false; // selection-extending drag in progress
 	size_t dragStart = 0;
+	bool screenShiftDrag = false; // Ctrl+LButton+Move
+	int screenShiftLastX = 0;
 	bool altHeld = false; // held modifiers select the F-key bar variant
 	bool ctrlHeld = false;
 	bool shiftHeld = false;
@@ -1920,6 +1922,14 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 			}
 			return 0;
 		}
+		if (wParam & MK_CONTROL) {
+			// Ctrl+LButton+Move: screen-shift drag.
+			app.screenShiftDrag = true;
+			app.screenShiftLastX = x;
+			app.dragPending = app.dragging = false;
+			SetCapture(hwnd);
+			return 0;
+		}
 		uint64_t now = tickCountMs64();
 		bool isDouble = app.lastClickMs != 0
 			&& now - app.lastClickMs < 500
@@ -1957,6 +1967,24 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		return 0;
 	}
 	case WM_MOUSEMOVE: {
+		if (app.screenShiftDrag) {
+			noteActivity(app);
+			if ((wParam & MK_LBUTTON) == 0) {
+				app.screenShiftDrag = false;
+				return 0;
+			}
+			int x = static_cast<short>(LOWORD(lParam));
+			int dxCells = static_cast<int>(
+				(x - app.screenShiftLastX) /
+				std::max(1.0f, app.cellW));
+			if (dxCells != 0) {
+				app.editor.shiftScreen(dxCells);
+				app.screenShiftLastX +=
+					static_cast<int>(dxCells * app.cellW);
+				InvalidateRect(hwnd, nullptr, FALSE);
+			}
+			return 0;
+		}
 		if (!app.dragPending && !app.dragging)
 			return 0;
 		noteActivity(app);
@@ -1986,6 +2014,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 	}
 	case WM_LBUTTONUP:
 		app.dragPending = app.dragging = false;
+		app.screenShiftDrag = false;
 		if (GetCapture() == hwnd)
 			ReleaseCapture();
 		return 0;

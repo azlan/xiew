@@ -91,17 +91,29 @@ void appendMouseRecord(std::string& out,
 	const MOUSE_EVENT_RECORD& rec) {
 	int x = rec.dwMousePosition.X;
 	int y = rec.dwMousePosition.Y;
+	// SGR modifier bits (standard encoding the parser
+	// expects): Shift=4, Alt=8, Ctrl=16. dwControlKeyState
+	// bits per wincontypes.h: RAlt 0x1, LAlt 0x2, RCtrl 0x4,
+	// LCtrl 0x8, Shift 0x10.
+	int modBits = 0;
+	if (rec.dwControlKeyState & 0x0010)
+		modBits |= 4;
+	if (rec.dwControlKeyState & (0x0001 | 0x0002))
+		modBits |= 8;
+	if (rec.dwControlKeyState & (0x0004 | 0x0008))
+		modBits |= 16;
 	if ((rec.dwEventFlags & MOUSE_WHEELED) ||
 		(rec.dwEventFlags & MOUSE_HWHEELED)) {
 		// Wheel delta is in the high word of dwButtonState.
 		// Horizontal wheels report vertical wheel events
 		// (the parser has no horizontal axis).
 		short delta = HIWORD(rec.dwButtonState);
-		appendMouseReport(out, delta > 0 ? 64 : 65, x, y, true);
+		appendMouseReport(out,
+			(delta > 0 ? 64 : 65) | modBits, x, y, true);
 	} else if (rec.dwEventFlags & MOUSE_MOVED) {
 		int btn = buttonCodeFromState(rec.dwButtonState);
 		if (btn >= 0)
-			appendMouseReport(out, 32 | btn, x, y, true);
+			appendMouseReport(out, 32 | btn | modBits, x, y, true);
 	} else {
 		// Button press/release (and double-click, which the
 		// frontend detects by timing, as on a real terminal).
@@ -115,9 +127,9 @@ void appendMouseRecord(std::string& out,
 			bool down = (rec.dwButtonState & b.mask) != 0;
 			bool was = (prevButtonState & b.mask) != 0;
 			if (down && !was)
-				appendMouseReport(out, b.code, x, y, true);
+				appendMouseReport(out, b.code | modBits, x, y, true);
 			else if (!down && was)
-				appendMouseReport(out, b.code, x, y, false);
+				appendMouseReport(out, b.code | modBits, x, y, false);
 		}
 	}
 	// Buttons only; the wheel delta lives in the high word.
