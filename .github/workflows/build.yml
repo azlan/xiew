@@ -145,9 +145,10 @@ jobs:
           WINEDEBUG: -all
         run: |
           # Exit 124 from timeout = still in message loop (healthy).
+          # (|| rc=$? guards against bash -e exiting on 124 first.)
+          rc=0
           timeout 8 xvfb-run -a wine64 build-win/xiew.exe \
-            build-win/xiew_backend_test_sample.bin
-          rc=$?
+            build-win/xiew_backend_test_sample.bin || rc=$?
           [ $rc -eq 124 ]
 
       - name: Package
