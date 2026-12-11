@@ -4434,6 +4434,10 @@ void Editor::undoEdit() {
 		for (auto it = edit.changes.rbegin(); it != edit.changes.rend(); ++it)
 			doc_.setByte(it->offset, it->before);
 	}
+	// Reparse headers and drop the disassembly cache: the
+	// restored bytes may cover header fields or code that
+	// was decoded from the post-edit state.
+	refreshExecutableMetadata();
 	cursor_ = edit.cursor;
 	clampCursor();
 	ensureVisible();
@@ -4498,8 +4502,13 @@ bool Editor::findDataRef(bool fromCursor) {
 		for (size_t pos = begin; pos < end && pos + width <= doc_.size(); ++pos) {
 			if (pos == cursor_)
 				continue;
-			if (std::equal(needle.begin(), needle.end(),
-				doc_.data().begin() + static_cast<long>(pos))) {
+			bool match = true;
+			for (size_t i = 0; i < width; ++i)
+				if (doc_.byteAt(pos + i) != needle[i]) {
+					match = false;
+					break;
+				}
+			if (match) {
 				pushHistory(cursor_);
 				cursor_ = pos;
 				clearSelection();
@@ -4526,26 +4535,26 @@ bool Editor::findRefToVa(uint64_t targetVa, bool fromCursor) {
 	auto vaAt = [&](size_t off) { return displayAddressForOffset(off); };
 	auto scan = [&](size_t begin, size_t end) -> std::optional<size_t> {
 		for (size_t pos = begin; pos < end && pos < doc_.size(); ++pos) {
-			const uint8_t* d = doc_.data().data();
-			uint8_t op = d[pos];
+			uint8_t op = doc_.byteAt(pos);
 			auto rel32 = [&](size_t at) {
-				uint32_t u = static_cast<uint32_t>(d[at])
-					| static_cast<uint32_t>(d[at + 1]) << 8
-					| static_cast<uint32_t>(d[at + 2]) << 16
-					| static_cast<uint32_t>(d[at + 3]) << 24;
+				uint32_t u = static_cast<uint32_t>(doc_.byteAt(at))
+					| static_cast<uint32_t>(doc_.byteAt(at + 1)) << 8
+					| static_cast<uint32_t>(doc_.byteAt(at + 2)) << 16
+					| static_cast<uint32_t>(doc_.byteAt(at + 3)) << 24;
 				return static_cast<int32_t>(u);
 			};
 			std::optional<uint64_t> dest;
 			if ((op == 0xE8 || op == 0xE9) && pos + 5 <= doc_.size())
 				dest = vaAt(pos) + 5 + rel32(pos + 1);
 			else if (op == 0x0F && pos + 6 <= doc_.size()
-				&& d[pos + 1] >= 0x80 && d[pos + 1] <= 0x8F)
+				&& doc_.byteAt(pos + 1) >= 0x80
+				&& doc_.byteAt(pos + 1) <= 0x8F)
 				dest = vaAt(pos) + 6 + rel32(pos + 2);
 			else if ((op == 0xEB || (op >= 0x70 && op <= 0x7F)
 				|| (op >= 0xE0 && op <= 0xE3))
 				&& pos + 2 <= doc_.size())
 				dest = vaAt(pos) + 2
-					+ static_cast<int8_t>(d[pos + 1]);
+					+ static_cast<int8_t>(doc_.byteAt(pos + 1));
 			if (dest && *dest == target)
 				return pos;
 		}
@@ -5176,7 +5185,12 @@ bool Editor::loadNamesFromText(const std::string& path) {
 	}
 	std::string line;
 	size_t loaded = 0;
+	size_t lineCount = 0;
 	while (std::getline(in, line)) {
+		if (++lineCount > 1000000)
+			break;
+		if (line.size() > 8192)
+			continue;
 		if (!line.empty() && line.back() == '\r')
 			line.pop_back();
 		size_t b = line.find_first_not_of(" \t");
@@ -5669,6 +5683,14 @@ bool Editor::saveBlockColors(const std::string& path) const {
 }
 
 bool Editor::loadBlockColors(const std::string& path) {
+	{
+		// Sidecars autoload on every open: never slurp an
+		// unbounded file (hostile/oversized sidecar defense).
+		std::error_code sec;
+		auto sz = fs::file_size(path, sec);
+		if (sec || sz > 64ull * 1024 * 1024)
+			return false;
+	}
 	std::ifstream in(path, std::ios::binary);
 	if (!in)
 		return false;
@@ -5678,6 +5700,8 @@ bool Editor::loadBlockColors(const std::string& path) {
 	if (data.size() >= 16 &&
 		data.compare(0, 12, "HiewCMarkers") == 0) {
 		for (size_t pos = 16; pos + 12 <= data.size(); pos += 12) {
+			if (blockColors_.size() >= 1000000)
+				break;
 			auto byteAt = [&](size_t i) -> uint64_t {
 				return static_cast<uint8_t>(data[pos + i]);
 			};
@@ -5699,7 +5723,10 @@ bool Editor::loadBlockColors(const std::string& path) {
 		// Legacy xiew text format: "<lo hex> <hi hex> <color>".
 		std::istringstream lines(data);
 		std::string line;
+		size_t lineCount = 0;
 		while (std::getline(lines, line)) {
+			if (++lineCount > 1000000)
+				break;
 			unsigned long long lo = 0, hi = 0;
 			int color = -1;
 			if (std::sscanf(line.c_str(), "%llX %llX %d",
@@ -5916,6 +5943,14 @@ void Editor::applyFill(const std::string& input) {
 void Editor::applyReadBlock(const std::string& path) {
 	// Ctrl+F2: read a file into the document at the cursor
 	// (overwrite, extending past EOF; insert mode inserts).
+	{
+		std::error_code sec;
+		auto sz = fs::file_size(path, sec);
+		if (!sec && sz > 512ull * 1024 * 1024) {
+			showMessage("Block file too large: " + path);
+			return;
+		}
+	}
 	std::ifstream in(path, std::ios::binary);
 	if (!in) {
 		showMessage("Cannot read block from: " + path);
@@ -8736,6 +8771,10 @@ bool Editor::applyCryptProgram() {
 		}
 	}
 	size_t startPc = cryptIp_ < cmds.size() ? cryptIp_ : 0;
+	// Snapshot for atomic failure (restore on error below)
+	// and for edit-mode undo on success.
+	DocumentSnapshot beforeApply = doc_.snapshot();
+	bool anyChanged = false;
 	for (size_t pos : positions) {
 		size_t len = std::min(unit, hi - pos + 1);
 		len = std::min(len, doc_.size() - pos);
@@ -8758,20 +8797,31 @@ bool Editor::applyCryptProgram() {
 					: static_cast<size_t>(cmd.args[0].imm - 1);
 			} else {
 				if (!cryptExecOne(cmd, &err)) {
+					doc_.restoreSnapshot(beforeApply);
 					message_ = err;
 					return false;
 				}
 				++pc;
 			}
 			if (++steps > 1000000) {
+				doc_.restoreSnapshot(beforeApply);
 				message_ = "Crypt execution aborted (step limit)";
 				return false;
 			}
 		}
 		uint64_t outVal = cryptRegs_[0] & unitMask;
-		for (size_t i = 0; i < len; ++i)
-			doc_.setByte(pos + i,
-				static_cast<uint8_t>((outVal >> (8 * i)) & 0xFF));
+		for (size_t i = 0; i < len; ++i) {
+			uint8_t nb = static_cast<uint8_t>((outVal >> (8 * i)) & 0xFF);
+			if (nb != static_cast<uint8_t>((value >> (8 * i)) & 0xFF))
+				anyChanged = true;
+			doc_.setByte(pos + i, nb);
+		}
+	}
+	if (editMode_ && anyChanged) {
+		UndoEdit undo;
+		undo.priorData = beforeApply;
+		undo.cursor = cursor_;
+		recordUndo(std::move(undo));
 	}
 	invalidateDisasmFrom(lo);
 	message_ = "Crypt applied";
@@ -8813,6 +8863,18 @@ void Editor::traceCryptLine() {
 		return;
 	}
 	uint64_t outVal = cryptRegs_[0] & unitMask;
+	if (editMode_) {
+		UndoEdit undo;
+		undo.cursor = cursor_;
+		for (size_t i = 0; i < len; ++i) {
+			uint8_t nb = static_cast<uint8_t>((outVal >> (8 * i)) & 0xFF);
+			uint8_t before = static_cast<uint8_t>((value >> (8 * i)) & 0xFF);
+			if (before != nb)
+				undo.changes.push_back({ lo + i, before, nb });
+		}
+		if (!undo.changes.empty())
+			recordUndo(std::move(undo));
+	}
 	for (size_t i = 0; i < len; ++i)
 		doc_.setByte(lo + i,
 			static_cast<uint8_t>((outVal >> (8 * i)) & 0xFF));
@@ -8916,12 +8978,19 @@ void Editor::applyReplaceAllMode(const std::string& patternInput,
 			return true;
 		}
 		if (useWild) {
+			// No '*' tokens (rejected above): the match
+			// has fixed length, so a window of fixedLen
+			// bytes decides it — no whole-document access.
+			std::vector<uint8_t> win(fixedLen);
+			doc_.readRange(pos, win.data(), win.size());
 			size_t span = 0;
-			return wildMatchAt(wild, doc_.data().data() + pos,
-				hi - pos, &span) && span == fixedLen;
+			return wildMatchAt(wild, win.data(), win.size(),
+				&span) && span == fixedLen;
 		}
-		return std::equal(pattern.begin(), pattern.end(),
-			doc_.data().begin() + static_cast<long>(pos));
+		for (size_t i = 0; i < pattern.size(); ++i)
+			if (doc_.byteAt(pos + i) != pattern[i])
+				return false;
+		return true;
 	};
 	std::vector<size_t> hits;
 	for (size_t pos = lo; pos + fixedLen <= hi;) {
@@ -8936,19 +9005,48 @@ void Editor::applyReplaceAllMode(const std::string& patternInput,
 		message_ = "Not found: " + input;
 		return;
 	}
+	if (doc_.isPaged()) {
+		// Structural piece edits from the last hit backwards
+		// (offsets stay valid); never materializes the file.
+		if (editMode_) {
+			UndoEdit undo;
+			undo.priorData = doc_.snapshot();
+			undo.cursor = cursor_;
+			recordUndo(std::move(undo));
+		}
+		for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
+			doc_.eraseRange(*it, fixedLen);
+			if (!replacement.empty())
+				doc_.insertBytesAt(*it, replacement);
+		}
+		clearBlockColors();
+		refreshExecutableMetadata();
+		clampCursor();
+		ensureVisible();
+		message_ = "Replaced " + std::to_string(hits.size())
+			+ " occurrence(s)";
+		return;
+	}
 	std::vector<uint8_t> out;
 	out.reserve(doc_.size() + hits.size() * replacement.size());
+	auto appendRange = [&](size_t from, size_t to) {
+		std::array<uint8_t, 64 * 1024> buf;
+		for (size_t off = from; off < to;) {
+			size_t chunk = std::min(buf.size(), to - off);
+			size_t got = doc_.readRange(off, buf.data(), chunk);
+			if (got == 0)
+				break;
+			out.insert(out.end(), buf.data(), buf.data() + got);
+			off += got;
+		}
+	};
 	size_t prevEnd = 0;
 	for (size_t hit : hits) {
-		out.insert(out.end(),
-			doc_.data().begin() + static_cast<long>(prevEnd),
-			doc_.data().begin() + static_cast<long>(hit));
+		appendRange(prevEnd, hit);
 		out.insert(out.end(), replacement.begin(), replacement.end());
 		prevEnd = hit + fixedLen;
 	}
-	out.insert(out.end(),
-		doc_.data().begin() + static_cast<long>(prevEnd),
-		doc_.data().end());
+	appendRange(prevEnd, doc_.size());
 	if (editMode_) {
 		UndoEdit undo;
 		undo.priorData = doc_.snapshot();
@@ -9016,9 +9114,19 @@ void Editor::submitDialog() {
 			size_t at = cursor_;
 			int n = std::min<int>(valueEditBytes_,
 				static_cast<int>(doc_.size() - at));
-			for (int k = 0; k < n; ++k)
-				doc_.setByte(at + static_cast<size_t>(k),
-					static_cast<uint8_t>(v >> (8 * k)));
+			UndoEdit undo;
+			undo.cursor = cursor_;
+			for (int k = 0; k < n; ++k) {
+				uint8_t nv = static_cast<uint8_t>(v >> (8 * k));
+				uint8_t before = doc_.byteAt(at + static_cast<size_t>(k));
+				if (before != nv) {
+					undo.changes.push_back(
+						{ at + static_cast<size_t>(k), before, nv });
+					doc_.setByte(at + static_cast<size_t>(k), nv);
+				}
+			}
+			if (!undo.changes.empty())
+				recordUndo(std::move(undo));
 			invalidateDisasmFrom(at);
 			cursor_ = std::min(at + static_cast<size_t>(valueEditBytes_),
 				doc_.size() - 1);
@@ -9232,6 +9340,39 @@ void Editor::submitDialog() {
 	case Dialog::SaveAs: {
 		std::string error;
 		if (doc_.saveAs(input, &error)) {
+			// Re-register the buffer under the new path
+			// key; otherwise reopening the new path finds
+			// no buffer and reloads from disk, silently
+			// discarding edits made after the Save-As.
+			std::string newKey = bufferKeyFor(input);
+			if (!currentBufferKey_.empty() &&
+				newKey != currentBufferKey_) {
+				buffers_.erase(currentBufferKey_);
+				for (std::string& k : bufferOrder_)
+					if (k == currentBufferKey_)
+						k = newKey;
+				// Dedupe if another buffer already had
+				// this key in the order list.
+				bool seen = false;
+				bufferOrder_.erase(
+					std::remove_if(bufferOrder_.begin(),
+						bufferOrder_.end(),
+						[&](const std::string& k) {
+							if (k != newKey)
+								return false;
+							if (seen)
+								return true;
+							seen = true;
+							return false;
+						}),
+					bufferOrder_.end());
+				currentBufferKey_ = newKey;
+			}
+			if (currentBufferKey_.empty()) {
+				currentBufferKey_ = newKey;
+				bufferOrder_.push_back(newKey);
+			}
+			saveBufferState(newKey);
 			refreshExecutableMetadata();
 			message_ = "Saved " + input;
 			if (quitAfterSave_) {
@@ -12236,6 +12377,10 @@ void Editor::handleKey(const KeyEvent& event) {
 				uint8_t val = orig ? static_cast<uint8_t>(cur | (1u << bit))
 					: static_cast<uint8_t>(cur & ~(1u << bit));
 				if (val != cur) {
+					UndoEdit undo;
+					undo.cursor = cursor_;
+					undo.changes.push_back({ at, cur, val });
+					recordUndo(std::move(undo));
 					doc_.setByte(at, val);
 					invalidateDisasmFrom(at);
 				}
@@ -12261,8 +12406,14 @@ void Editor::handleKey(const KeyEvent& event) {
 					if (!bitsOriginals_.count(at))
 						bitsOriginals_[at] = doc_.byteAt(at);
 					int bit = 7 - static_cast<int>(bitsPos_ % 8);
-					doc_.setByte(at, static_cast<uint8_t>(
-						doc_.byteAt(at) ^ (1u << bit)));
+					uint8_t before = doc_.byteAt(at);
+					uint8_t after = static_cast<uint8_t>(
+						before ^ (1u << bit));
+					UndoEdit undo;
+					undo.cursor = cursor_;
+					undo.changes.push_back({ at, before, after });
+					recordUndo(std::move(undo));
+					doc_.setByte(at, after);
 					invalidateDisasmFrom(at);
 				}
 				return;

@@ -23,6 +23,26 @@ void setError(std::string* error, const std::string& message) {
 		*error = message;
 }
 
+// Copy file `from` over `to` in place (truncate + stream).
+// Fallback for temp+rename saves whose rename-replace is
+// blocked (e.g. Windows: another Document copy holds the
+// destination open without delete sharing).
+bool copyFileOver(const std::string& from, const std::string& to) {
+	std::ifstream in(from, std::ios::binary);
+	std::ofstream out(to, std::ios::binary | std::ios::trunc);
+	if (!in || !out)
+		return false;
+	std::array<char, 64 * 1024> buf;
+	while (in) {
+		in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+		std::streamsize got = in.gcount();
+		if (got > 0)
+			out.write(buf.data(), got);
+	}
+	out.flush();
+	return static_cast<bool>(out) && !in.bad();
+}
+
 // Regular files larger than this load in paged mode instead
 // of being read whole into RAM.
 constexpr uint64_t kPagedThreshold = 16ull * 1024 * 1024;
@@ -229,19 +249,38 @@ bool Document::saveAs(const std::string& path, std::string* error) {
 bool Document::writeTo(const std::string& path, std::string* error) {
 	if (paged_)
 		return writePagedTo(path, error);
-	std::ofstream out(path, std::ios::binary | std::ios::trunc);
-	if (!out) {
-		setError(error, "Cannot create file: " + path);
-		return false;
+	// Temp file + rename, like paged saves: a mid-write
+	// failure (disk full) must not destroy the original.
+	std::string tmp = path + ".xiewtmp";
+	{
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		if (!out) {
+			setError(error, "Cannot create file: " + path);
+			return false;
+		}
+		if (!data_.empty()) {
+			out.write(reinterpret_cast<const char*>(data_.data()),
+				static_cast<std::streamsize>(data_.size()));
+		}
+		out.flush();
+		if (!out) {
+			std::error_code ec;
+			std::filesystem::remove(tmp, ec);
+			setError(error, "Cannot write file: " + path);
+			return false;
+		}
 	}
-	if (!data_.empty()) {
-		out.write(reinterpret_cast<const char*>(data_.data()),
-			static_cast<std::streamsize>(data_.size()));
-	}
-	out.flush();
-	if (!out) {
-		setError(error, "Cannot write file: " + path);
-		return false;
+	std::error_code rec;
+	std::filesystem::rename(tmp, path, rec);
+	if (rec) {
+		if (!copyFileOver(tmp, path)) {
+			std::error_code ec;
+			std::filesystem::remove(tmp, ec);
+			setError(error, "Cannot write file: " + path);
+			return false;
+		}
+		std::error_code ec;
+		std::filesystem::remove(tmp, ec);
 	}
 	modified_ = false;
 	return true;
@@ -309,24 +348,7 @@ bool Document::writePagedTo(const std::string& path,
 		// the destination open without delete sharing. Fall
 		// back to copying the temp file back over the
 		// destination in place.
-		bool copied = false;
-		{
-			std::ifstream in(tmp, std::ios::binary);
-			std::ofstream out(path,
-				std::ios::binary | std::ios::trunc);
-			if (in && out) {
-				while (in) {
-					in.read(reinterpret_cast<char*>(buf.data()),
-						static_cast<std::streamsize>(buf.size()));
-					std::streamsize got = in.gcount();
-					if (got > 0)
-						out.write(reinterpret_cast<const char*>(
-							buf.data()), got);
-				}
-				out.flush();
-				copied = static_cast<bool>(out) && !in.bad();
-			}
-		}
+		bool copied = copyFileOver(tmp, path);
 		std::error_code ec;
 		std::filesystem::remove(tmp, ec);
 		if (!copied) {

@@ -3171,7 +3171,42 @@ int main(int argc, char** argv) {
 			ve.byteAt(2) == 0 && ve.byteAt(3) == 0 &&
 			ve.cursorOffset() == 4,
 			"Dword edit writes value and advances");
+		ve.handleKey(key(xiew::Key::F3)); // Undo (review M3)
+		check(ve.byteAt(0) == static_cast<uint8_t>(expect & 0xFF) &&
+			ve.byteAt(1) == static_cast<uint8_t>((expect >> 8) & 0xFF) &&
+			ve.cursorOffset() == 0,
+			"Dword edit is undoable");
 		ve.handleKey(key(xiew::Key::Escape)); // discard session
+	}
+
+	// Save-As via Quit-Y on an unnamed document (review M7):
+	// inserts bytes, quits with Y, names the file in the
+	// SaveAs prompt, and the file lands on disk.
+	{
+		xiew::Editor sa;
+		sa.setViewport(16, 24);
+		xiew::KeyEvent sf3 = key(xiew::Key::F3);
+		sf3.shift = true; // Shift+F3 insert zero bytes
+		sa.handleKey(sf3);
+		sa.handleKey(ch(U'3'));
+		sa.handleKey(key(xiew::Key::Enter));
+		check(sa.size() == 3, "unnamed doc inserted 3 bytes");
+		sa.handleKey(key(xiew::Key::Escape)); // modified -> Quit dialog
+		check(sa.dialog() == xiew::Dialog::Quit,
+			"unnamed modified doc asks on quit");
+		sa.handleKey(ch(U'y')); // no path -> SaveAs prompt
+		check(sa.dialog() == xiew::Dialog::SaveAs,
+			"Quit Y on unnamed doc opens SaveAs");
+		std::string target = samplePath + ".savedas";
+		for (char c : target)
+			sa.handleKey(ch(static_cast<char32_t>(c)));
+		sa.handleKey(key(xiew::Key::Enter));
+		check(sa.quitRequested() &&
+			std::filesystem::exists(target) &&
+			std::filesystem::file_size(target) == 3,
+			"SaveAs writes the unnamed document and quits");
+		std::error_code ec;
+		std::filesystem::remove(target, ec);
 	}
 
 	// Keyboard macros: record to Macro0, play with Ctrl+0, FailSr
