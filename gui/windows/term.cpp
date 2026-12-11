@@ -342,25 +342,24 @@ int pollConsoleBytes(uint8_t* data, size_t cap, int timeoutMs) {
 			Sleep(1);
 			continue;
 		}
-		INPUT_RECORD buf[16];
+		// Read one record at a time: a multi-record batch
+		// could translate past `cap` and the tail bytes
+		// would be silently dropped. Stopping here leaves
+		// unread records queued for the next poll.
 		DWORD read = 0;
-		if (!ReadConsoleInputW(hin, buf, 16, &read))
+		if (!ReadConsoleInputW(hin, &rec, 1, &read) || read == 0)
 			return bytes.empty() ? -1
 				: static_cast<int>(bytes.size());
 		size_t before = bytes.size();
-		for (DWORD i = 0; i < read; ++i) {
-			switch (buf[i].EventType) {
-			case KEY_EVENT:
-				appendKeyRecord(bytes, buf[i].Event.KeyEvent);
-				break;
-			case MOUSE_EVENT:
-				appendMouseRecord(bytes, buf[i].Event.MouseEvent);
-				break;
-			default:
-				break; // resize/focus/menu: no bytes
-			}
-			if (bytes.size() >= cap)
-				break;
+		switch (rec.EventType) {
+		case KEY_EVENT:
+			appendKeyRecord(bytes, rec.Event.KeyEvent);
+			break;
+		case MOUSE_EVENT:
+			appendMouseRecord(bytes, rec.Event.MouseEvent);
+			break;
+		default:
+			break; // resize/focus/menu: no bytes
 		}
 		// Return promptly once anything was translated;
 		// input types that produce no bytes (resize,

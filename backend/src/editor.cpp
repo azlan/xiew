@@ -5996,6 +5996,10 @@ void Editor::applyInsertBytes(const std::string& input) {
 		if (!ok || digit >= base)
 			ok = false;
 		count = count * static_cast<size_t>(base) + static_cast<size_t>(digit);
+		if (count > (16u << 20)) { // cap check below; stop before wrap
+			ok = false;
+			break;
+		}
 	}
 	if (!ok || count == 0 || count > (16u << 20)) {
 		showMessage("Invalid byte count: " + input);
@@ -7232,8 +7236,9 @@ Instruction Editor::decodeAtOffset(size_t offset, uint64_t addr) const {
 	uint8_t buf[64];
 	size_t avail = doc_.size() > offset
 		? doc_.readRange(offset, buf, sizeof(buf)) : 0;
-	Instruction ins = disassembler_.decodeAtMode(buf, avail, addr,
-		disasmMode_, signImmediate_, signDisplacement_, shortImmed_);
+	Instruction ins = disassembler_.decodeArch(buf, avail, addr,
+		static_cast<DisasmArch>(disasmArch_), disasmMode_, thumbMode_,
+		signImmediate_, signDisplacement_, shortImmed_);
 	ins.offset = offset;
 	return ins;
 }
@@ -7479,9 +7484,10 @@ std::optional<uint64_t> Editor::branchTargetVa(
 	bool isBranch = m == "call" || m == "jmp"
 		|| (!m.empty() && m[0] == 'j')
 		|| m.rfind("loop", 0) == 0
-		// ARM/ARM64 direct branches: b, bl, b.<cond>, cbz, cbnz.
+		// ARM/ARM64 direct branches: b, bl, b.<cond>, cbz, cbnz,
+		// tbz, tbnz (the latter take a register/bit before '#').
 		|| m == "b" || m == "bl" || m.rfind("b.", 0) == 0
-		|| m == "cbz" || m == "cbnz";
+		|| m == "cbz" || m == "cbnz" || m == "tbz" || m == "tbnz";
 	if (!isBranch)
 		return std::nullopt;
 	// Direct branches only: the first operand is an absolute
@@ -7492,7 +7498,13 @@ std::optional<uint64_t> Editor::branchTargetVa(
 	size_t b = ops.find_first_not_of(" \t");
 	if (b == std::string::npos)
 		return std::nullopt;
-	if (ops[b] == '#')
+	if (m == "cbz" || m == "cbnz" || m == "tbz" || m == "tbnz") {
+		// Target is the last '#' operand (register/bit precede it).
+		size_t hash = ops.find_last_of('#');
+		if (hash == std::string::npos)
+			return std::nullopt;
+		b = hash + 1;
+	} else if (ops[b] == '#')
 		++b;
 	if (b < ops.size() && ops[b] == '.')
 		++b;

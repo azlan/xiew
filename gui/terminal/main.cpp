@@ -2045,9 +2045,16 @@ int main(int argc, char** argv) {
 			if (app.editor.quitRequested())
 				break;
 		}
-		if (app.editor.tickMacros(nowMsMono())) {
-			noteActivity(app);
-			app.dirty = true;
+		{
+			bool acted = app.editor.tickRepeat(nowMsMono());
+			acted = app.editor.tickMacros(nowMsMono()) || acted;
+			if (acted) {
+				noteActivity(app);
+				drainClipboard(app);
+				app.dirty = true;
+				if (app.editor.quitRequested())
+					break;
+			}
 		}
 		if (serviceMessage(app))
 			app.dirty = true;

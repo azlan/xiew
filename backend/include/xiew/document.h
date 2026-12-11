@@ -49,6 +49,9 @@ struct DocumentSnapshot {
 	bool modified = false;
 };
 
+// Not thread-safe: the page cache and stream are mutable
+// caches mutated by const accessors. Use from a single thread
+// (all frontends drive the editor from their UI thread).
 class Document {
 public:
 	Document() = default;
@@ -56,8 +59,9 @@ public:
 	// (memory); the file stream is reopened, never shared.
 	Document(const Document& other);
 	Document& operator=(const Document& other);
-	Document(Document&&) = default;
-	Document& operator=(Document&&) = default;
+	// Moves reset the source to an empty memory document.
+	Document(Document&& other);
+	Document& operator=(Document&& other);
 	~Document() = default;
 
 	// Replaces the contents with the file at path. Returns false and sets

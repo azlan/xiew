@@ -315,7 +315,23 @@ void keyboardKeymap(void* data, wl_keyboard*, unsigned int format, int fd,
 void keyboardEnter(void*, wl_keyboard*, unsigned int, wl_surface*, wl_array*) {
 }
 
-void keyboardLeave(void*, wl_keyboard*, unsigned int, wl_surface*) {
+void keyboardLeave(void* data, wl_keyboard*, unsigned int serial,
+	wl_surface*) {
+	// Focus left with keys held: deliver releases so apps stop
+	// repeat timers, and drop modifier state (the compositor
+	// sends no key events for keys released while unfocused).
+	wgui_window* window = static_cast<wgui_window*>(data);
+	for (unsigned int kc : window->pressedKeycodes) {
+		if (!window->xkbState)
+			break;
+		xkb_state_update_key(window->xkbState, kc, XKB_KEY_UP);
+		xkb_keysym_t sym =
+			xkb_state_key_get_one_sym(window->xkbState, kc);
+		dispatchKey(window, mapKey(sym, std::string()), std::string(),
+			false, false, serial);
+	}
+	window->pressedKeycodes.clear();
+	window->shift = window->ctrl = window->alt = window->super = false;
 }
 
 void keyboardKey(void* data, wl_keyboard*, unsigned int serial,
@@ -326,6 +342,10 @@ void keyboardKey(void* data, wl_keyboard*, unsigned int serial,
 	bool down = state == WL_KEYBOARD_KEY_STATE_PRESSED || repeated;
 
 	unsigned int kc = resolveKeycode(window, keycode);
+	if (down)
+		window->pressedKeycodes.insert(kc);
+	else
+		window->pressedKeycodes.erase(kc);
 	if (window->xkbState)
 		xkb_state_update_key(window->xkbState, kc,
 			down ? XKB_KEY_DOWN : XKB_KEY_UP);

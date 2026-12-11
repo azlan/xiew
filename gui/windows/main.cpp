@@ -141,6 +141,7 @@ struct App {
 	std::vector<StatusBarHit> statusHits; // from the last drawStatus()
 	DialogHitInfo dialogHit; // from the last drawDialog()
 	std::string lastTitle;
+	uint32_t pendingHighSurrogate = 0; // WM_CHAR surrogate pairing
 	uint64_t lastActivityMs = 0; // last key/mouse activity (msg expiry)
 	bool messageExpired = false; // transient msg idle >3s: show bar
 	std::string seenMessage; // last message text serviceMessage saw
@@ -1822,7 +1823,26 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 	}
 	case WM_CHAR:
 	case WM_SYSCHAR: {
-		char32_t cp = static_cast<char32_t>(wParam);
+		// WM_CHAR delivers UTF-16 code units: combine
+		// surrogate pairs into one code point instead of
+		// emitting CESU-8 halves downstream.
+		uint32_t unit = static_cast<uint32_t>(wParam);
+		char32_t cp;
+		if (unit >= 0xD800 && unit <= 0xDBFF) {
+			app.pendingHighSurrogate = unit;
+			return 0;
+		}
+		if (unit >= 0xDC00 && unit <= 0xDFFF) {
+			if (!app.pendingHighSurrogate)
+				return 0; // lone low surrogate: drop
+			cp = static_cast<char32_t>(0x10000 +
+				((app.pendingHighSurrogate - 0xD800) << 10) +
+				(unit - 0xDC00));
+			app.pendingHighSurrogate = 0;
+		} else {
+			app.pendingHighSurrogate = 0;
+			cp = static_cast<char32_t>(unit);
+		}
 		if (cp >= 0x20 && cp != 0x7f) {
 			KeyEvent ev;
 			ev.key = Key::Char;
@@ -2097,7 +2117,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam,
 		// plus transient-message idle expiry.
 		if (app.editor.tickMacros(tickCountMs64())) {
 			noteActivity(app);
-			InvalidateRect(hwnd, nullptr, FALSE);
+			// A macro step can set clipboard/beep/quit
+			// requests: drain exactly like a key event.
+			finishEvent(app);
 		}
 		if (serviceMessage(app))
 			InvalidateRect(hwnd, nullptr, FALSE);

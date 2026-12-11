@@ -34,8 +34,7 @@ pkg_check_modules(WAYLAND_CLIENT REQUIRED wayland-client)
 pkg_check_modules(XKBCOMMON REQUIRED xkbcommon)
 
 # Capstone is loaded at runtime by the backend (dlopen), so it is not a
-# build-time dependency; -ldl is only needed on older glibc.
-find_library(CAPSTONE_RUNTIME_NAMES capstone)
+# build-time dependency.
 # (dlopen/dlsym live in libdl on glibc < 2.34; harmless elsewhere.)
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -ldl")
 # (the -ldl flag above is inside the NOT WIN32 block)
@@ -173,6 +172,11 @@ add_executable(xiew-term gui/terminal/main.cpp gui/terminal/input.cpp
 target_include_directories(xiew-term PRIVATE gui)
 target_link_libraries(xiew-term PRIVATE xiew_backend)
 if(WIN32)
+	# gui/windows/term.cpp uses CommandLineToArgvW (shell32);
+	# MinGW links it implicitly, MSVC does not.
+	target_link_libraries(xiew-term PRIVATE shell32)
+endif()
+if(WIN32)
 	target_compile_definitions(xiew-term PRIVATE
 		_WIN32_WINNT=0x0501 WINVER=0x0501 _CRT_SECURE_NO_WARNINGS)
 	# Console subsystem pinned to 5.01 like the other Windows
@@ -209,6 +213,7 @@ add_executable(xiew_backend_test tests/backend_test.cpp)
 target_link_libraries(xiew_backend_test PRIVATE xiew_backend)
 target_compile_options(xiew_backend_test PRIVATE
 	$<$<CXX_COMPILER_ID:MSVC>:/W4>
+	$<$<CXX_COMPILER_ID:MSVC>:/utf-8>
 	$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>)
 if(WIN32)
 	target_compile_definitions(xiew_backend_test PRIVATE

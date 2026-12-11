@@ -174,7 +174,11 @@ bool InputParser::csiByte(uint8_t b, uint64_t /*nowMs*/,
 		return true;
 	}
 	if (b >= 0x30 && b <= 0x3F) {
-		csiParams_ += static_cast<char>(b);
+		// Bound parameter growth (a trickling sequence must
+		// not accumulate without limit); extra param bytes
+		// are dropped until the final byte arrives.
+		if (csiParams_.size() < 64)
+			csiParams_ += static_cast<char>(b);
 		return true;
 	}
 	if (b >= 0x20 && b <= 0x2F)

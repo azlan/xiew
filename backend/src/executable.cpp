@@ -681,10 +681,14 @@ ExecutableInfo parseMachO(const ByteReader& d) {
 	uint64_t entryFileOff = 0;
 	size_t off = headerSize;
 	size_t cmdEnd = std::min(d.size(), headerSize + sizeofcmds);
-	for (uint32_t i = 0; i < ncmds && off + 8 <= cmdEnd; ++i) {
+	// Cap iterations by the declared command bytes (ncmds is
+	// untrusted): each command is at least 8 bytes.
+	uint32_t cmdLimit = static_cast<uint32_t>(std::min<uint64_t>(
+		ncmds, sizeofcmds / 8ULL + 1));
+	for (uint32_t i = 0; i < cmdLimit && off + 8 <= cmdEnd; ++i) {
 		uint32_t cmd = read32(d, off, little);
 		uint32_t cmdsize = read32(d, off + 4, little);
-		if (cmdsize < 8)
+		if (cmdsize < 8 || cmdsize > cmdEnd - off)
 			break;
 		if (is64 && cmd == 0x19 && rangeOk(d, off, 72)) { // LC_SEGMENT_64
 			SectionInfo sec;
@@ -1440,8 +1444,13 @@ ExecutableInfo parsePe(const ByteReader& d, size_t coffOff) {
 					} else if (cp < 0x800) {
 						out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
 						out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-					} else {
+					} else if (cp < 0x10000) {
 						out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+						out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+						out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+					} else {
+						out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+						out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
 						out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
 						out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
 					}

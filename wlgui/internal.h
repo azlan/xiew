@@ -16,6 +16,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,8 @@ struct wgui_window {
 	wl_data_source* clipboardSource = nullptr;
 	std::string clipboardText;
 	uint32_t lastSerial = 0;
+	// Resolved keycodes currently held, for release-on-leave.
+	std::set<unsigned int> pressedKeycodes;
 
 	int width = 640;
 	int height = 480;

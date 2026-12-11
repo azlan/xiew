@@ -126,7 +126,10 @@ jobs:
           cmake --build build-win --parallel
           cp "$HOME/xiew-capstone-cache/5.0.6/mingw-x64/libcapstone.dll" build-win/capstone.dll
           file build-win/xiew.exe
-          x86_64-w64-mingw32-objdump -p build-win/xiew.exe | grep -i subsystem
+          x86_64-w64-mingw32-objdump -x build-win/xiew.exe > /tmp/pe-x64.txt
+          grep -E "MajorSubsystemVersion[[:space:]]+5$" /tmp/pe-x64.txt
+          grep -E "MinorSubsystemVersion[[:space:]]+1$" /tmp/pe-x64.txt
+          grep -E "Subsystem[[:space:]]+00000002" /tmp/pe-x64.txt
 
       - name: Backend test under Wine
         env:
@@ -135,6 +138,17 @@ jobs:
         run: |
           timeout 300 xvfb-run -a wine64 build-win/xiew_backend_test.exe \
             build-win/xiew_backend_test_sample.bin
+
+      - name: GUI smoke under Wine
+        env:
+          WINEPREFIX: ${{ runner.temp }}/wine64
+          WINEDEBUG: -all
+        run: |
+          # Exit 124 from timeout = still in message loop (healthy).
+          timeout 8 xvfb-run -a wine64 build-win/xiew.exe \
+            build-win/xiew_backend_test_sample.bin
+          rc=$?
+          [ $rc -eq 124 ]
 
       - name: Package
         run: |
@@ -188,9 +202,31 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build-win32 --parallel
           cp "$HOME/xiew-capstone-cache/5.0.6/mingw-i686/libcapstone.dll" build-win32/capstone.dll
-          # Header audit only (no 32-bit Wine): expect PE32 + subsystem 5.01.
-          file build-win32/xiew.exe
-          i686-w64-mingw32-objdump -p build-win32/xiew.exe | grep -i subsystem
+          # Assert PE32 + subsystem 5.01 (XP loader requirement).
+          file build-win32/xiew.exe | grep -q "PE32 executable"
+          i686-w64-mingw32-objdump -x build-win32/xiew.exe > /tmp/pe-win32.txt
+          grep -E "MajorSubsystemVersion[[:space:]]+5$" /tmp/pe-win32.txt
+          grep -E "MinorSubsystemVersion[[:space:]]+1$" /tmp/pe-win32.txt
+          grep -E "Subsystem[[:space:]]+00000002" /tmp/pe-win32.txt
+
+      - name: Backend test under Wine (32-bit, if available)
+        env:
+          WINEPREFIX: ${{ runner.temp }}/wine32wow
+          WINEDEBUG: -all
+        run: |
+          # The runner may lack 32-bit Wine (wow64). Loader-level
+          # failures skip with a warning; real test failures fail.
+          set +e
+          timeout 300 xvfb-run -a wine64 build-win32/xiew_backend_test.exe \
+            build-win32/xiew_backend_test_sample.bin > wine32.log 2>&1
+          rc=$?
+          set -e
+          cat wine32.log
+          if [ $rc -ne 0 ] && grep -Eq "multi-arch|cannot load|exec format error|No such file or directory" wine32.log; then
+            echo "::warning::32-bit Wine unavailable on this runner; PE32 runtime test skipped"
+          else
+            exit $rc
+          fi
 
       - name: Package
         run: |
@@ -244,10 +280,12 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build build-wintui --parallel
           cp "$HOME/xiew-capstone-cache/5.0.6/mingw-i686/libcapstone.dll" build-wintui/capstone.dll
-          # Header audit only (no 32-bit Wine): expect PE32, console
-          # subsystem 5.01.
-          file build-wintui/xiew-term.exe
-          i686-w64-mingw32-objdump -p build-wintui/xiew-term.exe | grep -i subsystem
+          # Assert PE32 + console subsystem 5.01.
+          file build-wintui/xiew-term.exe | grep -q "PE32 executable"
+          i686-w64-mingw32-objdump -x build-wintui/xiew-term.exe > /tmp/pe-tui.txt
+          grep -E "MajorSubsystemVersion[[:space:]]+5$" /tmp/pe-tui.txt
+          grep -E "MinorSubsystemVersion[[:space:]]+1$" /tmp/pe-tui.txt
+          grep -E "Subsystem[[:space:]]+00000003" /tmp/pe-tui.txt
 
       - name: Package
         run: |

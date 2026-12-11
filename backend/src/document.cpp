@@ -102,6 +102,61 @@ void Document::copyFrom(const Document& other) {
 		fileIn_.open(path_, std::ios::binary);
 }
 
+Document::Document(Document&& other)
+	: data_(std::move(other.data_))
+	, paged_(other.paged_)
+	, pieces_(std::move(other.pieces_))
+	, pagedSize_(other.pagedSize_)
+	, fileIn_(std::move(other.fileIn_))
+	, pageCache_(std::move(other.pageCache_))
+	, pageCacheBytes_(other.pageCacheBytes_)
+	, pageClock_(other.pageClock_)
+	, lastPieceIdx_(other.lastPieceIdx_)
+	, lastPieceStart_(other.lastPieceStart_)
+	, materialized_(std::move(other.materialized_))
+	, materializedValid_(other.materializedValid_)
+	, path_(std::move(other.path_))
+	, modified_(other.modified_) {
+	other.paged_ = false;
+	other.pagedSize_ = 0;
+	other.pageCacheBytes_ = 0;
+	other.pageClock_ = 0;
+	other.lastPieceIdx_ = 0;
+	other.lastPieceStart_ = 0;
+	other.materializedValid_ = false;
+	other.modified_ = false;
+	other.path_.clear();
+}
+
+Document& Document::operator=(Document&& other) {
+	if (this != &other) {
+		data_ = std::move(other.data_);
+		paged_ = other.paged_;
+		pieces_ = std::move(other.pieces_);
+		pagedSize_ = other.pagedSize_;
+		fileIn_ = std::move(other.fileIn_);
+		pageCache_ = std::move(other.pageCache_);
+		pageCacheBytes_ = other.pageCacheBytes_;
+		pageClock_ = other.pageClock_;
+		lastPieceIdx_ = other.lastPieceIdx_;
+		lastPieceStart_ = other.lastPieceStart_;
+		materialized_ = std::move(other.materialized_);
+		materializedValid_ = other.materializedValid_;
+		path_ = std::move(other.path_);
+		modified_ = other.modified_;
+		other.paged_ = false;
+		other.pagedSize_ = 0;
+		other.pageCacheBytes_ = 0;
+		other.pageClock_ = 0;
+		other.lastPieceIdx_ = 0;
+		other.lastPieceStart_ = 0;
+		other.materializedValid_ = false;
+		other.modified_ = false;
+		other.path_.clear();
+	}
+	return *this;
+}
+
 bool Document::load(const std::string& path, std::string* error) {
 	std::error_code ec;
 	if (std::filesystem::is_directory(path, ec)) {
