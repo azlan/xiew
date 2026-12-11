@@ -9583,6 +9583,9 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				return;
 			}
 		}
+		// No header table bound to this Ctrl+F-key: silent
+		// no-op (must not fall through to the plain action).
+		return;
 	}
 	if (dialog_ == Dialog::Sections && headerPage_ >= 3 &&
 		headerPage_ != 9 && headerPage_ != 10) {
@@ -9627,6 +9630,11 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 			resourceShowOffset_ = !resourceShowOffset_;
 			return;
 		}
+		// Bound modified combos were handled above (Alt+F6 /
+		// Alt+F11); any other modified F-key is a silent no-op.
+		if ((event.ctrl || event.alt || event.shift) &&
+			event.key >= Key::F1 && event.key <= Key::F12)
+			return;
 		switch (event.key) {
 		case Key::Escape:
 			closeDialog();
@@ -9948,6 +9956,24 @@ void Editor::handleDialogKey(const KeyEvent& event) {
 				}
 			}
 			return;
+		}
+		// Modified F-keys without a binding on this page are
+		// silent no-ops (never fall through to the plain
+		// action: Ctrl+F10 must not quit, Ctrl+F3 must not
+		// enter header edit). Bound Alt combos (fields-page
+		// Alt+F2 GoOvr / Alt+F6 String, Alt+F11 Reloc/Cfg) are
+		// checked inside their cases below.
+		if ((event.ctrl || event.alt || event.shift) &&
+			event.key >= Key::F1 && event.key <= Key::F12) {
+			bool boundAlt = event.alt && !event.ctrl &&
+				!event.shift &&
+				((event.key == Key::F2 && headerPage_ == 0) ||
+					(event.key == Key::F6 && headerPage_ == 0) ||
+					(event.key == Key::F11 &&
+						executable_.format ==
+							ExecutableFormat::Pecoff));
+			if (!boundAlt)
+				return;
 		}
 		switch (event.key) {
 		case Key::Escape:
@@ -12259,9 +12285,23 @@ void Editor::handleKey(const KeyEvent& event) {
 		}
 		// Hiew edit-mode F-bar differs completely from read mode:
 		// 1Help 2Asm(code only) 3Undo 4Byte 5Word 6Dword 7Crypt
-		// 8Xor 9Update 10Trunc.
+		// 8Xor 9Update 10Trunc. Modified variants dispatch only
+		// to their own bound actions (see mainKeyBar edit bars);
+		// unbound combos are silent no-ops — never fall through
+		// to the plain action (Ctrl+F10 must not Trunc!).
+		if ((event.ctrl && event.alt) || (event.ctrl && event.shift) ||
+			(event.alt && event.shift))
+			return;
 		switch (event.key) {
 		case Key::F2:
+			if (event.alt) {
+				// Alt+F2 (Code edit bar: NOPs).
+				if (mode_ == Mode::Disasm)
+					applyFill(std::string());
+				return;
+			}
+			if (event.ctrl || event.shift)
+				return;
 			if (mode_ == Mode::Disasm) {
 				asmContext_ = 0;
 				openDialog(Dialog::Assembler, currentDisasmText());
@@ -12278,7 +12318,7 @@ void Editor::handleKey(const KeyEvent& event) {
 				asmReplaceAll_ = true;
 			} else if (event.ctrl)
 				openDialog(Dialog::Replace);
-			else
+			else if (!event.shift)
 				undoEdit();
 			return;
 		case Key::F4:
@@ -12288,39 +12328,43 @@ void Editor::handleKey(const KeyEvent& event) {
 				openDialog(Dialog::ValueEdit,
 					valueEditPrefill());
 				asmReplaceAll_ = true;
-			} else {
+			} else if (!event.ctrl && !event.shift) {
 				enterBitsEdit(1);
 			}
 			return;
 		case Key::F5:
-			enterBitsEdit(2);
+			if (!event.ctrl && !event.alt && !event.shift)
+				enterBitsEdit(2);
 			return;
 		case Key::F6:
-			if (event.alt) {
-				rescanStrings();
-				stringsIndex_ = 0;
-				openDialog(Dialog::Strings);
-			} else {
+			// Alt+F6 is blank on the edit bars (Strings is a
+			// read-mode action); plain F6 = BitsEdit dword.
+			if (!event.ctrl && !event.alt && !event.shift)
 				enterBitsEdit(4);
-			}
 			return;
 		case Key::F7:
-			openDialog(Dialog::Crypt);
+			// Plain F7 = Crypt. Ctrl+F7 (CrySet) is not
+			// implemented and must not fall through to Crypt.
+			if (!event.ctrl && !event.alt && !event.shift)
+				openDialog(Dialog::Crypt);
 			return;
 		case Key::F8:
 			if (event.alt) { // Alt+F8 Table (view translation table)
 				xlatDialogIndex_ = xlatIndex_;
 				openDialog(Dialog::Xlat);
-			} else {
+			} else if (!event.ctrl && !event.shift) {
 				openDialog(Dialog::XorValue);
 			}
 			return;
 		case Key::F9:
-			exitEditMode(true);
+			if (!event.ctrl && !event.alt && !event.shift)
+				exitEditMode(true);
 			return;
 		case Key::F10: {
-			// Trunc: shorten the file at the cursor.
-			if (!doc_.empty() && cursor_ < doc_.size()) {
+			// Trunc: shorten the file at the cursor. Plain
+			// F10 only — modified variants are unbound here.
+			if (!event.ctrl && !event.alt && !event.shift &&
+				!doc_.empty() && cursor_ < doc_.size()) {
 				UndoEdit undo;
 				undo.priorData = doc_.snapshot();
 				undo.cursor = cursor_;
@@ -12339,8 +12383,7 @@ void Editor::handleKey(const KeyEvent& event) {
 				shiftF11();
 			else if (event.ctrl)
 				cycleArgFile(-1);
-			else
-				showMessage("HEM plugins are not supported yet");
+			// Plain/Alt F11 are blank on the edit bar: silent.
 			return;
 		case Key::F12:
 			if (event.ctrl) {
@@ -12348,7 +12391,7 @@ void Editor::handleKey(const KeyEvent& event) {
 			} else if (event.shift) {
 				nameEditLocal_ = false;
 				openDialog(Dialog::NameEdit, nameAt(cursor_));
-			} else {
+			} else if (!event.alt) {
 				namesIndex_ = 0;
 				openDialog(Dialog::Names);
 			}

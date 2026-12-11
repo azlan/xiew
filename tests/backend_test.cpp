@@ -652,6 +652,31 @@ int main(int argc, char** argv) {
 	// F7 Search again (in edit mode F7 is Crypt in Hiew).
 	editor.handleKey(key(xiew::Key::F9));
 	check(!editor.editMode() && !editor.modified(), "edit-mode F9 updates");
+	{
+		// Modified F-keys in edit mode must not fall through to
+		// the plain actions (review M1).
+		editor.handleKey(key(xiew::Key::F3));
+		size_t szNow = editor.size();
+		xiew::KeyEvent cf10 = key(xiew::Key::F10);
+		cf10.ctrl = true;
+		editor.handleKey(cf10);
+		check(editor.editMode() && editor.size() == szNow,
+			"edit Ctrl+F10 does not Trunc");
+		xiew::KeyEvent cf9 = key(xiew::Key::F9);
+		cf9.ctrl = true;
+		editor.handleKey(cf9);
+		check(editor.editMode(), "edit Ctrl+F9 does not Update-exit");
+		xiew::KeyEvent af9 = key(xiew::Key::F9);
+		af9.alt = true;
+		editor.handleKey(af9);
+		check(editor.editMode(), "edit Alt+F9 does not Update-exit");
+		xiew::KeyEvent cf7 = key(xiew::Key::F7);
+		cf7.ctrl = true;
+		editor.handleKey(cf7);
+		check(editor.dialog() == xiew::Dialog::None,
+			"edit Ctrl+F7 does not open Crypt");
+		editor.handleKey(key(xiew::Key::Escape)); // discard, leave edit
+	}
 
 	// Search for "xiew" (78 69 65 77) via F7 dialog: Tab switches
 	// to the Hex field (ASCII field searches literal text).
@@ -1167,6 +1192,27 @@ int main(int argc, char** argv) {
 		check(pe.dialog() == xiew::Dialog::Sections &&
 			pe.dialogText().find(".text") != std::string::npos,
 			"SaveConfirm N discards edits");
+		{
+			// Modified F-keys on F8 pages must not fall
+			// through to the plain actions (review M1).
+			xiew::KeyEvent cf3 = key(xiew::Key::F3);
+			cf3.ctrl = true;
+			pe.handleKey(cf3);
+			check(pe.dialog() == xiew::Dialog::Sections &&
+				!pe.editMode(),
+				"F8 Ctrl+F3 does not edit headers");
+			xiew::KeyEvent cf10 = key(xiew::Key::F10);
+			cf10.ctrl = true;
+			pe.handleKey(cf10);
+			check(pe.dialog() == xiew::Dialog::Sections &&
+				!pe.quitRequested(),
+				"F8 Ctrl+F10 does not quit");
+			xiew::KeyEvent cf5 = key(xiew::Key::F5);
+			cf5.ctrl = true;
+			pe.handleKey(cf5);
+			check(pe.dialog() == xiew::Dialog::Sections,
+				"F8 Ctrl+F5 does not jump to entry");
+		}
 		// Entry editor: edit Virtual size of the first section.
 		pe.handleKey(key(xiew::Key::F3)); // entry editor
 		check(pe.dialog() == xiew::Dialog::HeaderEntryEdit,
