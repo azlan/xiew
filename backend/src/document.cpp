@@ -304,20 +304,64 @@ bool Document::writePagedTo(const std::string& path,
 	std::error_code rec;
 	std::filesystem::rename(tmp, path, rec);
 	if (rec) {
+		// Rename-replace can fail on Windows when another
+		// Document copy (e.g. a saved editor buffer) holds
+		// the destination open without delete sharing. Fall
+		// back to copying the temp file back over the
+		// destination in place.
+		bool copied = false;
+		{
+			std::ifstream in(tmp, std::ios::binary);
+			std::ofstream out(path,
+				std::ios::binary | std::ios::trunc);
+			if (in && out) {
+				while (in) {
+					in.read(reinterpret_cast<char*>(buf.data()),
+						static_cast<std::streamsize>(buf.size()));
+					std::streamsize got = in.gcount();
+					if (got > 0)
+						out.write(reinterpret_cast<const char*>(
+							buf.data()), got);
+				}
+				out.flush();
+				copied = static_cast<bool>(out) && !in.bad();
+			}
+		}
 		std::error_code ec;
 		std::filesystem::remove(tmp, ec);
-		if (sameFile && !path_.empty()) {
-			fileIn_.clear();
-			fileIn_.open(path_, std::ios::binary);
+		if (!copied) {
+			if (sameFile && !path_.empty()) {
+				fileIn_.clear();
+				fileIn_.open(path_, std::ios::binary);
+			}
+			setError(error, "Cannot write file: " + path);
+			return false;
 		}
-		setError(error, "Cannot write file: " + path);
-		return false;
 	}
 	if (sameFile) {
 		fileIn_.clear();
 		fileIn_.open(path_, std::ios::binary);
-		// Cached pages still describe the same logical
-		// bytes (file pieces were unchanged by the save).
+	}
+	// The destination now holds the pieces back-to-back, so
+	// file pieces must be remapped to their new offsets and
+	// the page cache (keyed by old-file offsets) dropped;
+	// the stream switches to the destination file. Without
+	// this, reads after a structural edit + save would pull
+	// shifted bytes from the rewritten file at stale offsets.
+	{
+		uint64_t off = 0;
+		for (DocumentPiece& piece : pieces_) {
+			if (piece.fromFile)
+				piece.fileOffset = off;
+			off += piece.length;
+		}
+		pageCache_.clear();
+		pageCacheBytes_ = 0;
+		lastPieceIdx_ = 0;
+		lastPieceStart_ = 0;
+		fileIn_.close();
+		fileIn_.clear();
+		fileIn_.open(path, std::ios::binary);
 	}
 	modified_ = false;
 	return true;
@@ -339,6 +383,7 @@ DocumentSnapshot Document::snapshot() const {
 	snap.paged = paged_;
 	snap.size = paged_ ? pagedSize_
 		: static_cast<uint64_t>(data_.size());
+	snap.modified = modified_;
 	if (paged_)
 		snap.pieces = pieces_;
 	else
@@ -354,8 +399,13 @@ bool Document::restoreSnapshot(const DocumentSnapshot& snap) {
 		else
 			same = (data_ == snap.data);
 	}
-	if (same)
+	if (same) {
+		// Content already matches; still adopt the snapshot's
+		// modified flag (discarding a session that ends where
+		// it started must not leave the document "modified").
+		modified_ = snap.modified;
 		return false;
+	}
 	if (snap.paged) {
 		paged_ = true;
 		pieces_ = snap.pieces;
@@ -377,7 +427,7 @@ bool Document::restoreSnapshot(const DocumentSnapshot& snap) {
 		fileIn_.close();
 		fileIn_.clear();
 	}
-	modified_ = true;
+	modified_ = snap.modified;
 	materializedValid_ = false;
 	lastPieceIdx_ = 0;
 	lastPieceStart_ = 0;

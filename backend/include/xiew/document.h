@@ -46,6 +46,7 @@ struct DocumentSnapshot {
 	std::vector<uint8_t> data; // memory mode
 	std::vector<DocumentPiece> pieces; // paged mode
 	uint64_t size = 0;
+	bool modified = false;
 };
 
 class Document {

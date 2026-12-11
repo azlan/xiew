@@ -1599,6 +1599,18 @@ int main(int argc, char** argv) {
 	{
 		std::vector<uint8_t> pe64 = makePe64(samplePath + ".exe");
 		std::vector<uint8_t> pe32 = makePe32(samplePath + ".pe32.exe");
+		{
+			// Zero import + delay-import directory RVAs
+			// (PE32: dir1 @0x100, dir13 @0x160): offset 0
+			// is the DOS header and must not be scanned
+			// as import descriptors (review M5).
+			std::vector<uint8_t> noimp = pe32;
+			put32(noimp, 0x100, 0);
+			put32(noimp, 0x160, 0);
+			auto ninfo = xiew::parseExecutable(noimp);
+			check(ninfo.valid() && ninfo.imports.empty(),
+				"PE with zero import dirs has no imports");
+		}
 		uint64_t rng = 0x9E3779B97F4A7C15ULL;
 		auto rnd = [&]() {
 			rng ^= rng << 13;
@@ -3228,6 +3240,10 @@ int main(int argc, char** argv) {
 	}
 
 	// Quit dialog: Y saves+quits, N quits discarding, Esc cancels.
+	// (hiew32-verified: Esc-discarding an edit session restores
+	// the unmodified flag — FWO -> FRO — so Esc then quits with
+	// no prompt; the dialog needs a genuine modification, here
+	// a read-mode block delete.)
 	{
 		namespace fs = std::filesystem;
 		const std::string quitPath = samplePath + ".quit";
@@ -3240,55 +3256,65 @@ int main(int argc, char** argv) {
 				q.handleKey(ch(static_cast<char32_t>(*p)));
 			q.handleKey(key(xiew::Key::Escape)); // discard session
 		};
+		auto deleteHeadBlock = [&](xiew::Editor& q, size_t endOff) {
+			q.setCursorOffset(0);
+			q.handleKey(ch(U'*'));
+			for (size_t i = 0; i < endOff; ++i)
+				q.handleKey(key(xiew::Key::Right));
+			if (endOff)
+				q.handleKey(ch(U'*'));
+			xiew::KeyEvent sf2 = key(xiew::Key::F2);
+			sf2.shift = true; // Shift+F2 delete block
+			q.handleKey(sf2);
+		};
 		xiew::Editor q;
 		q.setViewport(16, 24);
 		check(q.openFile(quitPath), "open file for quit dialog");
-		editByte0(q, "5A"); // discard sets modified (snapshot restore)
-		q.handleKey(key(xiew::Key::Escape)); // read mode -> prompt
-		check(q.dialog() == xiew::Dialog::Quit,
-			"modified quit asks before exiting");
-		q.handleKey(ch(U'n'));
-		check(q.quitRequested(), "Quit dialog N quits discarding");
-		{
-			xiew::Editor back;
-			check(back.openFile(quitPath) && back.byteAt(0) == 'A',
-				"N leaves the file unchanged on disk");
-		}
-		// Y: save then quit. First persist 'Z' via Update (F9 in edit).
+		editByte0(q, "5A"); // discard restores bytes + unmodified
+		check(q.byteAt(0) == 'A', "discard restores original byte");
+		q.handleKey(key(xiew::Key::Escape)); // read mode: quit directly
+		check(q.quitRequested() && q.dialog() == xiew::Dialog::None,
+			"discard returns to unmodified (no quit prompt)");
+		// N: genuine modification, quit discarding.
 		xiew::Editor q2;
 		q2.setViewport(16, 24);
-		check(q2.openFile(quitPath), "reopen for quit-save");
-		q2.handleKey(key(xiew::Key::F3));
-		q2.setCursorOffset(0);
-		q2.handleKey(ch(U'5'));
-		q2.handleKey(ch(U'A'));
-		q2.handleKey(key(xiew::Key::F9)); // Update: save Z, exit edit
-		q2.handleKey(key(xiew::Key::F3));
-		q2.setCursorOffset(0);
-		q2.handleKey(ch(U'5'));
-		q2.handleKey(ch(U'1')); // 'Q'
-		q2.handleKey(key(xiew::Key::Escape)); // discard to Z, modified
-		q2.handleKey(key(xiew::Key::Escape)); // -> Quit dialog
-		check(q2.dialog() == xiew::Dialog::Quit, "quit dialog again");
-		q2.handleKey(ch(U'y'));
-		check(q2.quitRequested(), "Quit dialog Y quits after saving");
+		check(q2.openFile(quitPath), "reopen for quit-discard");
+		deleteHeadBlock(q2, 1); // "ABC" -> "C" in memory only
+		q2.handleKey(key(xiew::Key::Escape));
+		check(q2.dialog() == xiew::Dialog::Quit,
+			"modified quit asks before exiting");
+		q2.handleKey(ch(U'n'));
+		check(q2.quitRequested(), "Quit dialog N quits discarding");
 		{
 			xiew::Editor back;
-			// Y saved the in-memory 'Z' state (Q was discarded by Esc
-			// only as a session snapshot restore to the saved Z...):
-			// the edit session discard restored Z, and Y persisted it.
-			check(back.openFile(quitPath) && back.byteAt(0) == 'Z',
+			check(back.openFile(quitPath) && back.byteAt(0) == 'A' &&
+				back.size() == 3,
+				"N leaves the file unchanged on disk");
+		}
+		// Y: save then quit.
+		xiew::Editor q3;
+		q3.setViewport(16, 24);
+		check(q3.openFile(quitPath), "reopen for quit-save");
+		deleteHeadBlock(q3, 1);
+		q3.handleKey(key(xiew::Key::Escape));
+		check(q3.dialog() == xiew::Dialog::Quit, "quit dialog again");
+		q3.handleKey(ch(U'y'));
+		check(q3.quitRequested(), "Quit dialog Y quits after saving");
+		{
+			xiew::Editor back;
+			check(back.openFile(quitPath) && back.byteAt(0) == 'C' &&
+				back.size() == 1,
 				"Y persists the current buffer to disk");
 		}
 		// Esc cancels the quit entirely.
-		xiew::Editor q3;
-		q3.setViewport(16, 24);
-		check(q3.openFile(quitPath), "reopen for quit-cancel");
-		editByte0(q3, "58"); // includes the discard Esc
-		q3.handleKey(key(xiew::Key::Escape)); // read-mode Esc -> prompt
-		check(q3.dialog() == xiew::Dialog::Quit, "quit dialog third time");
-		q3.handleKey(key(xiew::Key::Escape));
-		check(q3.dialog() == xiew::Dialog::None && !q3.quitRequested(),
+		xiew::Editor q4;
+		q4.setViewport(16, 24);
+		check(q4.openFile(quitPath), "reopen for quit-cancel");
+		deleteHeadBlock(q4, 0); // delete the only byte
+		q4.handleKey(key(xiew::Key::Escape));
+		check(q4.dialog() == xiew::Dialog::Quit, "quit dialog third time");
+		q4.handleKey(key(xiew::Key::Escape));
+		check(q4.dialog() == xiew::Dialog::None && !q4.quitRequested(),
 			"Quit dialog Esc cancels");
 		fs::remove(quitPath, ec);
 	}
@@ -4057,6 +4083,8 @@ int main(int argc, char** argv) {
 			doc.restoreSnapshot(snap) &&
 			doc.byteAt(5 * 1024 * 1024) == 'H',
 			"paged snapshot/restore around setByte");
+		check(!doc.modified(),
+			"restoreSnapshot restores the modified flag");
 		doc.insertBytesAt(10, std::vector<uint8_t>{ 'Z', 'Z' });
 		check(doc.size() == 20 * 1024 * 1024 + 2 &&
 			doc.byteAt(10) == 'Z' && doc.byteAt(12) == 0,
@@ -4071,6 +4099,27 @@ int main(int argc, char** argv) {
 			doc2.byteAt(20 * 1024 * 1024 - 1) == '?' &&
 			doc2.byteAt(5 * 1024 * 1024) == 'H',
 			"paged save round-trip reload");
+		// Regression (review C1): structural edit + same-file
+		// save must remap file pieces; a copy (cache cleared,
+		// stream reopened) must still read the right bytes,
+		// and a second save must not corrupt the file.
+		doc2.insertBytesAt(0, std::vector<uint8_t>{ 'Z', 'Z' });
+		check(doc2.save(), "paged insert-at-0 save");
+		{
+			xiew::Document doc3 = doc2; // copy: cache cleared
+			check(doc3.byteAt(0) == 'Z' &&
+				doc3.byteAt(2) == 0 &&
+				doc3.byteAt(5 * 1024 * 1024 + 2) == 'H' &&
+				doc3.byteAt(20 * 1024 * 1024 + 1) == '?',
+				"paged pieces remapped after same-file save (C1)");
+			check(doc3.save(), "paged second save after copy");
+			xiew::Document doc4;
+			check(doc4.load(bigPath) &&
+				doc4.byteAt(2) == 0 &&
+				doc4.byteAt(5 * 1024 * 1024 + 2) == 'H' &&
+				doc4.byteAt(20 * 1024 * 1024 + 1) == '?',
+				"paged file intact after second save (C1)");
+		}
 		xiew::Editor pe2;
 		pe2.setViewport(16, 24);
 		check(pe2.openFile(bigPath), "open paged file in editor");
@@ -4078,7 +4127,7 @@ int main(int argc, char** argv) {
 		for (char c2 : std::string("HELLO"))
 			pe2.handleKey(ch(static_cast<char32_t>(c2)));
 		pe2.handleKey(key(xiew::Key::Enter));
-		check(pe2.cursorOffset() == 5 * 1024 * 1024,
+		check(pe2.cursorOffset() == 5 * 1024 * 1024 + 2,
 			"search finds pattern in paged file");
 		fs::remove(bigPath, ec);
 	}

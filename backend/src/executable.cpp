@@ -370,7 +370,7 @@ ExecutableInfo parseElf(const ByteReader& d) {
 				es.type = shType;
 				if (strOff && strSize && nameOffValid(strSize, shName))
 					es.name = fixedString(d, strOff + shName,
-						strSize - shName);
+						std::min<size_t>(strSize - shName, 512));
 				if (is64) {
 					es.flags = read64(d, off + 8, little);
 					es.address = read64(d, off + 16, little);
@@ -431,7 +431,7 @@ ExecutableInfo parseElf(const ByteReader& d) {
 				continue;
 			if (strOff && strSize && nameOffValid(strSize, shName)) {
 				sec.name = fixedString(d, strOff + shName,
-					strSize - shName);
+					std::min<size_t>(strSize - shName, 512));
 			}
 			if (sec.name.empty()) {
 				char buf[24];
@@ -469,7 +469,7 @@ ExecutableInfo parseElf(const ByteReader& d) {
 				if (nameIdx == 0 || nameIdx >= strSize)
 					continue;
 				std::string name = fixedString(d, strOff + nameIdx,
-					strSize - nameIdx);
+					std::min<size_t>(strSize - nameIdx, 512));
 				if (name.empty())
 					continue;
 				SymbolInfo sym;
@@ -559,7 +559,8 @@ ExecutableInfo parseElf(const ByteReader& d) {
 				size_t at = *strOff + static_cast<size_t>(nameOff);
 				if (at >= d.size())
 					continue;
-				std::string name = fixedString(d, at, d.size() - at);
+				std::string name = fixedString(d, at,
+					std::min<size_t>(d.size() - at, 512));
 				if (!name.empty())
 					info.neededLibs.push_back({ name, at });
 			}
@@ -1189,6 +1190,8 @@ ExecutableInfo parsePe(const ByteReader& d, size_t coffOff) {
 			return va;
 		};
 		auto parseImports = [&](uint64_t dirRva, bool delayLoad) {
+			if (dirRva == 0)
+				return; // no import directory: offset 0 is the DOS header
 			auto descOffOpt = rvaToOff(dirRva & 0xFFFFFFFFULL);
 			if (!descOffOpt)
 				return;
